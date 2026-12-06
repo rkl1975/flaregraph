@@ -3,7 +3,7 @@
 - **Status:** `Accepted`
 - **Date:** 2026-12-06
 - **Deciders:** Engineering Architecture
-- **Related Issues / PRs:** PR #1, Epic #PENDING_F2
+- **Related Issues / PRs:** PR #1, Epic #7
 - **Affected Subsystems:** Auth Middleware, Multi-Tenancy, Destructive Guardrails, Logging
 
 ---

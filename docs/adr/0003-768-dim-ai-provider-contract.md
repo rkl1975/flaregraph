@@ -3,7 +3,7 @@
 - **Status:** `Accepted`
 - **Date:** 2026-12-06
 - **Deciders:** Engineering Architecture
-- **Related Issues / PRs:** PR #1, Epic #PENDING_F3
+- **Related Issues / PRs:** PR #1, Epic #12
 - **Affected Subsystems:** AI Adapters, Vectorize Index, Hybrid Search
 
 ---
