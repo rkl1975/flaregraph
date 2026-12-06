@@ -26,13 +26,14 @@
 
 ## 4. Decision Outcome
 
-**Chosen option:** **Option 1: 768-Dimension Cross-Provider Contract**, because all three target providers natively support 768-dim embeddings, giving full portability while fitting ~6,510 vectors in Vectorize's 5M stored-dimension Free Tier.
+**Chosen option:** **Option 1: 768-Dimension Cross-Provider Contract + 3-Slot Pluggable AI Architecture (`EmbeddingProvider`, `ExtractionProvider`, `DecisionProvider`)**, preserving Graphiti-tier generative LLM extraction while offloading binary/choice judgments (entity dedup, edge contradiction invalidation, optional noise triage) to fast calibrated decision models.
 
 ### Consequences
 
 - **Positive:**
-  - Seamless switching between Workers AI, Gemini, and OpenAI without re-creating Vectorize.
-  - Minimum-spend Free Tier default: `@cf/meta/llama-3.1-8b-instruct-fp8-fast` (~25-35 Neurons/episode with single-pass extraction = ~280+ episodes/day inside 10,000 Neurons/day) + `@cf/baai/bge-base-en-v1.5` (768-dim, inputs truncated to <= 512 tokens, batched <= 100/call, SHA-256 text cache to skip re-embedding unchanged entities/facts).
+  - **Embeddings (`EmbeddingProvider`):** Fixed 768-dim cosine Vectorize index supporting Workers AI `@cf/baai/bge-base-en-v1.5` ($0 Free Tier default, <= 512 tokens, batched <= 100/call, SHA-256 skip for unchanged text), Gemini `gemini-embedding-001` (768-dim), and OpenAI `text-embedding-3-small` (768-dim).
+  - **Extraction (`ExtractionProvider`, Graphiti-tier quality):** Single-pass combined entity+fact extraction supporting **Gemini** (`gemini-2.5-flash` / `gemini-3.5-flash-lite`), **OpenAI** (`gpt-4.1-mini` / `gpt-4o-mini`), and **open models** via Workers AI (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`, `@cf/qwen/qwen2.5-coder-32b-instruct`) or allowlisted OpenAI-compatible endpoints (OpenRouter, Groq, Together, vLLM).
+  - **Calibrated Decisions (`DecisionProvider`, 4 providers):** Pluggable `yes/no` & `choice` adapter supporting **Jev** (`@typesafe-ai/sdk`, `noul`/`choice`/`score`), **Cloudflare Workers AI** (`@cf/baai/bge-reranker-base` + `@cf/meta/llama-3.1-8b-instruct-fp8-fast` boolean/choice schema), **Gemini** (`gemini-decision-1` `/v1beta/decisions`, zero output tokens), and **OpenAI** (structured boolean/choice schema).
   - Compact Vectorize IDs (`<sha256_16hex(tenant_id)>:<k>:<uuid_32hex>` = 51 bytes, guaranteed <= 64-byte Vectorize limit) with `tenant_id`/`group_id` <= 64 UTF-8 bytes.
   - SSRF allowlist enforces `redirect: "manual"`, rejects IPv4/IPv6 private/loopback/ULA/mapped ranges, and sends `GEMINI_API_KEY` strictly via `x-goog-api-key` header (never URL query param).
 - **Negative / Trade-offs:**
