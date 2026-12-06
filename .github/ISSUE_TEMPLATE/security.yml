@@ -1,0 +1,40 @@
+name: Security Issue
+description: Track a security hardening task, CVE/audit finding, or auth/isolation
+  fix
+title: '[Security]: '
+labels:
+- type:security
+body:
+- type: markdown
+  attributes:
+    value: '**Warning:** Never include live credentials or active production exploit
+      payloads. Use **Security -> Advisories** for unpatched sensitive disclosures.'
+- type: dropdown
+  id: severity
+  attributes:
+    label: Risk Severity
+    options:
+    - Critical
+    - High
+    - Medium
+    - Low
+  validations:
+    required: true
+- type: input
+  id: affected_files
+  attributes:
+    label: Affected Service, Package, or File Path(s)
+  validations:
+    required: true
+- type: textarea
+  id: risk_summary
+  attributes:
+    label: Vulnerability / Risk Description & Attack Vector
+  validations:
+    required: true
+- type: textarea
+  id: remediation
+  attributes:
+    label: Remediation & Adversarial Regression Test Plan
+  validations:
+    required: true
