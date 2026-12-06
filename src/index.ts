@@ -8,6 +8,8 @@ import type { ResolveServiceDepsOverrides, ServiceRuntimeDeps } from "./services
 import type { AppEnv } from "./types/env";
 import { AddEpisodeWorkflow } from "./workflows/add-episode";
 import { BuildCommunitiesWorkflow } from "./workflows/build-communities";
+import { ReembedGraphWorkflow } from "./workflows/reembed-graph";
+import { runScheduledCommunities } from "./workflows/scheduled-communities";
 
 export interface CreateAppOptions {
   depsFactory?: (env: AppEnv) => Partial<ServiceRuntimeDeps> | ResolveServiceDepsOverrides;
@@ -50,10 +52,13 @@ export function createApp(options?: CreateAppOptions): Hono<HonoAppEnv> {
 
 export const app = createApp();
 
-export { AddEpisodeWorkflow, BuildCommunitiesWorkflow };
+export { AddEpisodeWorkflow, BuildCommunitiesWorkflow, ReembedGraphWorkflow };
 
 export default {
   fetch(request: Request, env: AppEnv, ctx: ExecutionContext): Response | Promise<Response> {
     return app.fetch(request, env, ctx);
+  },
+  scheduled(_controller: ScheduledController, env: AppEnv, ctx: ExecutionContext): void {
+    ctx.waitUntil(runScheduledCommunities(env));
   },
 } satisfies ExportedHandler<AppEnv>;

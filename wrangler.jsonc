@@ -30,6 +30,10 @@
     "OPENAI_COMPAT_MODEL": "",
     "ALLOWED_AI_HOSTS": "",
     "ENABLE_NOISE_TRIAGE": "false",
+    "FEATURE_SEARCH_RERANK": "false",
+    "FEATURE_SCHEDULED_COMMUNITIES": "false",
+    "SCHEDULED_COMMUNITIES_MAX_GROUPS": "5",
+    "FEATURE_BULK_REEMBED": "false",
     "VECTOR_DIMENSIONS": "768",
     "CF_ACCESS_ENABLED": "false",
     "CF_ACCESS_TEAM_DOMAIN": "",
@@ -62,8 +66,16 @@
       "name": "build-communities-workflow",
       "binding": "BUILD_COMMUNITIES_WORKFLOW",
       "class_name": "BuildCommunitiesWorkflow"
+    },
+    {
+      "name": "reembed-graph-workflow",
+      "binding": "REEMBED_GRAPH_WORKFLOW",
+      "class_name": "ReembedGraphWorkflow"
     }
   ],
+  "triggers": {
+    "crons": ["0 3 * * *"]
+  },
   "env": {
     "staging": {
       "name": "graphiti-cf-staging",
@@ -93,6 +105,10 @@
         "OPENAI_COMPAT_MODEL": "",
         "ALLOWED_AI_HOSTS": "",
         "ENABLE_NOISE_TRIAGE": "false",
+        "FEATURE_SEARCH_RERANK": "false",
+        "FEATURE_SCHEDULED_COMMUNITIES": "false",
+        "SCHEDULED_COMMUNITIES_MAX_GROUPS": "5",
+        "FEATURE_BULK_REEMBED": "false",
         "VECTOR_DIMENSIONS": "768",
         "CF_ACCESS_ENABLED": "false",
         "CF_ACCESS_TEAM_DOMAIN": "",
@@ -125,8 +141,16 @@
           "name": "build-communities-workflow-staging",
           "binding": "BUILD_COMMUNITIES_WORKFLOW",
           "class_name": "BuildCommunitiesWorkflow"
+        },
+        {
+          "name": "reembed-graph-workflow-staging",
+          "binding": "REEMBED_GRAPH_WORKFLOW",
+          "class_name": "ReembedGraphWorkflow"
         }
-      ]
+      ],
+      "triggers": {
+        "crons": ["0 3 * * *"]
+      }
     }
   }
 }
