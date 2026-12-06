@@ -164,15 +164,23 @@ export function resolveServiceDeps(
     throw new AuthError(503, "server_misconfigured", "DB binding is not configured");
   }
 
-  const vectorize =
-    overrides?.vectorize ??
-    new TenantVectorizeClient(
+  let vectorize: TenantVectorizeClient;
+  if (overrides?.vectorize) {
+    vectorize = overrides.vectorize;
+  } else {
+    const binding = overrides?.vectorizeBinding ?? effectiveEnv.VECTORIZE;
+    const allowMock = overrides?.useMockVectorize === true || Boolean(effectiveEnv.TEST_MIGRATIONS);
+    if (!binding && !allowMock) {
+      throw new AuthError(503, "server_misconfigured", "VECTORIZE binding is not configured");
+    }
+    vectorize = new TenantVectorizeClient(
       resolveVectorizeBinding({
-        binding: overrides?.vectorizeBinding ?? effectiveEnv.VECTORIZE,
+        binding,
         fallbackMock: getSharedMockVectorize(),
-        useMock: overrides?.useMockVectorize ?? !effectiveEnv.VECTORIZE,
+        useMock: overrides?.useMockVectorize ?? !binding,
       }),
     );
+  }
 
   const customAi = overrides?.ai;
   const hasFullCustomAi = Boolean(
@@ -294,7 +302,7 @@ export async function getStatusService(
 ): Promise<GetStatusResult> {
   requireScope(auth, "read");
   const parsed = GetStatusSchema.parse(input ?? {});
-  resolveReadableGroupIds(auth);
+  const allowedGroups = resolveReadableGroupIds(auth);
 
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
   const tenant = await getTenantById(deps.db, tenantId);
@@ -302,33 +310,38 @@ export async function getStatusService(
     throw new AuthError(404, "tenant_not_found", "Target tenant does not exist");
   }
 
+  const groupClause =
+    allowedGroups !== null ? ` AND group_id IN (${allowedGroups.map(() => "?").join(", ")})` : "";
+  const countBindings: unknown[] =
+    allowedGroups !== null ? [tenantId, ...allowedGroups] : [tenantId];
+
   const [episodesRow, entitiesRow, edgesRow, communitiesRow, sagasRow, dlqRow, vecDescribe] =
     await Promise.all([
       deps.db
-        .prepare("SELECT COUNT(*) AS count FROM episodes WHERE tenant_id = ?")
-        .bind(tenantId)
+        .prepare(`SELECT COUNT(*) AS count FROM episodes WHERE tenant_id = ?${groupClause}`)
+        .bind(...countBindings)
         .first<{ count: number }>(),
       deps.db
-        .prepare("SELECT COUNT(*) AS count FROM entities WHERE tenant_id = ?")
-        .bind(tenantId)
+        .prepare(`SELECT COUNT(*) AS count FROM entities WHERE tenant_id = ?${groupClause}`)
+        .bind(...countBindings)
         .first<{ count: number }>(),
       deps.db
-        .prepare("SELECT COUNT(*) AS count FROM edges WHERE tenant_id = ?")
-        .bind(tenantId)
+        .prepare(`SELECT COUNT(*) AS count FROM edges WHERE tenant_id = ?${groupClause}`)
+        .bind(...countBindings)
         .first<{ count: number }>(),
       deps.db
-        .prepare("SELECT COUNT(*) AS count FROM communities WHERE tenant_id = ?")
-        .bind(tenantId)
+        .prepare(`SELECT COUNT(*) AS count FROM communities WHERE tenant_id = ?${groupClause}`)
+        .bind(...countBindings)
         .first<{ count: number }>(),
       deps.db
-        .prepare("SELECT COUNT(*) AS count FROM sagas WHERE tenant_id = ?")
-        .bind(tenantId)
+        .prepare(`SELECT COUNT(*) AS count FROM sagas WHERE tenant_id = ?${groupClause}`)
+        .bind(...countBindings)
         .first<{ count: number }>(),
       deps.db
         .prepare(
-          "SELECT COUNT(*) AS count FROM ingestion_dlq WHERE tenant_id = ? AND replayed_at IS NULL",
+          `SELECT COUNT(*) AS count FROM ingestion_dlq WHERE tenant_id = ? AND replayed_at IS NULL${groupClause}`,
         )
-        .bind(tenantId)
+        .bind(...countBindings)
         .first<{ count: number }>(),
       deps.vectorize.describe(),
     ]);
@@ -1446,6 +1459,31 @@ export async function revokeKeyService(
     keyRecord = await getApiKeyById(deps.db, parsed.id, targetTenantId);
     if (!keyRecord) {
       throw new AuthError(404, "key_not_found", `API key '${parsed.id}' not found`);
+    }
+    if (auth.allowedGroupIds !== null) {
+      if (auth.allowedGroupIds.length === 0) {
+        throw new AuthError(
+          403,
+          "group_forbidden",
+          "Group-restricted admin key with no allowed groups cannot revoke API keys",
+        );
+      }
+      if (keyRecord.allowed_group_ids === null) {
+        throw new AuthError(
+          403,
+          "group_forbidden",
+          "Group-restricted admin key cannot revoke an unrestricted tenant API key",
+        );
+      }
+      const targetGroups = keyRecord.allowed_group_ids;
+      const allowedSet = new Set(auth.allowedGroupIds);
+      if (targetGroups.length === 0 || targetGroups.some((g) => !allowedSet.has(g))) {
+        throw new AuthError(
+          403,
+          "group_forbidden",
+          "Group-restricted admin key can only revoke keys scoped within its allowed groups",
+        );
+      }
     }
   }
 

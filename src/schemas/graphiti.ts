@@ -8,6 +8,18 @@ export const MAX_TRAVERSAL_HOPS = 3;
 export const MAX_IMPORT_RECORDS = 50;
 export const MAX_KEY_ALLOWED_GROUPS = 40;
 export const MAX_DLQ_LIMIT = 200;
+export const MAX_EPISODE_BODY_CHARS = 32_768;
+export const MAX_SCHEMA_TYPE_ENTRIES = 20;
+export const MAX_SCHEMA_TYPE_VALUE_CHARS = 100;
+
+const BoundedTypeHintRecordSchema = z
+  .record(
+    z.string().trim().min(1).max(64),
+    z.union([z.string().max(MAX_SCHEMA_TYPE_VALUE_CHARS), z.boolean(), z.number()]),
+  )
+  .refine((rec) => Object.keys(rec).length <= MAX_SCHEMA_TYPE_ENTRIES, {
+    message: `Must not exceed ${MAX_SCHEMA_TYPE_ENTRIES} entries`,
+  });
 
 export function Utf8MaxBytesSchema(maxBytes = MAX_IDENTIFIER_UTF8_BYTES, fieldName = "identifier") {
   return z
@@ -41,17 +53,17 @@ export const AddMemorySchema = z
   .object({
     tenant_id: TenantIdSchema.optional(),
     name: NonEmptyStringSchema,
-    episode_body: z.string().min(1).optional(),
-    content: z.string().min(1).optional(),
+    episode_body: z.string().min(1).max(MAX_EPISODE_BODY_CHARS).optional(),
+    content: z.string().min(1).max(MAX_EPISODE_BODY_CHARS).optional(),
     group_id: GroupIdSchema.default("main"),
     source: NonEmptyStringSchema.default("text"),
-    source_description: z.string().optional(),
+    source_description: z.string().max(512).optional(),
     reference_time: IsoTimestampSchema.optional(),
     uuid: RecordIdSchema.optional(),
     saga: NonEmptyStringSchema.optional(),
     saga_previous_episode_uuid: RecordIdSchema.optional(),
-    entity_types: z.record(z.string(), z.unknown()).optional(),
-    edge_types: z.record(z.string(), z.unknown()).optional(),
+    entity_types: BoundedTypeHintRecordSchema.optional(),
+    edge_types: BoundedTypeHintRecordSchema.optional(),
   })
   .refine(
     (data) =>

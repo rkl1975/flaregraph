@@ -2,6 +2,8 @@ const GCF_KEY_PATTERN = /\bgcf_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}\b/g;
 const CONFIRM_TOKEN_PATTERN = /\bgcfct_[A-Za-z0-9_-]{10,}\b/g;
 const BEARER_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
 const QUERY_KEY_PATTERN = /([?&]key=)[^&\s"'#]+/gi;
+const GOOGLE_API_KEY_PATTERN = /\bAIza[0-9A-Za-z_-]{35}\b/g;
+const OPENAI_API_KEY_PATTERN = /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b/g;
 
 const NAMED_SECRET_NAMES = [
   "authorization",
@@ -44,7 +46,9 @@ export function redactText(input: string): string {
     .replace(CONFIRM_TOKEN_PATTERN, "gcfct_[REDACTED]")
     .replace(QUOTED_SECRET_PAIR_PATTERN, "$1$2$1$3$4[REDACTED]$4")
     .replace(HEADER_OR_PARAM_SECRET_PATTERN, "$1$2$3[REDACTED]")
-    .replace(QUERY_KEY_PATTERN, "$1[REDACTED]");
+    .replace(QUERY_KEY_PATTERN, "$1[REDACTED]")
+    .replace(GOOGLE_API_KEY_PATTERN, "AIza[REDACTED]")
+    .replace(OPENAI_API_KEY_PATTERN, "sk-[REDACTED]");
 }
 
 function redactValueInternal(value: unknown, seen: WeakSet<object>): unknown {

@@ -91,13 +91,24 @@ export function handleRouteError(
   }
 
   if (err instanceof AIProviderError) {
+    const effectiveLogger = logger ?? createLogger({ component: "http-routes" });
+    effectiveLogger.error("AI provider error", {
+      code: err.code,
+      provider: err.provider,
+      error: err,
+    });
+    const status = mapAiProviderErrorStatus(err);
+    const clientMessage =
+      err.code === "provider_request_failed"
+        ? "Upstream AI provider request failed"
+        : redactText(err.message);
     return c.json(
       {
         error: err.code,
         provider: err.provider,
-        message: redactText(err.message),
+        message: clientMessage,
       },
-      mapAiProviderErrorStatus(err),
+      status,
     );
   }
 
@@ -144,15 +155,10 @@ export function handleRouteError(
   const effectiveLogger = logger ?? createLogger({ component: "http-routes" });
   effectiveLogger.error("Unhandled route error", { error: err });
 
-  const message =
-    err instanceof Error && err.message.trim().length > 0
-      ? redactText(err.message)
-      : "Internal server error";
-
   return c.json(
     {
       error: "internal_error",
-      message,
+      message: "Internal server error",
     },
     500,
   );

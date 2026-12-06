@@ -39,9 +39,12 @@ export const ExtractedFactSchema = z.object({
 });
 export type ExtractedFact = z.infer<typeof ExtractedFactSchema>;
 
+export const MAX_EXTRACTED_ENTITIES = 50;
+export const MAX_EXTRACTED_FACTS = 100;
+
 export const EpisodeExtractionSchema = z.object({
-  entities: z.array(ExtractedEntitySchema),
-  facts: z.array(ExtractedFactSchema),
+  entities: z.array(ExtractedEntitySchema).max(MAX_EXTRACTED_ENTITIES),
+  facts: z.array(ExtractedFactSchema).max(MAX_EXTRACTED_FACTS),
 });
 export type EpisodeExtraction = z.infer<typeof EpisodeExtractionSchema>;
 

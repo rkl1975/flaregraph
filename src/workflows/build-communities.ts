@@ -5,6 +5,7 @@ import type { ExtractionProvider } from "../ai/extraction";
 import { AIProviderError, resolveAIProviders } from "../ai/provider";
 import { assertUtf8MaxBytes, MAX_IDENTIFIER_BYTES, sha256Hex } from "../auth/keys";
 import { getTenantById } from "../db/tenants";
+import { createLogger } from "../observability/logger";
 import type { AppEnv } from "../types/env";
 import { TenantVectorizeClient } from "../vector/client";
 import { getSharedMockVectorize, resolveVectorizeBinding } from "../vector/mock";
@@ -630,6 +631,17 @@ export class BuildCommunitiesWorkflow extends WorkflowEntrypoint<AppEnv, BuildCo
     assertUtf8MaxBytes(params.tenantId, "tenant_id", MAX_IDENTIFIER_BYTES);
     assertUtf8MaxBytes(params.groupId, "group_id", MAX_IDENTIFIER_BYTES);
 
+    const logger = createLogger({
+      component: "BuildCommunitiesWorkflow",
+      tenant_id: params.tenantId,
+      group_id: params.groupId,
+    });
+    logger.info("build_communities_workflow_started", {});
+
+    if (!this.env.VECTORIZE && !this.env.TEST_MIGRATIONS) {
+      throw new Error("VECTORIZE binding is not configured");
+    }
+
     const tenant = await getTenantById(this.env.DB, params.tenantId);
     const providers = resolveAIProviders(this.env, { tenant });
     const vectorizeBinding = resolveVectorizeBinding({
@@ -638,7 +650,7 @@ export class BuildCommunitiesWorkflow extends WorkflowEntrypoint<AppEnv, BuildCo
     });
     const vectorize = new TenantVectorizeClient(vectorizeBinding);
 
-    return runBuildCommunitiesPipeline(
+    const result = await runBuildCommunitiesPipeline(
       {
         db: this.env.DB,
         vectorize,
@@ -648,5 +660,10 @@ export class BuildCommunitiesWorkflow extends WorkflowEntrypoint<AppEnv, BuildCo
       },
       params,
     );
+    logger.info("build_communities_workflow_completed", {
+      total_communities: result.totalCommunities,
+      summarized_count: result.summarizedCount,
+    });
+    return result;
   }
 }

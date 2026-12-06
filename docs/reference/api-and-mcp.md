@@ -6,11 +6,16 @@ This reference covers authentication, scopes, two-phase destructive confirmation
 
 ## 1. Authentication, Scopes & Security Headers
 
-### Security Headers
+### Security Headers & Request Correlation
 
-Every response on `/v1/*` and `/mcp` includes:
+Every response (including `/health`, `/v1/*`, and `/mcp`) includes:
 - `Cache-Control: no-store`
 - `X-Content-Type-Options: nosniff`
+- `Strict-Transport-Security: max-age=31536000; includeSubDomains`
+- `X-Frame-Options: DENY`
+- `Referrer-Policy: no-referrer`
+
+Every `/v1/*` and `/mcp` response also returns an `X-Request-Id` header matching the structured JSON `http_request_completed` log entry in Cloudflare Workers Logs.
 
 ### Credential Types (`Authorization: Bearer <token>`)
 
@@ -42,7 +47,8 @@ When `CF_ACCESS_ENABLED` is `"true"`, the Worker additionally requires `Cf-Acces
 
 - `tenant_id` and `group_id`: non-empty strings, max **64 UTF-8 bytes**.
 - Request body limits:
-  - **64 KB (`65536` bytes)** on `/mcp` and all `/v1/*` JSON endpoints except `/v1/admin/import`.
+  - **32 KB (`32768` chars)** max `episode_body` / `content` on `add_memory` / `POST /v1/episodes` (plus `<= 20` bounded `entity_types` / `edge_types` hints).
+  - **64 KB (`65536` bytes)** max JSON body on `/mcp` and all `/v1/*` JSON endpoints except `/v1/admin/import`.
   - **512 KB (`524288` bytes)** on `POST /v1/admin/import` (still capped at `<= 50` total records per call).
   - Oversized payloads return `413 payload_too_large`.
 

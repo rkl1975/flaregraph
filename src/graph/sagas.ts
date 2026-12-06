@@ -178,7 +178,7 @@ export async function summarizeSaga(
     );
   }
 
-  const episodeUuids = parseEpisodeUuids(sagaRow.episode_uuids);
+  const episodeUuids = parseEpisodeUuids(sagaRow.episode_uuids).slice(-50);
   const orderedEpisodes = await loadChronologicalEpisodes(
     deps.db,
     tenantId,
@@ -187,9 +187,11 @@ export async function summarizeSaga(
     episodeUuids,
   );
 
+  const rawPrompt = buildSagaPrompt(sagaRow.name, orderedEpisodes.slice(-50));
+  const boundedPrompt = rawPrompt.slice(0, 32_768);
   const generated = await deps.extraction.generateText({
     system: SAGA_SUMMARY_SYSTEM_PROMPT,
-    prompt: buildSagaPrompt(sagaRow.name, orderedEpisodes),
+    prompt: boundedPrompt,
   });
   const summary = generated.trim();
   const updatedAt = (deps.now ? deps.now() : new Date()).toISOString();

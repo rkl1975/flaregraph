@@ -3,6 +3,7 @@ import type { EmbeddingProvider } from "../ai/embeddings";
 import { resolveAIProviders } from "../ai/provider";
 import { assertUtf8MaxBytes, MAX_IDENTIFIER_BYTES, sha256Hex } from "../auth/keys";
 import { getTenantById } from "../db/tenants";
+import { createLogger } from "../observability/logger";
 import type { AppEnv } from "../types/env";
 import { TenantVectorizeClient, type VectorUpsertRecord } from "../vector/client";
 import { getSharedMockVectorize, resolveVectorizeBinding } from "../vector/mock";
@@ -314,8 +315,16 @@ export class ReembedGraphWorkflow extends WorkflowEntrypoint<AppEnv, ReembedGrap
     event: WorkflowEvent<ReembedGraphParams>,
     step: WorkflowStep,
   ): Promise<ReembedGraphResult> {
+    const logger = createLogger({
+      component: "reembed-graph-workflow",
+      tenant_id: event.payload.tenantId,
+      group_id: event.payload.groupId,
+    });
+    logger.info("reembed_workflow_started", {});
+
     const tenant = await getTenantById(this.env.DB, event.payload.tenantId);
     if (!tenant) {
+      logger.warn("reembed_workflow_tenant_missing", {});
       return {
         tenantId: event.payload.tenantId,
         groupId: event.payload.groupId,
@@ -326,6 +335,10 @@ export class ReembedGraphWorkflow extends WorkflowEntrypoint<AppEnv, ReembedGrap
       };
     }
 
+    if (!this.env.VECTORIZE && !this.env.TEST_MIGRATIONS) {
+      throw new Error("VECTORIZE binding is not configured");
+    }
+
     const ai = resolveAIProviders(this.env, { tenant });
     const vectorize = new TenantVectorizeClient(
       resolveVectorizeBinding({
@@ -334,7 +347,7 @@ export class ReembedGraphWorkflow extends WorkflowEntrypoint<AppEnv, ReembedGrap
       }),
     );
 
-    return runReembedGraphPipeline(
+    const result = await runReembedGraphPipeline(
       {
         db: this.env.DB,
         vectorize,
@@ -343,5 +356,12 @@ export class ReembedGraphWorkflow extends WorkflowEntrypoint<AppEnv, ReembedGrap
       },
       event.payload,
     );
+    logger.info("reembed_workflow_completed", {
+      entities: result.entitiesReembedded,
+      edges: result.edgesReembedded,
+      communities: result.communitiesReembedded,
+      total_vectors: result.totalVectors,
+    });
+    return result;
   }
 }

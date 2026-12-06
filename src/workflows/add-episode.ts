@@ -275,6 +275,9 @@ export async function runAddEpisodePipeline(
     throw new Error("DB binding is not configured");
   }
 
+  if (!deps?.vectorize && !env.VECTORIZE && !env.TEST_MIGRATIONS) {
+    throw new Error("VECTORIZE binding is not configured");
+  }
   const vectorize =
     deps?.vectorize ??
     new TenantVectorizeClient(
@@ -296,6 +299,7 @@ export async function runAddEpisodePipeline(
     episodeUuid: params.episodeUuid,
     workflowId,
   });
+  logger.info("add_episode_workflow_started", {});
 
   let cachedAi: AIProviderBundle | undefined = deps?.ai;
   const getAi = async (): Promise<AIProviderBundle> => {

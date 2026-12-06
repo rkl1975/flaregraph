@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { createMcpRoutes } from "./mcp/server";
 import { authMiddleware, type HonoAppEnv, securityHeadersMiddleware } from "./middleware/auth";
+import { requestLoggingMiddleware } from "./middleware/logging";
 import { createLogger } from "./observability/logger";
 import { createAdminRoutes } from "./routes/admin";
 import { createCoreRoutes, handleRouteError } from "./routes/core";
@@ -28,12 +29,13 @@ export function createApp(options?: CreateAppOptions): Hono<HonoAppEnv> {
     return handleRouteError(c, err, logger);
   });
 
+  app.use("*", securityHeadersMiddleware());
+  app.use("/v1/*", requestLoggingMiddleware());
+  app.use("/mcp", requestLoggingMiddleware());
+
   app.get("/health", (c) => {
     return c.json({ status: "ok" }, 200);
   });
-
-  app.use("/v1/*", securityHeadersMiddleware());
-  app.use("/mcp", securityHeadersMiddleware());
 
   app.use("/v1/*", authMiddleware(options?.authOptions));
   app.use("/mcp", authMiddleware(options?.authOptions));

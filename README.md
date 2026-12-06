@@ -86,7 +86,7 @@ All tests run offline inside Miniflare using D1 migrations (`migrations/`), an i
 
 ## Production & Staging Deployment Quickstart
 
-Full step-by-step instructions live in [`docs/runbooks/01-setup.md`](docs/runbooks/01-setup.md).
+Full step-by-step instructions live in [`docs/runbooks/01-setup.md`](docs/runbooks/01-setup.md) and [`docs/runbooks/03-cloudflare-deploy-and-troubleshooting.md`](docs/runbooks/03-cloudflare-deploy-and-troubleshooting.md) (covering Cloudflare account pinning, Vectorize metadata indexes, Zero Trust Access `/health` Bypass, WAF Rate Limiting, `X-Request-Id` log correlation, and `wrangler tail`).
 
 ### 1. Provision D1 & 768-Dim Vectorize Resources
 

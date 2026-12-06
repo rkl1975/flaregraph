@@ -1,3 +1,5 @@
+import { createLogger, type StructuredLogger } from "../observability/logger";
+
 export const DEFAULT_MMR_LAMBDA = 0.7;
 export const MAX_RERANK_CANDIDATES = 30;
 export const MAX_RERANK_TEXT_CHARS = 2000;
@@ -98,6 +100,7 @@ export async function rerankWithCrossEncoder<T extends { score: number; uuid: st
   candidates: readonly T[],
   getText: (item: T) => string,
   model = DEFAULT_WORKERS_AI_RERANKER_MODEL,
+  logger?: StructuredLogger,
 ): Promise<T[]> {
   if (candidates.length <= 1) {
     return [...candidates];
@@ -114,7 +117,13 @@ export async function rerankWithCrossEncoder<T extends { score: number; uuid: st
       contexts,
       top_k: bounded.length,
     });
-  } catch {
+  } catch (err) {
+    const effectiveLogger = logger ?? createLogger({ component: "search-rerank" });
+    effectiveLogger.warn("cross_encoder_rerank_fallback", {
+      model,
+      candidate_count: bounded.length,
+      error: err instanceof Error ? err.message : String(err),
+    });
     return [...bounded, ...tail];
   }
 

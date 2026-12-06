@@ -92,6 +92,8 @@ function decodeBase64UrlJson(segment: string): Record<string, unknown> | null {
   }
 }
 
+const JWKS_FORCE_REFRESH_COOLDOWN_MS = 60_000;
+
 async function fetchJwksForDomain(
   domain: string,
   fetchImpl: typeof fetch,
@@ -99,8 +101,14 @@ async function fetchJwksForDomain(
   forceRefresh: boolean,
 ): Promise<AccessJwk[]> {
   const cached = jwksCache.get(domain);
-  if (!forceRefresh && cached && nowMs - cached.fetchedAtMs < JWKS_CACHE_TTL_MS) {
-    return cached.keys;
+  if (cached) {
+    const ageMs = nowMs - cached.fetchedAtMs;
+    if (!forceRefresh && ageMs < JWKS_CACHE_TTL_MS) {
+      return cached.keys;
+    }
+    if (forceRefresh && ageMs < JWKS_FORCE_REFRESH_COOLDOWN_MS) {
+      return cached.keys;
+    }
   }
 
   const jwksUrl = `https://${domain}/cdn-cgi/access/certs`;
@@ -286,14 +294,23 @@ export async function verifyBootstrapAdminToken(env: AppEnv, token: string): Pro
 }
 
 function applySecurityHeaders(response: Response): Response {
+  const headerEntries: Array<[string, string]> = [
+    ["Cache-Control", "no-store"],
+    ["X-Content-Type-Options", "nosniff"],
+    ["Strict-Transport-Security", "max-age=31536000; includeSubDomains"],
+    ["X-Frame-Options", "DENY"],
+    ["Referrer-Policy", "no-referrer"],
+  ];
   try {
-    response.headers.set("Cache-Control", "no-store");
-    response.headers.set("X-Content-Type-Options", "nosniff");
+    for (const [key, value] of headerEntries) {
+      response.headers.set(key, value);
+    }
     return response;
   } catch {
     const headers = new Headers(response.headers);
-    headers.set("Cache-Control", "no-store");
-    headers.set("X-Content-Type-Options", "nosniff");
+    for (const [key, value] of headerEntries) {
+      headers.set(key, value);
+    }
     return new Response(response.body, {
       status: response.status,
       statusText: response.statusText,
