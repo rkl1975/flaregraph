@@ -20,7 +20,7 @@ Because `graphiti-cf` handles private personal/multi-tenant memory graphs and AP
 
 ## 3. Considered Options
 
-1. **Option 1 (Chosen):** 6-check GitHub Actions suite (`gitleaks`, `npm audit` + license check, `tsc` + Biome + `scripts/lint-invariants.py`, `trivy` filesystem/SBOM scan, `Dependabot`, and `staging -> main` deploy with `/health` probe + `wrangler rollback`), excluding `run-gemini-cli` PR review; paired with 3-tier testing (local Vitest Workers pool, security/tenant test matrix, isolated staging Worker).
+1. **Option 1 (Chosen):** 6-check GitHub Actions suite (`gitleaks`, `npm audit` + license allowlist check, `tsc` + Biome + `scripts/lint-invariants.py`, `trivy` filesystem/SBOM scan, `Dependabot`, and `staging -> main` deploy with `/health` probe + `wrangler rollback`), excluding `run-gemini-cli` PR review; paired with 3-tier testing (`@cloudflare/vitest-plugin` with `remoteBindings: false` + injected `MockVectorize`, security/tenant test matrix, and isolated `env.staging` Worker with explicit `d1_databases`, `vectorize`, `ai`, `vars`, and staging-suffixed `workflows`).
 2. **Option 2:** Minimal CI (`tsc` + `vitest` only) with manual local `wrangler deploy`.
 3. **Option 3:** 7-check suite including automated `run-gemini-cli` PR review.
 

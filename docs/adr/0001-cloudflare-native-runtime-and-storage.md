@@ -57,5 +57,5 @@ Running `getzep/graphiti` locally in OrbStack (Neo4j/FalkorDB + Python FastAPI/M
 
 ## 6. Verification & Rollback Plan
 
-- **Verification:** Local Vitest suite (`@cloudflare/vitest-pool-workers`) verifying D1 + mocked Vectorize/Workflows and CPU budget discipline.
+- **Verification:** Local Vitest suite (`@cloudflare/vitest-plugin` with `remoteBindings: false`) verifying D1 + injected `MockVectorize`/Workflows and CPU budget discipline.
 - **Rollback / Migration:** `wrangler rollback` reverts Worker deployments in seconds; D1 exports allow migrating data back to external SQL/graph stores if ever needed.

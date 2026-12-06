@@ -20,7 +20,7 @@
 
 ## 3. Considered Options
 
-1. **Option 1 (Chosen):** Multi-tenant scoped API keys (`SHA-256` hashed in D1 + `timingSafeEqual`), optional Cloudflare Access (`workers_dev = false`), and two-phase `dry_run` -> `HMAC-SHA256` single-use `confirm_token` guardrails for destructive operations.
+1. **Option 1 (Chosen):** Strict separation of platform admin (`BOOTSTRAP_ADMIN_TOKEN`) from tenant-scoped `admin` keys; keyed `HMAC-SHA256` API keys (`gcf_<key_id>_<secret>`) verified via `timingSafeEqual` in the Worker; fail-closed Cloudflare Access RS256 JWKS verification (`CF_ACCESS_ENABLED`, `workers_dev = false`); and two-phase `dry_run` -> `HMAC-SHA256` single-use `confirm_token` guardrails using integer Unix epoch ms expiry (never SQLite `datetime('now')` vs ISO-8601).
 2. **Option 2:** Single shared static bearer token in Worker secrets with no scopes or confirmation tokens.
 3. **Option 3:** Full OAuth 2.1 / OIDC identity provider built into the Worker.
 
@@ -31,9 +31,10 @@
 ### Consequences
 
 - **Positive:**
-  - Compromised or revoked tenant keys cannot affect other tenants or escalate from `read` to `write`/`admin`.
-  - Two-phase `confirm_token` (10-minute TTL, bound to `tenant_id`, `key_id`, `action`, and canonical params hash, atomically consumed in D1) eliminates accidental graph wipes.
-  - Structured logger redacts `Authorization`, `CF-Access-Client-Secret`, and key prefixes.
+  - Platform admin (`BOOTSTRAP_ADMIN_TOKEN`) is strictly separated from tenant-scoped `admin` keys so secondary tenant admins cannot mint cross-tenant keys or access other tenants' DLQs.
+  - Two-phase `confirm_token` (10-minute integer Unix ms TTL, canonical JSON tuple HMAC, full 5-column atomic `WHERE` clause in D1, `?dry_run=true` + `X-Confirm-Token` on HTTP `DELETE`) eliminates accidental graph wipes and fail-open expiry bugs.
+  - `allowed_group_ids` (`NULL` = all, `[]` = deny all) is enforced in the repository layer on all routes including UUID-only endpoints.
+  - Structured logger redacts `Authorization`, `CF-Access-Client-Secret`, `Cf-Access-Jwt-Assertion`, `Cookie`, `x-api-key`, `x-goog-api-key`, `confirm_token`, and inline `gcf_*` patterns (logging `key_id` only).
 - **Negative / Trade-offs:**
   - Destructive MCP/REST calls require two round trips (`dry_run: true`, then execute with `confirm_token`).
 - **Security & FinOps Impact:**

@@ -32,10 +32,11 @@
 
 - **Positive:**
   - Seamless switching between Workers AI, Gemini, and OpenAI without re-creating Vectorize.
-  - Strict TypeScript `AIProvider` contract with Zod validation on all structured LLM extraction responses.
-  - SSRF allowlist restricts external calls to approved provider HTTPS hosts.
+  - Minimum-spend Free Tier default: `@cf/meta/llama-3.1-8b-instruct-fp8-fast` (~25-35 Neurons/episode with single-pass extraction = ~280+ episodes/day inside 10,000 Neurons/day) + `@cf/baai/bge-base-en-v1.5` (768-dim, inputs truncated to <= 512 tokens, batched <= 100/call, SHA-256 text cache to skip re-embedding unchanged entities/facts).
+  - Compact Vectorize IDs (`<sha256_16hex(tenant_id)>:<k>:<uuid_32hex>` = 51 bytes, guaranteed <= 64-byte Vectorize limit) with `tenant_id`/`group_id` <= 64 UTF-8 bytes.
+  - SSRF allowlist enforces `redirect: "manual"`, rejects IPv4/IPv6 private/loopback/ULA/mapped ranges, and sends `GEMINI_API_KEY` strictly via `x-goog-api-key` header (never URL query param).
 - **Negative / Trade-offs:**
-  - Switching embedding models on an already-populated graph still requires re-embedding existing vectors for optimal cosine space alignment; mitigated by recording `embedding_model` metadata and providing an admin re-embed command.
+  - Switching embedding models on an already-populated graph requires re-embedding existing vectors for optimal cosine alignment; automated bulk re-embedding is explicitly deferred to post-v1 (v1 supports re-import via `/v1/admin/import`).
 - **Security & FinOps Impact:**
   - **Tenant Isolation / Auth Impact:** External API keys stored only as encrypted Worker secrets (`wrangler secret put`).
   - **Monthly Cloud / AI Cost Impact:** $0/month on Workers AI Free Tier; pay-as-you-go if external Gemini/OpenAI providers are configured.

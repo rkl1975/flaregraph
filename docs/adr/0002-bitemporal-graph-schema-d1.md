@@ -20,7 +20,7 @@ Graphiti models knowledge as a bi-temporal graph of episodes, entity nodes, rela
 
 ## 3. Considered Options
 
-1. **Option 1 (Chosen):** Normalized D1 SQLite tables (`episodes`, `entities`, `edges`, `communities`, `sagas`, `confirm_tokens`, `ingestion_dlq`) with FTS5 virtual tables kept in sync via triggers and forward-only SQL migrations.
+1. **Option 1 (Chosen):** Normalized D1 SQLite tables (`episodes`, `entities`, `episode_entities`, `edges`, `communities`, `sagas`, `confirm_tokens`, `ingestion_dlq`) with composite `PRIMARY KEY (tenant_id, uuid)`, composite FKs, directional edge indexes, integer Unix epoch ms timestamps for auth/expiry, external-content FTS5 virtual tables kept in sync via `'delete'` triggers (forbidding `INSERT OR REPLACE`), and forward-only SQL migrations.
 2. **Option 2:** Single JSON-blob document table in D1 with application-side filtering.
 3. **Option 3:** Per-tenant SQLite Durable Objects instead of shared D1.
 
@@ -31,8 +31,9 @@ Graphiti models knowledge as a bi-temporal graph of episodes, entity nodes, rela
 ### Consequences
 
 - **Positive:**
-  - Native SQLite FTS5 BM25 ranking without external search engines.
-  - Deterministic multi-hop traversal (bounded to max 3 hops) via recursive CTEs.
+  - Native external-content SQLite FTS5 BM25 ranking (`content='entities', content_rowid='rowid'`) without O(N) deletes or external search engines.
+  - Deterministic cycle-safe undirected multi-hop traversal (default 2 hops, hard cap 3 hops, max 200 visited rows) via recursive CTEs and directional indexes on `(tenant_id, group_id, source/target_node_uuid, invalid_at)`.
+  - `episode_entities` (`MENTIONS`) join table supports `get_episode_entities` and OrbStack provenance parity without full-table JSON scans.
   - Forward-only numbered migrations (`migrations/0001_initial.sql`, ...) prevent destructive drift.
 - **Negative / Trade-offs:**
   - SQLite triggers add slight write overhead per entity/edge mutation; acceptable given personal write volume (~2k rows/day vs. 100k Free limit).

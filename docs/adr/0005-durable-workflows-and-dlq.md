@@ -31,9 +31,9 @@ Graphiti's `add_memory` (`add_episode`) pipeline chains multiple LLM calls (enti
 ### Consequences
 
 - **Positive:**
-  - `add_memory` returns immediately (`queued` with `workflow_id` and `episode_uuid`), keeping MCP tool calls snappy.
-  - Transient LLM rate limits or 5xx errors automatically retry per step without redoing earlier stages.
-  - Permanent failures land in `ingestion_dlq` and can be replayed via `POST /v1/admin/dlq/:id/replay`.
+  - Minimum-spend ingestion: `AddEpisodeWorkflow` uses `content_sha256` dedup, **single-pass** combined entity+fact extraction (1 LLM call default instead of 3), deterministic-first entity resolution (exact normalized name + `>= 0.90` auto-merge / `< 0.72` new, LLM only in `0.72-0.90` band), conditional edge invalidation (LLM only when candidate conflicts exist, out-of-order safe), and chunked steps (`<= 15` entities/step; `<= 5` communities/step in `BuildCommunitiesWorkflow`, keeping adjacency inside D1 to respect the 1 MiB step payload and 50-subrequest Free limits).
+  - `BuildCommunitiesWorkflow` and `summarize_saga` are strictly on-demand (zero automatic background LLM spend).
+  - Permanent failures land in `ingestion_dlq` (with redacted errors) and replay atomically (`WHERE replayed_at IS NULL` using authoritative DLQ `tenant_id`/`group_id`).
 - **Negative / Trade-offs:**
   - Ingestion is eventually consistent (typically a few seconds after `add_memory` returns); direct `add_triplet` remains synchronous for immediate writes.
 - **Security & FinOps Impact:**

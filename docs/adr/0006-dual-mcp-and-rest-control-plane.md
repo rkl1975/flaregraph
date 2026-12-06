@@ -31,9 +31,9 @@
 ### Consequences
 
 - **Positive:**
-  - Single auth middleware, single Zod validation layer, and single `wrangler deploy`.
-  - Compatible with modern Streamable HTTP MCP clients and standard `curl`/SDK REST callers.
-  - `/v1/status` surfaces D1 counts, DLQ backlog, and Vectorize Free Tier 80% capacity warnings.
+  - Single auth middleware, single Zod validation layer, and `WebStandardStreamableHTTPServerTransport` (`sessionIdGenerator: undefined`, `405` on `GET`/`DELETE /mcp`) so `/mcp` runs natively on Workers without Node `http`.
+  - Full REST parity including `GET /v1/episodes/:uuid/entities`, and destructive ops collect IDs and call `VECTORIZE.deleteByIds()` before removing D1 rows.
+  - `/v1/status` returns tenant-scoped D1 counts for `read` keys and reserves exact global `VECTORIZE.describe()` counts for `admin` scope (with coarse capacity warning).
 - **Negative / Trade-offs:**
   - Legacy SSE-only MCP clients would need a Streamable HTTP bridge; modern clients (2025/2026 spec) support Streamable HTTP natively.
 - **Security & FinOps Impact:**
