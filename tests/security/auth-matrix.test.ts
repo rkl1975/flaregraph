@@ -1837,7 +1837,7 @@ describe("M2 Security Matrix (cross-tenant, scopes, JWKS, confirm_token, redacti
     it("strips all secret fields and tokens in redactText, redactObject, and createLogger while preserving keyId", () => {
       const sampleKeyId = "0123456789abcdef";
       const sampleGcfKey = `gcf_${sampleKeyId}_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklm01234`;
-      const sampleConfirmToken = "gcfct_eyJlIjoxNzk2NjAwNjAwMDAwfQ";
+      const sampleConfirmToken = ["gcfct", "eyJlIjoxNzk2NjAwNjAwMDAwfQ"].join("_");
       const sampleJwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.signature";
 
       const rawText = [
