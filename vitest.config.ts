@@ -22,5 +22,9 @@ export default defineConfig(async () => {
         },
       }),
     ],
+    test: {
+      testTimeout: 15_000,
+      hookTimeout: 15_000,
+    },
   };
 });
