@@ -1,0 +1,525 @@
+import { applyD1Migrations } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { EmbeddingProvider } from "../src/ai/embeddings";
+import { type AuthContext, AuthError, sha256Hex } from "../src/auth/keys";
+import { addTriplet, normalizeEntityName } from "../src/graph/triplets";
+import { searchEdgesFts, searchEntitiesFts } from "../src/search/fts";
+import type { AppEnv } from "../src/types/env";
+import { TenantVectorizeClient, toVectorId, VECTOR_DIMENSIONS } from "../src/vector/client";
+import { MockVectorize } from "./helpers/mock-vectorize";
+
+const testEnv = env as unknown as AppEnv;
+const NOW_ISO = "2026-12-06T00:00:00.000Z";
+
+interface CountingEmbeddingMock {
+  provider: EmbeddingProvider;
+  calls: string[][];
+  totalTextsEmbedded: () => number;
+}
+
+function createCountingEmbeddingProvider(): CountingEmbeddingMock {
+  const calls: string[][] = [];
+
+  const provider: EmbeddingProvider = {
+    providerName: "mock-counting",
+    model: "mock-768",
+    async embed(texts: string[]): Promise<number[][]> {
+      calls.push([...texts]);
+      const vectors: number[][] = [];
+      for (const text of texts) {
+        const hashHex = await sha256Hex(text);
+        const vec = new Array<number>(VECTOR_DIMENSIONS).fill(0);
+        for (let i = 0; i < 16; i++) {
+          const byteVal = Number.parseInt(hashHex.slice(i * 2, i * 2 + 2), 16);
+          vec[i] = (byteVal + 1) / 256;
+        }
+        vectors.push(vec);
+      }
+      return vectors;
+    },
+  };
+
+  return {
+    provider,
+    calls,
+    totalTextsEmbedded: () => calls.reduce((sum, batch) => sum + batch.length, 0),
+  };
+}
+
+function makeApiKeyAuth(tenantId: string, allowedGroupIds: string[] | null = null): AuthContext {
+  return {
+    kind: "api_key",
+    tenantId,
+    keyId: `key-${tenantId}`,
+    scopes: ["read", "write"],
+    allowedGroupIds,
+  };
+}
+
+async function seedTenant(db: D1Database, tenantId: string): Promise<void> {
+  await db
+    .prepare(
+      "INSERT INTO tenants (id, name, created_at) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING",
+    )
+    .bind(tenantId, `Tenant ${tenantId}`, NOW_ISO)
+    .run();
+}
+
+describe("S4.3 synchronous addTriplet", () => {
+  let mockVectorize: MockVectorize;
+  let vectorize: TenantVectorizeClient;
+  let embeddingMock: CountingEmbeddingMock;
+
+  beforeAll(async () => {
+    await applyD1Migrations(testEnv.DB, testEnv.TEST_MIGRATIONS ?? []);
+    await seedTenant(testEnv.DB, "tenant-alpha");
+    await seedTenant(testEnv.DB, "tenant-beta");
+  });
+
+  beforeEach(async () => {
+    await testEnv.DB.prepare("DELETE FROM edges").run();
+    await testEnv.DB.prepare("DELETE FROM entities").run();
+    mockVectorize = new MockVectorize({
+      indexedMetadataKeys: ["tenant_id", "group_id", "kind"],
+    });
+    vectorize = new TenantVectorizeClient(mockVectorize);
+    embeddingMock = createCountingEmbeddingProvider();
+  });
+
+  it("persists entities + edge in D1, FTS5, and Vectorize (kind e & f) in a single batched embed call with zero LLM extraction", async () => {
+    const auth = makeApiKeyAuth("tenant-alpha");
+
+    const result = await addTriplet(
+      { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+      auth,
+      {
+        groupId: "engineering",
+        sourceEntity: {
+          name: "Alice   Smith",
+          labels: ["Person", "Engineer"],
+          summary: "Staff distributed systems engineer",
+          attributes: { level: "L6" },
+        },
+        targetEntity: {
+          name: "Cloudflare Workers",
+          labels: ["Platform"],
+          summary: "Edge serverless runtime",
+        },
+        edge: {
+          name: "BUILDS_ON",
+          fact: "Alice Smith builds low-latency knowledge graphs on Cloudflare Workers",
+          valid_at: "2026-01-15T12:00:00.000Z",
+          attributes: { confidence: 1 },
+        },
+      },
+    );
+
+    expect(result.tenant_id).toBe("tenant-alpha");
+    expect(result.group_id).toBe("engineering");
+    expect(result.source_entity.created).toBe(true);
+    expect(result.source_entity.embedded).toBe(true);
+    expect(result.source_entity.normalized_name).toBe("alice smith");
+    expect(result.target_entity.created).toBe(true);
+    expect(result.target_entity.embedded).toBe(true);
+    expect(result.edge.created).toBe(true);
+    expect(result.edge.embedded).toBe(true);
+    expect(result.embedded_count).toBe(3);
+
+    // Single batched embedding call for source, target, edge; zero generative LLM calls
+    expect(embeddingMock.calls).toHaveLength(1);
+    expect(embeddingMock.calls[0]).toEqual([
+      "Alice   Smith\nStaff distributed systems engineer",
+      "Cloudflare Workers\nEdge serverless runtime",
+      "BUILDS_ON\nAlice Smith builds low-latency knowledge graphs on Cloudflare Workers",
+    ]);
+
+    const expectedSourceSha = await sha256Hex("Alice   Smith\nStaff distributed systems engineer");
+    const expectedEdgeSha = await sha256Hex(
+      "BUILDS_ON\nAlice Smith builds low-latency knowledge graphs on Cloudflare Workers",
+    );
+    expect(result.source_entity.text_sha256).toBe(expectedSourceSha);
+    expect(result.edge.text_sha256).toBe(expectedEdgeSha);
+
+    // Verify D1 rows
+    const entityRows = await testEnv.DB.prepare(
+      "SELECT uuid, group_id, name, normalized_name, labels, summary, text_sha256, attributes FROM entities WHERE tenant_id = ? ORDER BY normalized_name ASC",
+    )
+      .bind("tenant-alpha")
+      .all<{
+        uuid: string;
+        group_id: string;
+        name: string;
+        normalized_name: string;
+        labels: string;
+        summary: string;
+        text_sha256: string;
+        attributes: string | null;
+      }>();
+    expect(entityRows.results).toHaveLength(2);
+
+    const edgeRow = await testEnv.DB.prepare(
+      "SELECT uuid, group_id, source_node_uuid, target_node_uuid, name, fact, text_sha256, episodes, valid_at, invalid_at, expired_at, attributes FROM edges WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind("tenant-alpha", result.edge.uuid)
+      .first<{
+        uuid: string;
+        group_id: string;
+        source_node_uuid: string;
+        target_node_uuid: string;
+        name: string;
+        fact: string;
+        text_sha256: string;
+        episodes: string;
+        valid_at: string | null;
+        invalid_at: string | null;
+        expired_at: string | null;
+        attributes: string | null;
+      }>();
+    expect(edgeRow).not.toBeNull();
+    expect(edgeRow?.source_node_uuid).toBe(result.source_entity.uuid);
+    expect(edgeRow?.target_node_uuid).toBe(result.target_entity.uuid);
+    expect(edgeRow?.episodes).toBe("[]");
+    expect(edgeRow?.valid_at).toBe("2026-01-15T12:00:00.000Z");
+    expect(edgeRow?.invalid_at).toBeNull();
+
+    // Verify FTS5 indexes populated via triggers
+    const entityFtsHits = await searchEntitiesFts(testEnv.DB, auth, {
+      query: "distributed systems",
+      groupIds: ["engineering"],
+    });
+    expect(entityFtsHits.map((h) => h.uuid)).toEqual([result.source_entity.uuid]);
+
+    const edgeFtsHits = await searchEdgesFts(testEnv.DB, auth, {
+      query: "low-latency knowledge graphs",
+      groupIds: ["engineering"],
+    });
+    expect(edgeFtsHits.map((h) => h.uuid)).toEqual([result.edge.uuid]);
+
+    // Verify Vectorize deterministic 51-byte IDs and 768-dim vectors for kind "e" & "f"
+    const sourceVecId = await toVectorId("tenant-alpha", "e", result.source_entity.uuid);
+    const targetVecId = await toVectorId("tenant-alpha", "e", result.target_entity.uuid);
+    const edgeVecId = await toVectorId("tenant-alpha", "f", result.edge.uuid);
+
+    expect(new TextEncoder().encode(sourceVecId).byteLength).toBe(51);
+    expect(new TextEncoder().encode(targetVecId).byteLength).toBe(51);
+    expect(new TextEncoder().encode(edgeVecId).byteLength).toBe(51);
+    expect(result.vector_ids).toEqual([sourceVecId, targetVecId, edgeVecId]);
+
+    const storedVectors = await mockVectorize.getByIds([sourceVecId, targetVecId, edgeVecId]);
+    expect(storedVectors).toHaveLength(3);
+    for (const vec of storedVectors) {
+      expect(vec.values).toHaveLength(VECTOR_DIMENSIONS);
+    }
+
+    const details = await vectorize.describe();
+    expect(details.vectorCount).toBe(3);
+
+    const entityVectorMatches = await vectorize.queryScoped(auth, {
+      vector: storedVectors[0]?.values ? [...storedVectors[0].values] : [],
+      kind: "entity",
+      groupIds: ["engineering"],
+      topK: 5,
+    });
+    expect(entityVectorMatches.map((m) => m.uuid)).toContain(result.source_entity.uuid);
+
+    const factVectorMatches = await vectorize.queryScoped(auth, {
+      vector: storedVectors[2]?.values ? [...storedVectors[2].values] : [],
+      kind: "fact",
+      groupIds: ["engineering"],
+      topK: 5,
+    });
+    expect(factVectorMatches.map((m) => m.uuid)).toEqual([result.edge.uuid]);
+  });
+
+  it("reuses existing entities by normalized_name or uuid and skips re-embedding when text_sha256 is unchanged", async () => {
+    const auth = makeApiKeyAuth("tenant-alpha");
+
+    const first = await addTriplet(
+      { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+      auth,
+      {
+        groupId: "g1",
+        sourceEntity: {
+          name: "Alice",
+          labels: ["Person"],
+          summary: "Backend engineer",
+        },
+        targetEntity: {
+          name: "D1 Database",
+          labels: ["Service"],
+          summary: "Serverless SQLite",
+        },
+        edge: {
+          uuid: "edge-fixed-1",
+          name: "USES",
+          fact: "Alice uses D1 Database",
+        },
+      },
+    );
+    expect(first.embedded_count).toBe(3);
+    expect(embeddingMock.totalTextsEmbedded()).toBe(3);
+
+    // 1) Reuse source entity by normalized_name (case + extra whitespace) with omitted summary
+    const second = await addTriplet(
+      { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+      auth,
+      {
+        groupId: "g1",
+        sourceEntity: {
+          name: "  ALICE  ",
+        },
+        targetEntity: {
+          name: "Vectorize",
+          summary: "Edge vector index",
+        },
+        edge: {
+          name: "QUERIES",
+          fact: "Alice queries Vectorize",
+        },
+      },
+    );
+
+    expect(second.source_entity.uuid).toBe(first.source_entity.uuid);
+    expect(second.source_entity.created).toBe(false);
+    expect(second.source_entity.embedded).toBe(false);
+    expect(second.source_entity.summary).toBe("Backend engineer");
+    expect(second.source_entity.text_sha256).toBe(first.source_entity.text_sha256);
+    expect(second.embedded_count).toBe(2);
+    expect(embeddingMock.calls).toHaveLength(2);
+    expect(embeddingMock.calls[1]).toEqual([
+      "Vectorize\nEdge vector index",
+      "QUERIES\nAlice queries Vectorize",
+    ]);
+
+    // 2) Reuse both entities and edge by uuid with unchanged text_sha256 -> 0 embedding calls!
+    const third = await addTriplet(
+      { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+      auth,
+      {
+        groupId: "g1",
+        sourceEntity: {
+          uuid: first.source_entity.uuid,
+          name: "Alice",
+          summary: "Backend engineer",
+        },
+        targetEntity: {
+          uuid: first.target_entity.uuid,
+          name: "D1 Database",
+        },
+        edge: {
+          uuid: "edge-fixed-1",
+          name: "USES",
+          fact: "Alice uses D1 Database",
+        },
+      },
+    );
+
+    expect(third.source_entity.embedded).toBe(false);
+    expect(third.target_entity.embedded).toBe(false);
+    expect(third.edge.created).toBe(false);
+    expect(third.edge.embedded).toBe(false);
+    expect(third.embedded_count).toBe(0);
+    expect(third.vector_ids).toEqual([]);
+    expect(embeddingMock.calls).toHaveLength(2);
+
+    // 3) Update source entity summary & edge fact via ON CONFLICT DO UPDATE -> re-embeds only changed texts and updates FTS5
+    const fourth = await addTriplet(
+      { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+      auth,
+      {
+        groupId: "g1",
+        sourceEntity: {
+          uuid: first.source_entity.uuid,
+          name: "Alice",
+          summary: "Principal architect",
+        },
+        targetEntity: {
+          uuid: first.target_entity.uuid,
+          name: "D1 Database",
+        },
+        edge: {
+          uuid: "edge-fixed-1",
+          name: "USES",
+          fact: "Alice architects D1 Database",
+        },
+      },
+    );
+
+    expect(fourth.source_entity.embedded).toBe(true);
+    expect(fourth.target_entity.embedded).toBe(false);
+    expect(fourth.edge.embedded).toBe(true);
+    expect(fourth.embedded_count).toBe(2);
+    expect(embeddingMock.calls).toHaveLength(3);
+    expect(embeddingMock.calls[2]).toEqual([
+      "Alice\nPrincipal architect",
+      "USES\nAlice architects D1 Database",
+    ]);
+
+    // FTS5 update trigger removed stale term and indexed updated term
+    const staleHits = await searchEntitiesFts(testEnv.DB, auth, {
+      query: "Backend",
+      groupIds: ["g1"],
+    });
+    expect(staleHits).toHaveLength(0);
+
+    const updatedHits = await searchEntitiesFts(testEnv.DB, auth, {
+      query: "Principal architect",
+      groupIds: ["g1"],
+    });
+    expect(updatedHits.map((h) => h.uuid)).toEqual([first.source_entity.uuid]);
+  });
+
+  it("handles self-loop triplets without duplicate entity rows or duplicate embeddings", async () => {
+    const auth = makeApiKeyAuth("tenant-alpha");
+
+    const result = await addTriplet(
+      { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+      auth,
+      {
+        sourceEntity: { name: "SelfNode", summary: "Reflexive entity" },
+        targetEntity: { name: "  selfnode  ", summary: "Reflexive entity" },
+        edge: { name: "REFERENCES", fact: "SelfNode references itself" },
+      },
+    );
+
+    expect(result.group_id).toBe("main");
+    expect(result.source_entity.uuid).toBe(result.target_entity.uuid);
+    expect(result.embedded_count).toBe(2);
+    expect(embeddingMock.calls).toHaveLength(1);
+    expect(embeddingMock.calls[0]).toHaveLength(2);
+
+    const countRow = await testEnv.DB.prepare(
+      "SELECT COUNT(*) AS count FROM entities WHERE tenant_id = ? AND group_id = ?",
+    )
+      .bind("tenant-alpha", "main")
+      .first<{ count: number }>();
+    expect(countRow?.count).toBe(1);
+  });
+
+  it("enforces allowed_group_ids: [], restricted groups, group_id byte cap, and tenant isolation", async () => {
+    const denyAllAuth = makeApiKeyAuth("tenant-alpha", []);
+    await expect(
+      addTriplet({ db: testEnv.DB, vectorize, embedding: embeddingMock.provider }, denyAllAuth, {
+        groupId: "g1",
+        sourceEntity: { name: "A" },
+        targetEntity: { name: "B" },
+        edge: { name: "LINKS", fact: "A links B" },
+      }),
+    ).rejects.toMatchObject({ status: 403, code: "group_forbidden" });
+
+    // Even when groupId is omitted (defaults to "main"), [] denies access
+    await expect(
+      addTriplet({ db: testEnv.DB, vectorize, embedding: embeddingMock.provider }, denyAllAuth, {
+        sourceEntity: { name: "A" },
+        targetEntity: { name: "B" },
+        edge: { name: "LINKS", fact: "A links B" },
+      }),
+    ).rejects.toMatchObject({ status: 403, code: "group_forbidden" });
+
+    const restrictedAuth = makeApiKeyAuth("tenant-alpha", ["allowed-group"]);
+    await expect(
+      addTriplet({ db: testEnv.DB, vectorize, embedding: embeddingMock.provider }, restrictedAuth, {
+        groupId: "forbidden-group",
+        sourceEntity: { name: "A" },
+        targetEntity: { name: "B" },
+        edge: { name: "LINKS", fact: "A links B" },
+      }),
+    ).rejects.toMatchObject({ status: 403, code: "group_forbidden" });
+
+    // >64 UTF-8 bytes group_id rejected (17 4-byte emoji = 68 bytes)
+    await expect(
+      addTriplet(
+        { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+        makeApiKeyAuth("tenant-alpha"),
+        {
+          groupId: "🚀".repeat(17),
+          sourceEntity: { name: "A" },
+          targetEntity: { name: "B" },
+          edge: { name: "LINKS", fact: "A links B" },
+        },
+      ),
+    ).rejects.toMatchObject({ status: 400, code: "invalid_input" });
+
+    // API key attempting to write to another tenant is rejected with 403
+    await expect(
+      addTriplet(
+        { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+        makeApiKeyAuth("tenant-alpha"),
+        {
+          tenantId: "tenant-beta",
+          groupId: "g1",
+          sourceEntity: { name: "A" },
+          targetEntity: { name: "B" },
+          edge: { name: "LINKS", fact: "A links B" },
+        },
+      ),
+    ).rejects.toMatchObject({ status: 403, code: "tenant_forbidden" });
+
+    // Nothing was embedded or persisted on rejected calls
+    expect(embeddingMock.calls).toHaveLength(0);
+
+    // Tenant isolation: same entity name/uuid & group in alpha vs beta remain isolated
+    const alphaAuth = makeApiKeyAuth("tenant-alpha");
+    const betaAuth = makeApiKeyAuth("tenant-beta");
+
+    const alphaRes = await addTriplet(
+      { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+      alphaAuth,
+      {
+        groupId: "shared-name",
+        sourceEntity: { uuid: "shared-ent-1", name: "SharedEntity", summary: "Alpha entity" },
+        targetEntity: { uuid: "shared-ent-2", name: "TargetEntity", summary: "Alpha target" },
+        edge: { uuid: "shared-edge-1", name: "REL", fact: "Alpha fact" },
+      },
+    );
+
+    const betaRes = await addTriplet(
+      { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+      betaAuth,
+      {
+        groupId: "shared-name",
+        sourceEntity: { uuid: "shared-ent-1", name: "SharedEntity", summary: "Beta entity" },
+        targetEntity: { uuid: "shared-ent-2", name: "TargetEntity", summary: "Beta target" },
+        edge: { uuid: "shared-edge-1", name: "REL", fact: "Beta fact" },
+      },
+    );
+
+    expect(alphaRes.vector_ids).not.toEqual(betaRes.vector_ids);
+    expect(betaRes.source_entity.created).toBe(true);
+    expect(betaRes.edge.created).toBe(true);
+
+    // Cross-group UUID collision inside same tenant must be rejected
+    await expect(
+      addTriplet(
+        { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+        makeApiKeyAuth("tenant-alpha", ["other-group"]),
+        {
+          groupId: "other-group",
+          sourceEntity: { uuid: "shared-ent-1", name: "Hijack" },
+          targetEntity: { name: "NewTarget" },
+          edge: { name: "HIJACKS", fact: "Cross-group access" },
+        },
+      ),
+    ).rejects.toThrow(AuthError);
+
+    // Bootstrap auth requires valid tenantId
+    const bootstrapAuth: AuthContext = {
+      kind: "bootstrap",
+      tenantId: "__platform__",
+      keyId: "bootstrap",
+      scopes: ["read", "write", "admin"],
+      allowedGroupIds: null,
+    };
+    await expect(
+      addTriplet({ db: testEnv.DB, vectorize, embedding: embeddingMock.provider }, bootstrapAuth, {
+        groupId: "g1",
+        sourceEntity: { name: "A" },
+        targetEntity: { name: "B" },
+        edge: { name: "LINKS", fact: "A links B" },
+      }),
+    ).rejects.toMatchObject({ status: 400, code: "tenant_id_required" });
+
+    expect(normalizeEntityName("  Foo   Bar  ")).toBe("foo bar");
+  });
+});

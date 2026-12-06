@@ -1,0 +1,132 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "graphiti-cf",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-06",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 1 }
+  },
+  "vars": {
+    "DEFAULT_EXTRACTION_PROVIDER": "gemini",
+    "DEFAULT_DECISION_PROVIDER": "workers-ai",
+    "DEFAULT_EMBEDDING_PROVIDER": "workers-ai",
+    "WORKERS_AI_EMBEDDING_MODEL": "@cf/baai/bge-base-en-v1.5",
+    "WORKERS_AI_EXTRACTION_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "WORKERS_AI_DECISION_MODEL": "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+    "WORKERS_AI_RERANKER_MODEL": "@cf/baai/bge-reranker-base",
+    "GEMINI_EXTRACTION_MODEL": "gemini-2.5-flash",
+    "GEMINI_DECISION_MODEL": "gemini-decision-1",
+    "GEMINI_EMBEDDING_MODEL": "gemini-embedding-001",
+    "OPENAI_EXTRACTION_MODEL": "gpt-4.1-mini",
+    "OPENAI_DECISION_MODEL": "gpt-4.1-mini",
+    "OPENAI_EMBEDDING_MODEL": "text-embedding-3-small",
+    "JEV_DECISION_MODEL": "jev-latest",
+    "OPENAI_COMPAT_BASE_URL": "",
+    "OPENAI_COMPAT_MODEL": "",
+    "ALLOWED_AI_HOSTS": "",
+    "ENABLE_NOISE_TRIAGE": "false",
+    "VECTOR_DIMENSIONS": "768",
+    "CF_ACCESS_ENABLED": "false",
+    "CF_ACCESS_TEAM_DOMAIN": "",
+    "CF_ACCESS_AUD": ""
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "graphiti-cf-db",
+      "database_id": "<REPLACE_WITH_D1_ID>",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vectorize": [
+    {
+      "binding": "VECTORIZE",
+      "index_name": "graphiti-cf-vec"
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  },
+  "workflows": [
+    {
+      "name": "add-episode-workflow",
+      "binding": "ADD_EPISODE_WORKFLOW",
+      "class_name": "AddEpisodeWorkflow"
+    },
+    {
+      "name": "build-communities-workflow",
+      "binding": "BUILD_COMMUNITIES_WORKFLOW",
+      "class_name": "BuildCommunitiesWorkflow"
+    }
+  ],
+  "env": {
+    "staging": {
+      "name": "graphiti-cf-staging",
+      "workers_dev": true,
+      "observability": {
+        "enabled": true,
+        "head_sampling_rate": 1,
+        "logs": { "enabled": true, "head_sampling_rate": 1 },
+        "traces": { "enabled": true, "head_sampling_rate": 1 }
+      },
+      "vars": {
+        "DEFAULT_EXTRACTION_PROVIDER": "gemini",
+        "DEFAULT_DECISION_PROVIDER": "workers-ai",
+        "DEFAULT_EMBEDDING_PROVIDER": "workers-ai",
+        "WORKERS_AI_EMBEDDING_MODEL": "@cf/baai/bge-base-en-v1.5",
+        "WORKERS_AI_EXTRACTION_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        "WORKERS_AI_DECISION_MODEL": "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+        "WORKERS_AI_RERANKER_MODEL": "@cf/baai/bge-reranker-base",
+        "GEMINI_EXTRACTION_MODEL": "gemini-2.5-flash",
+        "GEMINI_DECISION_MODEL": "gemini-decision-1",
+        "GEMINI_EMBEDDING_MODEL": "gemini-embedding-001",
+        "OPENAI_EXTRACTION_MODEL": "gpt-4.1-mini",
+        "OPENAI_DECISION_MODEL": "gpt-4.1-mini",
+        "OPENAI_EMBEDDING_MODEL": "text-embedding-3-small",
+        "JEV_DECISION_MODEL": "jev-latest",
+        "OPENAI_COMPAT_BASE_URL": "",
+        "OPENAI_COMPAT_MODEL": "",
+        "ALLOWED_AI_HOSTS": "",
+        "ENABLE_NOISE_TRIAGE": "false",
+        "VECTOR_DIMENSIONS": "768",
+        "CF_ACCESS_ENABLED": "false",
+        "CF_ACCESS_TEAM_DOMAIN": "",
+        "CF_ACCESS_AUD": ""
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "graphiti-cf-db-staging",
+          "database_id": "<REPLACE_WITH_STAGING_D1_ID>",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "vectorize": [
+        {
+          "binding": "VECTORIZE",
+          "index_name": "graphiti-cf-vec-staging"
+        }
+      ],
+      "ai": {
+        "binding": "AI"
+      },
+      "workflows": [
+        {
+          "name": "add-episode-workflow-staging",
+          "binding": "ADD_EPISODE_WORKFLOW",
+          "class_name": "AddEpisodeWorkflow"
+        },
+        {
+          "name": "build-communities-workflow-staging",
+          "binding": "BUILD_COMMUNITIES_WORKFLOW",
+          "class_name": "BuildCommunitiesWorkflow"
+        }
+      ]
+    }
+  }
+}
