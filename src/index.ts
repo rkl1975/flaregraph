@@ -1,15 +1,59 @@
 import { Hono } from "hono";
+import { createMcpRoutes } from "./mcp/server";
+import { authMiddleware, type HonoAppEnv, securityHeadersMiddleware } from "./middleware/auth";
+import { createAdminRoutes } from "./routes/admin";
+import { createCoreRoutes, handleRouteError } from "./routes/core";
+import { createSynthesisRoutes } from "./routes/synthesis";
+import type { ResolveServiceDepsOverrides, ServiceRuntimeDeps } from "./services/graphiti";
 import type { AppEnv } from "./types/env";
-import { AddEpisodeWorkflow, BuildCommunitiesWorkflow } from "./workflows/stubs";
+import { AddEpisodeWorkflow } from "./workflows/add-episode";
+import { BuildCommunitiesWorkflow } from "./workflows/build-communities";
 
-const app = new Hono<{ Bindings: AppEnv }>();
+export interface CreateAppOptions {
+  depsFactory?: (env: AppEnv) => Partial<ServiceRuntimeDeps> | ResolveServiceDepsOverrides;
+  authOptions?: {
+    fetchImpl?: typeof fetch;
+    nowMs?: () => number;
+  };
+}
 
-app.get("/health", (c) => {
-  return c.json({ status: "ok" }, 200);
-});
+export function createApp(options?: CreateAppOptions): Hono<HonoAppEnv> {
+  const app = new Hono<HonoAppEnv>();
+
+  app.onError((err, c) => {
+    const logger = options?.depsFactory?.(c.env)?.logger;
+    return handleRouteError(c, err, logger);
+  });
+
+  app.get("/health", (c) => {
+    return c.json({ status: "ok" }, 200);
+  });
+
+  app.use("/v1/*", securityHeadersMiddleware());
+  app.use("/mcp", securityHeadersMiddleware());
+
+  app.use("/v1/*", authMiddleware(options?.authOptions));
+  app.use("/mcp", authMiddleware(options?.authOptions));
+
+  const routeOptions = options?.depsFactory ? { depsFactory: options.depsFactory } : undefined;
+  app.route("/", createCoreRoutes(routeOptions));
+  app.route("/", createAdminRoutes(routeOptions));
+  app.route("/", createSynthesisRoutes(routeOptions));
+  app.route("/", createMcpRoutes(routeOptions));
+
+  app.notFound((c) => {
+    return c.json({ error: "not_found", message: "Route not found" }, 404);
+  });
+
+  return app;
+}
+
+export const app = createApp();
 
 export { AddEpisodeWorkflow, BuildCommunitiesWorkflow };
 
 export default {
-  fetch: app.fetch,
+  fetch(request: Request, env: AppEnv, ctx: ExecutionContext): Response | Promise<Response> {
+    return app.fetch(request, env, ctx);
+  },
 } satisfies ExportedHandler<AppEnv>;
