@@ -2185,14 +2185,10 @@ export async function reembedGraphService(
   auth: AuthContext,
   input: ReembedGraphInput,
 ): Promise<IssueConfirmTokenResult | ReembedGraphResultResponse> {
-  if (!isFeatureFlagEnabled(deps.env.FEATURE_BULK_REEMBED)) {
-    throw new AuthError(
-      403,
-      "feature_disabled",
-      "Bulk re-embedding is disabled (set FEATURE_BULK_REEMBED=true to enable)",
-    );
-  }
   requireScope(auth, "admin");
+  if (!isFeatureFlagEnabled(deps.env.FEATURE_BULK_REEMBED)) {
+    throw new AuthError(403, "feature_disabled", "Bulk re-embedding is disabled");
+  }
   const parsed = ReembedGraphSchema.parse(input);
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
   assertGroupAllowed(auth, parsed.group_id);
@@ -2202,17 +2198,14 @@ export async function reembedGraphService(
     throw new AuthError(503, "server_misconfigured", "CONFIRM_TOKEN_SECRET is not configured");
   }
 
+  const workflow = deps.env.REEMBED_GRAPH_WORKFLOW as Workflow<ReembedGraphParams> | undefined;
+  if (!workflow) {
+    throw new AuthError(503, "server_misconfigured", "REEMBED_GRAPH_WORKFLOW binding is missing");
+  }
+
   const canonicalParams = { tenant_id: tenantId, group_id: parsed.group_id };
 
-  if (parsed.dry_run === true || !parsed.confirm_token) {
-    if (parsed.dry_run !== true) {
-      throw new AuthError(
-        400,
-        "confirm_token_required",
-        "Destructive/bulk re-embedding requires dry_run=true first, then resubmitting with confirm_token",
-      );
-    }
-
+  if (parsed.dry_run === true) {
     const [entRow, edgeRow, commRow] = await Promise.all([
       deps.db
         .prepare("SELECT COUNT(*) AS count FROM entities WHERE tenant_id = ? AND group_id = ?")
@@ -2259,11 +2252,6 @@ export async function reembedGraphService(
     confirmToken: parsed.confirm_token,
     nowMs: deps.nowMs?.(),
   });
-
-  const workflow = deps.env.REEMBED_GRAPH_WORKFLOW as Workflow<ReembedGraphParams> | undefined;
-  if (!workflow) {
-    throw new AuthError(503, "server_misconfigured", "REEMBED_GRAPH_WORKFLOW binding is missing");
-  }
 
   const instance = await workflow.create({
     params: {

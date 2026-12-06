@@ -16,6 +16,7 @@ export interface ScheduledCommunitiesResult {
   enabled: boolean;
   checked: number;
   enqueued: number;
+  failed: number;
   groups: ScheduledGroupEntry[];
 }
 
@@ -41,13 +42,15 @@ function parseMaxGroups(raw: string | undefined): number {
 /**
  * Cron handler for optional scheduled community rebuilding.
  * Complete no-op (0 D1 queries, 0 Workflow calls) unless FEATURE_SCHEDULED_COMMUNITIES === "true".
+ * Uses per-tenant round-robin window ranking so one noisy tenant cannot starve others,
+ * and isolates per-group workflow enqueue errors.
  */
 export async function runScheduledCommunities(
   env: AppEnv,
   deps?: ScheduledCommunitiesDeps,
 ): Promise<ScheduledCommunitiesResult> {
   if (!isFeatureFlagEnabled(env.FEATURE_SCHEDULED_COMMUNITIES)) {
-    return { enabled: false, checked: 0, enqueued: 0, groups: [] };
+    return { enabled: false, checked: 0, enqueued: 0, failed: 0, groups: [] };
   }
 
   const logger = deps?.logger ?? createLogger({ component: "scheduled-communities" });
@@ -58,13 +61,21 @@ export async function runScheduledCommunities(
       hasDb: Boolean(db),
       hasWorkflow: Boolean(workflow),
     });
-    return { enabled: true, checked: 0, enqueued: 0, groups: [] };
+    return { enabled: true, checked: 0, enqueued: 0, failed: 0, groups: [] };
   }
 
   const maxGroups = parseMaxGroups(env.SCHEDULED_COMMUNITIES_MAX_GROUPS);
   const res = await db
     .prepare(
-      `SELECT e.tenant_id, e.group_id
+      `WITH stale AS (
+         SELECT
+           e.tenant_id,
+           e.group_id,
+           e.latest_edge_at,
+           ROW_NUMBER() OVER (
+             PARTITION BY e.tenant_id
+             ORDER BY e.latest_edge_at DESC, e.group_id ASC
+           ) AS tenant_rank
          FROM (
            SELECT tenant_id, group_id, MAX(created_at) AS latest_edge_at
              FROM edges
@@ -80,7 +91,10 @@ export async function runScheduledCommunities(
           AND c.group_id = e.group_id
         WHERE c.latest_community_at IS NULL
            OR e.latest_edge_at > c.latest_community_at
-        ORDER BY e.latest_edge_at DESC, e.tenant_id ASC, e.group_id ASC
+       )
+       SELECT tenant_id, group_id
+         FROM stale
+        ORDER BY tenant_rank ASC, latest_edge_at DESC, tenant_id ASC, group_id ASC
         LIMIT ?`,
     )
     .bind(maxGroups)
@@ -88,24 +102,35 @@ export async function runScheduledCommunities(
 
   const rows = res.results ?? [];
   const groups: ScheduledGroupEntry[] = [];
+  let failed = 0;
 
   for (const row of rows) {
-    const instance = await workflow.create({
-      params: {
+    try {
+      const instance = await workflow.create({
+        params: {
+          tenantId: row.tenant_id,
+          groupId: row.group_id,
+        },
+      });
+      groups.push({
         tenantId: row.tenant_id,
         groupId: row.group_id,
-      },
-    });
-    groups.push({
-      tenantId: row.tenant_id,
-      groupId: row.group_id,
-      workflowId: instance.id,
-    });
+        workflowId: instance.id,
+      });
+    } catch (err) {
+      failed += 1;
+      logger.error("scheduled_communities_enqueue_failed", {
+        tenantId: row.tenant_id,
+        groupId: row.group_id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   logger.info("scheduled_communities_completed", {
     checked: rows.length,
     enqueued: groups.length,
+    failed,
     maxGroups,
   });
 
@@ -113,6 +138,7 @@ export async function runScheduledCommunities(
     enabled: true,
     checked: rows.length,
     enqueued: groups.length,
+    failed,
     groups,
   };
 }

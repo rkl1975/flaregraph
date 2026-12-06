@@ -2,7 +2,7 @@ import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type EmbeddingProvider, EXPECTED_EMBEDDING_DIMENSIONS } from "../src/ai/embeddings";
-import type { AuthContext } from "../src/auth/keys";
+import { type AuthContext, sha256Hex } from "../src/auth/keys";
 import { createTenant } from "../src/db/tenants";
 import { createApp } from "../src/index";
 import { reembedGraphService, resolveServiceDeps } from "../src/services/graphiti";
@@ -196,7 +196,6 @@ describe("S7.3 feature-flagged bulk re-embedding Workflow & /v1/admin/reembed", 
       totalVectors: 4,
     });
     expect(stepNames).toEqual([
-      "count-reembed-targets",
       "reembed-entities-batch-1",
       "reembed-edges-batch-1",
       "reembed-communities-batch-1",
@@ -210,6 +209,73 @@ describe("S7.3 feature-flagged bulk re-embedding Workflow & /v1/admin/reembed", 
     const updatedEntity = await testEnv.DB.prepare(
       "SELECT text_sha256 FROM entities WHERE tenant_id = 't-reembed' AND uuid = 'e1'",
     ).first<{ text_sha256: string }>();
-    expect(updatedEntity?.text_sha256).not.toBe("stale-hash");
+    expect(updatedEntity?.text_sha256).toBe(await sha256Hex("Alpha\nFirst node"));
+
+    const updatedEdge = await testEnv.DB.prepare(
+      "SELECT text_sha256 FROM edges WHERE tenant_id = 't-reembed' AND uuid = 'ed1'",
+    ).first<{ text_sha256: string }>();
+    expect(updatedEdge?.text_sha256).toBe(await sha256Hex("LINKS\nAlpha links Beta"));
+
+    const updatedComm = await testEnv.DB.prepare(
+      "SELECT text_sha256 FROM communities WHERE tenant_id = 't-reembed' AND uuid = 'c1'",
+    ).first<{ text_sha256: string }>();
+    expect(updatedComm?.text_sha256).toBe(await sha256Hex("Cluster 1\nAlpha and Beta cluster"));
+  });
+
+  it("enforces admin scope before feature flag and uses keyset pagination across >50 entities", async () => {
+    await createTenant(testEnv.DB, { id: "t-reembed", name: "Reembed Tenant" });
+
+    // Non-admin caller gets insufficient_scope even when FEATURE_BULK_REEMBED is false (no oracle)
+    const readAuth: AuthContext = {
+      kind: "api_key",
+      tenantId: "t-reembed",
+      keyId: "k-read",
+      scopes: ["read"],
+      allowedGroupIds: null,
+    };
+    const depsOff = resolveServiceDeps(
+      {
+        ...testEnv,
+        CONFIRM_TOKEN_SECRET: "test-confirm-secret",
+        FEATURE_BULK_REEMBED: "false",
+      },
+      { db: testEnv.DB, vectorize: new TenantVectorizeClient(new MockVectorize()) },
+    );
+    await expect(
+      reembedGraphService(depsOff, readAuth, { group_id: "main", dry_run: true }),
+    ).rejects.toMatchObject({ code: "insufficient_scope", status: 403 });
+
+    // Multi-batch keyset pagination (> REEMBED_BATCH_SIZE = 50)
+    const inserts: D1PreparedStatement[] = [];
+    for (let i = 1; i <= 55; i++) {
+      const id = `e-${String(i).padStart(3, "0")}`;
+      inserts.push(
+        testEnv.DB.prepare(
+          `INSERT INTO entities (tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, created_at, updated_at)
+             VALUES ('t-reembed', ?, 'main', ?, ?, '[]', 'summary', 'old', '2026-12-06T00:00:00.000Z', '2026-12-06T00:00:00.000Z')`,
+        ).bind(id, `Node ${i}`, `node ${i}`),
+      );
+    }
+    await testEnv.DB.batch(inserts.slice(0, 50));
+    await testEnv.DB.batch(inserts.slice(50));
+
+    const mockVec = new MockVectorize();
+    const vectorize = new TenantVectorizeClient(mockVec);
+    const embedding = makeMockEmbedding();
+    const stepNames: string[] = [];
+    const step: WorkflowStepRunner = {
+      async do(name, fn) {
+        stepNames.push(name);
+        return fn();
+      },
+    };
+
+    const res = await runReembedGraphPipeline(
+      { db: testEnv.DB, vectorize, embedding, step },
+      { tenantId: "t-reembed", groupId: "main" },
+    );
+    expect(res.entitiesReembedded).toBe(55);
+    expect(stepNames).toContain("reembed-entities-batch-1");
+    expect(stepNames).toContain("reembed-entities-batch-2");
   });
 });

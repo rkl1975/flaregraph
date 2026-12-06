@@ -1,5 +1,7 @@
 export const DEFAULT_MMR_LAMBDA = 0.7;
 export const MAX_RERANK_CANDIDATES = 30;
+export const MAX_RERANK_TEXT_CHARS = 2000;
+export const MAX_MMR_TOKENS_PER_ITEM = 256;
 export const DEFAULT_WORKERS_AI_RERANKER_MODEL = "@cf/baai/bge-reranker-base";
 
 export interface RerankerBinding {
@@ -18,11 +20,19 @@ function compareScoredDescUuidAsc<T extends { score: number; uuid: string }>(a: 
 }
 
 function tokenizeForSimilarity(text: string): Set<string> {
-  const tokens = text
+  const truncated = text.slice(0, MAX_RERANK_TEXT_CHARS);
+  const tokens = truncated
     .toLowerCase()
-    .split(/[^a-z0-9]+/)
+    .split(/[^\p{L}\p{N}]+/u)
     .filter((token) => token.length > 1);
-  return new Set(tokens);
+  const set = new Set<string>();
+  for (const token of tokens) {
+    set.add(token);
+    if (set.size >= MAX_MMR_TOKENS_PER_ITEM) {
+      break;
+    }
+  }
+  return set;
 }
 
 function jaccardSimilarity(a: Set<string>, b: Set<string>): number {
@@ -79,6 +89,8 @@ function parseRerankerResponse(raw: unknown): RerankerScoreEntry[] {
 /**
  * Re-scores up to MAX_RERANK_CANDIDATES items using Cloudflare Workers AI
  * cross-encoder reranker (default: @cf/baai/bge-reranker-base).
+ * Degrades gracefully to the original RRF order if ai.run throws or returns empty results.
+ * Partitions scored vs unscored items so incompatible score scales are never mixed.
  */
 export async function rerankWithCrossEncoder<T extends { score: number; uuid: string }>(
   ai: RerankerBinding,
@@ -92,17 +104,23 @@ export async function rerankWithCrossEncoder<T extends { score: number; uuid: st
   }
 
   const bounded = candidates.slice(0, MAX_RERANK_CANDIDATES);
-  const contexts = bounded.map((item) => ({ text: getText(item).slice(0, 2000) }));
+  const tail = candidates.slice(MAX_RERANK_CANDIDATES);
+  const contexts = bounded.map((item) => ({ text: getText(item).slice(0, MAX_RERANK_TEXT_CHARS) }));
 
-  const raw = await ai.run(model, {
-    query: query.slice(0, 1000),
-    contexts,
-    top_k: bounded.length,
-  });
+  let raw: unknown;
+  try {
+    raw = await ai.run(model, {
+      query: query.slice(0, 1000),
+      contexts,
+      top_k: bounded.length,
+    });
+  } catch {
+    return [...bounded, ...tail];
+  }
 
   const parsed = parseRerankerResponse(raw);
   if (parsed.length === 0) {
-    return [...bounded];
+    return [...bounded, ...tail];
   }
 
   const scoreByIndex = new Map<number, number>();
@@ -112,18 +130,26 @@ export async function rerankWithCrossEncoder<T extends { score: number; uuid: st
     }
   }
 
-  const rescored = bounded.map((item, idx) => {
+  const scored: T[] = [];
+  const unscored: T[] = [];
+  for (let idx = 0; idx < bounded.length; idx++) {
+    const item = bounded[idx];
+    if (!item) continue;
     const ceScore = scoreByIndex.get(idx);
-    return ceScore !== undefined ? { ...item, score: ceScore } : { ...item };
-  });
+    if (ceScore !== undefined) {
+      scored.push({ ...item, score: ceScore });
+    } else {
+      unscored.push({ ...item });
+    }
+  }
 
-  rescored.sort(compareScoredDescUuidAsc);
-  return rescored;
+  scored.sort(compareScoredDescUuidAsc);
+  return [...scored, ...unscored, ...tail];
 }
 
 /**
  * CPU-bounded Maximal Marginal Relevance (MMR) diversity reranking over at most
- * MAX_RERANK_CANDIDATES items using normalized token Jaccard similarity.
+ * MAX_RERANK_CANDIDATES items using Unicode-aware normalized token Jaccard similarity.
  */
 export function rerankWithMmr<T extends { score: number; uuid: string }>(
   candidates: readonly T[],
@@ -132,13 +158,13 @@ export function rerankWithMmr<T extends { score: number; uuid: string }>(
   lambda = DEFAULT_MMR_LAMBDA,
 ): T[] {
   if (candidates.length <= 1 || maxResults <= 1) {
-    return candidates.slice(0, Math.max(0, maxResults));
+    return [...candidates].sort(compareScoredDescUuidAsc).slice(0, Math.max(0, maxResults));
   }
 
   const clampedLambda = Number.isFinite(lambda)
     ? Math.min(1, Math.max(0, lambda))
     : DEFAULT_MMR_LAMBDA;
-  const bounded = candidates.slice(0, MAX_RERANK_CANDIDATES);
+  const bounded = [...candidates.slice(0, MAX_RERANK_CANDIDATES)].sort(compareScoredDescUuidAsc);
   const targetCount = Math.min(maxResults, bounded.length);
 
   let maxScore = Number.NEGATIVE_INFINITY;
@@ -156,7 +182,6 @@ export function rerankWithMmr<T extends { score: number; uuid: string }>(
   const selectedIndices: number[] = [];
   const remaining = new Set<number>(bounded.map((_, idx) => idx));
 
-  // Always pick the top-relevance candidate first (bounded is pre-sorted).
   selectedIndices.push(0);
   remaining.delete(0);
 

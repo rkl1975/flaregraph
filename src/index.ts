@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { createMcpRoutes } from "./mcp/server";
 import { authMiddleware, type HonoAppEnv, securityHeadersMiddleware } from "./middleware/auth";
+import { createLogger } from "./observability/logger";
 import { createAdminRoutes } from "./routes/admin";
 import { createCoreRoutes, handleRouteError } from "./routes/core";
 import { createSynthesisRoutes } from "./routes/synthesis";
@@ -59,6 +60,13 @@ export default {
     return app.fetch(request, env, ctx);
   },
   scheduled(_controller: ScheduledController, env: AppEnv, ctx: ExecutionContext): void {
-    ctx.waitUntil(runScheduledCommunities(env));
+    const logger = createLogger({ component: "scheduled" });
+    ctx.waitUntil(
+      runScheduledCommunities(env, { logger }).catch((err) => {
+        logger.error("scheduled_handler_failed", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }),
+    );
   },
 } satisfies ExportedHandler<AppEnv>;

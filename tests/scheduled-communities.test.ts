@@ -36,7 +36,7 @@ describe("S7.2 feature-flagged scheduled build_communities Cron handler", () => 
       },
     );
 
-    expect(result).toEqual({ enabled: false, checked: 0, enqueued: 0, groups: [] });
+    expect(result).toEqual({ enabled: false, checked: 0, enqueued: 0, failed: 0, groups: [] });
     expect(prepareSpy).not.toHaveBeenCalled();
     expect(wfCreate).not.toHaveBeenCalled();
     prepareSpy.mockRestore();
@@ -105,6 +105,55 @@ describe("S7.2 feature-flagged scheduled build_communities Cron handler", () => 
       },
     );
     expect(allStale.enqueued).toBe(2);
+    expect(allStale.failed).toBe(0);
     expect(allStale.groups.map((g) => g.groupId)).toEqual(["g-stale-2", "g-stale-1"]);
+  });
+
+  it("enforces per-tenant round-robin fairness and isolates per-group enqueue errors", async () => {
+    await createTenant(testEnv.DB, { id: "t-noisy", name: "Noisy Tenant" });
+    await createTenant(testEnv.DB, { id: "t-quiet", name: "Quiet Tenant" });
+
+    await testEnv.DB.batch([
+      testEnv.DB.prepare(
+        `INSERT INTO entities (tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, created_at, updated_at)
+         VALUES ('t-noisy', 'n1', 'g1', 'A', 'a', '[]', '', 'h1', '2026-12-06T01:00:00.000Z', '2026-12-06T01:00:00.000Z'),
+                ('t-noisy', 'n2', 'g1', 'B', 'b', '[]', '', 'h2', '2026-12-06T01:00:00.000Z', '2026-12-06T01:00:00.000Z'),
+                ('t-noisy', 'n3', 'g2', 'C', 'c', '[]', '', 'h3', '2026-12-06T02:00:00.000Z', '2026-12-06T02:00:00.000Z'),
+                ('t-noisy', 'n4', 'g2', 'D', 'd', '[]', '', 'h4', '2026-12-06T02:00:00.000Z', '2026-12-06T02:00:00.000Z'),
+                ('t-quiet', 'q1', 'main', 'E', 'e', '[]', '', 'h5', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z'),
+                ('t-quiet', 'q2', 'main', 'F', 'f', '[]', '', 'h6', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`,
+      ),
+      testEnv.DB.prepare(
+        `INSERT INTO edges (tenant_id, uuid, group_id, source_node_uuid, target_node_uuid, name, fact, text_sha256, episodes, created_at)
+         VALUES ('t-noisy', 'ne1', 'g1', 'n1', 'n2', 'REL', 'A->B', 'eh1', '[]', '2026-12-06T01:00:00.000Z'),
+                ('t-noisy', 'ne2', 'g2', 'n3', 'n4', 'REL', 'C->D', 'eh2', '[]', '2026-12-06T02:00:00.000Z'),
+                ('t-quiet', 'qe1', 'main', 'q1', 'q2', 'REL', 'E->F', 'eh3', '[]', '2026-12-01T00:00:00.000Z')`,
+      ),
+    ]);
+
+    // With maxGroups=2, round-robin ensures t-quiet gets a slot instead of t-noisy taking both
+    const wfCreate = vi.fn(async ({ params }: { params: BuildCommunitiesParams }) => {
+      if (params.tenantId === "t-noisy") {
+        throw new Error("Simulated transient workflow error");
+      }
+      return { id: `wf-${params.tenantId}-${params.groupId}` };
+    });
+
+    const res = await runScheduledCommunities(
+      {
+        ...testEnv,
+        FEATURE_SCHEDULED_COMMUNITIES: "true",
+        SCHEDULED_COMMUNITIES_MAX_GROUPS: "2",
+      },
+      {
+        db: testEnv.DB,
+        workflow: { create: wfCreate } as unknown as Workflow<BuildCommunitiesParams>,
+      },
+    );
+
+    expect(res.checked).toBe(2);
+    expect(res.failed).toBe(1);
+    expect(res.enqueued).toBe(1);
+    expect(res.groups[0]?.tenantId).toBe("t-quiet");
   });
 });

@@ -91,17 +91,46 @@ describe("S7.1 feature-flagged search reranking (bge-reranker-base + MMR)", () =
     const emptyAi: RerankerBinding = { run: vi.fn(async () => ({})) };
     const fallback = await rerankWithCrossEncoder(emptyAi, "query", items, (x) => x.text);
     expect(fallback.map((x) => x.uuid)).toEqual(["u1", "u2", "u3"]);
+
+    // Transient Workers AI error falls back cleanly without failing search
+    const failingAi: RerankerBinding = {
+      run: vi.fn(async () => {
+        throw new Error("Workers AI 503");
+      }),
+    };
+    const errorFallback = await rerankWithCrossEncoder(failingAi, "query", items, (x) => x.text);
+    expect(errorFallback.map((x) => x.uuid)).toEqual(["u1", "u2", "u3"]);
+
+    // Partial IDs: scored items partition ahead of unscored items (no score-scale mixing)
+    const partialAi: RerankerBinding = {
+      run: vi.fn(async () => ({
+        response: [{ id: 2, score: 0.01 }],
+      })),
+    };
+    const partial = await rerankWithCrossEncoder(partialAi, "query", items, (x) => x.text);
+    expect(partial.map((x) => x.uuid)).toEqual(["u3", "u1", "u2"]);
   });
 
-  it("diversifies near-duplicate candidates via CPU-bounded MMR", () => {
+  it("diversifies near-duplicate candidates via CPU-bounded Unicode-aware MMR", () => {
     const items = [
-      { uuid: "a1", score: 1.0, text: "graphiti uses cloudflare d1 sqlite database" },
       { uuid: "a2", score: 0.98, text: "graphiti uses cloudflare d1 sqlite database storage" },
+      { uuid: "a1", score: 1.0, text: "graphiti uses cloudflare d1 sqlite database" },
       { uuid: "b1", score: 0.9, text: "vectorize indexes 768 dimension cosine embeddings" },
     ];
 
+    // Even with unsorted input, highest relevance (a1) is picked first, then diverse (b1)
     const diverse = rerankWithMmr(items, (x) => x.text, 2, 0.5);
     expect(diverse.map((x) => x.uuid)).toEqual(["a1", "b1"]);
+
+    // Unicode / non-Latin tokens diversify cleanly
+    const unicodeItems = [
+      { uuid: "jp1", score: 1.0, text: "東京 クラウドフレア データベース" },
+      { uuid: "jp2", score: 0.98, text: "東京 クラウドフレア データベース 保存" },
+      { uuid: "jp3", score: 0.95, text: "大阪 ベクトル 検索 エンジン" },
+      { uuid: "jp4", score: 0.5, text: "名古屋 ネットワーク" },
+    ];
+    const unicodeDiverse = rerankWithMmr(unicodeItems, (x) => x.text, 2, 0.5);
+    expect(unicodeDiverse.map((x) => x.uuid)).toEqual(["jp1", "jp3"]);
   });
 
   it("ignores rerank and mmr when FEATURE_SEARCH_RERANK is false, and applies them when true", async () => {

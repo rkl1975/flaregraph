@@ -9,6 +9,7 @@ import { getSharedMockVectorize, resolveVectorizeBinding } from "../vector/mock"
 
 export const REEMBED_BATCH_SIZE = 50;
 const D1_BATCH_STATEMENT_LIMIT = 50;
+const MAX_REEMBED_BATCHES_PER_KIND = 500;
 
 export type ReembedGraphParams = {
   tenantId: string;
@@ -53,7 +54,14 @@ interface CommunityReembedRow {
   uuid: string;
   name: string;
   summary: string;
+  text_sha256: string | null;
 }
+
+type KeysetBatchResult = {
+  processed: number;
+  lastUuid: string;
+  hasMore: boolean;
+};
 
 function chunkArray<T>(items: readonly T[], chunkSize: number): T[][] {
   const chunks: T[][] = [];
@@ -72,183 +80,223 @@ async function runD1Batches(db: D1Database, statements: D1PreparedStatement[]): 
   }
 }
 
+/**
+ * Re-embeds all entities, edges, and communities for (tenantId, groupId) using
+ * keyset pagination (uuid > cursor) to avoid O(N^2) OFFSET scans and concurrent
+ * mutation drift, preserving canonical `\n` embed/hash formatting across the codebase.
+ */
 export async function runReembedGraphPipeline(
   deps: ReembedGraphPipelineDeps,
   params: ReembedGraphParams,
 ): Promise<ReembedGraphResult> {
-  assertUtf8MaxBytes(params.tenantId, "tenantId", MAX_IDENTIFIER_BYTES);
-  assertUtf8MaxBytes(params.groupId, "groupId", MAX_IDENTIFIER_BYTES);
-
-  const counts = await deps.step.do("count-reembed-targets", async () => {
-    const [entRow, edgeRow, commRow] = await Promise.all([
-      deps.db
-        .prepare("SELECT COUNT(*) AS count FROM entities WHERE tenant_id = ? AND group_id = ?")
-        .bind(params.tenantId, params.groupId)
-        .first<{ count: number }>(),
-      deps.db
-        .prepare("SELECT COUNT(*) AS count FROM edges WHERE tenant_id = ? AND group_id = ?")
-        .bind(params.tenantId, params.groupId)
-        .first<{ count: number }>(),
-      deps.db
-        .prepare("SELECT COUNT(*) AS count FROM communities WHERE tenant_id = ? AND group_id = ?")
-        .bind(params.tenantId, params.groupId)
-        .first<{ count: number }>(),
-    ]);
-    return {
-      entities: Number(entRow?.count ?? 0),
-      edges: Number(edgeRow?.count ?? 0),
-      communities: Number(commRow?.count ?? 0),
-    };
-  });
+  assertUtf8MaxBytes(params.tenantId, "tenant_id", MAX_IDENTIFIER_BYTES);
+  assertUtf8MaxBytes(params.groupId, "group_id", MAX_IDENTIFIER_BYTES);
 
   let entitiesReembedded = 0;
-  const entityBatches = Math.ceil(counts.entities / REEMBED_BATCH_SIZE);
-  for (let batchIdx = 0; batchIdx < entityBatches; batchIdx++) {
-    const offset = batchIdx * REEMBED_BATCH_SIZE;
-    const processed = await deps.step.do(`reembed-entities-batch-${batchIdx + 1}`, async () => {
-      const res = await deps.db
-        .prepare(
-          `SELECT uuid, name, summary, text_sha256
-             FROM entities
-            WHERE tenant_id = ? AND group_id = ?
-            ORDER BY uuid ASC
-            LIMIT ? OFFSET ?`,
-        )
-        .bind(params.tenantId, params.groupId, REEMBED_BATCH_SIZE, offset)
-        .all<EntityReembedRow>();
-      const rows = res.results ?? [];
-      if (rows.length === 0) {
-        return 0;
-      }
+  let entityCursor = "";
+  for (let batchIdx = 1; batchIdx <= MAX_REEMBED_BATCHES_PER_KIND; batchIdx++) {
+    const cursor = entityCursor;
+    const res = await deps.step.do<KeysetBatchResult>(
+      `reembed-entities-batch-${batchIdx}`,
+      async () => {
+        const query = await deps.db
+          .prepare(
+            `SELECT uuid, name, summary, text_sha256
+               FROM entities
+              WHERE tenant_id = ? AND group_id = ? AND uuid > ?
+              ORDER BY uuid ASC
+              LIMIT ?`,
+          )
+          .bind(params.tenantId, params.groupId, cursor, REEMBED_BATCH_SIZE)
+          .all<EntityReembedRow>();
+        const rows = query.results ?? [];
+        if (rows.length === 0) {
+          return { processed: 0, lastUuid: cursor, hasMore: false };
+        }
 
-      const texts = rows.map((r) => (r.summary ? `${r.name}: ${r.summary}` : r.name));
-      const vectors = await deps.embedding.embed(texts);
-      const upserts: VectorUpsertRecord[] = [];
-      const hashUpdates: D1PreparedStatement[] = [];
-
-      for (let i = 0; i < rows.length; i++) {
-        const row = rows[i];
-        const vec = vectors[i];
-        const text = texts[i];
-        if (!row || !vec || text === undefined) continue;
-
-        upserts.push({
-          kind: "e",
-          uuid: row.uuid,
-          values: vec,
-        });
-
-        const nextHash = await sha256Hex(text);
-        if (nextHash !== row.text_sha256) {
-          hashUpdates.push(
-            deps.db
-              .prepare("UPDATE entities SET text_sha256 = ? WHERE tenant_id = ? AND uuid = ?")
-              .bind(nextHash, params.tenantId, row.uuid),
+        const texts = rows.map((r) => `${r.name}\n${r.summary}`);
+        const vectors = await deps.embedding.embed(texts);
+        if (vectors.length !== rows.length) {
+          throw new Error(
+            `Embedding provider returned ${vectors.length} vectors for ${rows.length} entities`,
           );
         }
-      }
 
-      await deps.vectorize.upsertRecords(params.tenantId, params.groupId, upserts);
-      await runD1Batches(deps.db, hashUpdates);
-      return upserts.length;
-    });
-    entitiesReembedded += processed;
+        const upserts: VectorUpsertRecord[] = [];
+        const hashUpdates: D1PreparedStatement[] = [];
+
+        for (let i = 0; i < rows.length; i++) {
+          const row = rows[i];
+          const vec = vectors[i];
+          const text = texts[i];
+          if (!row || !vec || text === undefined) continue;
+
+          upserts.push({ kind: "e", uuid: row.uuid, values: vec });
+
+          const nextHash = await sha256Hex(text);
+          if (nextHash !== row.text_sha256) {
+            hashUpdates.push(
+              deps.db
+                .prepare(
+                  "UPDATE entities SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
+                )
+                .bind(nextHash, params.tenantId, params.groupId, row.uuid),
+            );
+          }
+        }
+
+        await deps.vectorize.upsertRecords(params.tenantId, params.groupId, upserts);
+        await runD1Batches(deps.db, hashUpdates);
+        const lastUuid = rows[rows.length - 1]?.uuid ?? cursor;
+        return {
+          processed: upserts.length,
+          lastUuid,
+          hasMore: rows.length === REEMBED_BATCH_SIZE,
+        };
+      },
+    );
+
+    entitiesReembedded += res.processed;
+    entityCursor = res.lastUuid;
+    if (!res.hasMore) break;
   }
 
   let edgesReembedded = 0;
-  const edgeBatches = Math.ceil(counts.edges / REEMBED_BATCH_SIZE);
-  for (let batchIdx = 0; batchIdx < edgeBatches; batchIdx++) {
-    const offset = batchIdx * REEMBED_BATCH_SIZE;
-    const processed = await deps.step.do(`reembed-edges-batch-${batchIdx + 1}`, async () => {
-      const res = await deps.db
-        .prepare(
-          `SELECT uuid, name, fact, text_sha256
-             FROM edges
-            WHERE tenant_id = ? AND group_id = ?
-            ORDER BY uuid ASC
-            LIMIT ? OFFSET ?`,
-        )
-        .bind(params.tenantId, params.groupId, REEMBED_BATCH_SIZE, offset)
-        .all<EdgeReembedRow>();
-      const rows = res.results ?? [];
-      if (rows.length === 0) {
-        return 0;
-      }
+  let edgeCursor = "";
+  for (let batchIdx = 1; batchIdx <= MAX_REEMBED_BATCHES_PER_KIND; batchIdx++) {
+    const cursor = edgeCursor;
+    const res = await deps.step.do<KeysetBatchResult>(
+      `reembed-edges-batch-${batchIdx}`,
+      async () => {
+        const query = await deps.db
+          .prepare(
+            `SELECT uuid, name, fact, text_sha256
+               FROM edges
+              WHERE tenant_id = ? AND group_id = ? AND uuid > ?
+              ORDER BY uuid ASC
+              LIMIT ?`,
+          )
+          .bind(params.tenantId, params.groupId, cursor, REEMBED_BATCH_SIZE)
+          .all<EdgeReembedRow>();
+        const rows = query.results ?? [];
+        if (rows.length === 0) {
+          return { processed: 0, lastUuid: cursor, hasMore: false };
+        }
 
-      const texts = rows.map((r) => `${r.name}: ${r.fact}`);
-      const vectors = await deps.embedding.embed(texts);
-      const upserts: VectorUpsertRecord[] = [];
-      const hashUpdates: D1PreparedStatement[] = [];
-
-      for (let i = 0; i < rows.length; i++) {
-        const row = rows[i];
-        const vec = vectors[i];
-        const text = texts[i];
-        if (!row || !vec || text === undefined) continue;
-
-        upserts.push({
-          kind: "f",
-          uuid: row.uuid,
-          values: vec,
-        });
-
-        const nextHash = await sha256Hex(text);
-        if (nextHash !== row.text_sha256) {
-          hashUpdates.push(
-            deps.db
-              .prepare("UPDATE edges SET text_sha256 = ? WHERE tenant_id = ? AND uuid = ?")
-              .bind(nextHash, params.tenantId, row.uuid),
+        const texts = rows.map((r) => `${r.name}\n${r.fact}`);
+        const vectors = await deps.embedding.embed(texts);
+        if (vectors.length !== rows.length) {
+          throw new Error(
+            `Embedding provider returned ${vectors.length} vectors for ${rows.length} edges`,
           );
         }
-      }
 
-      await deps.vectorize.upsertRecords(params.tenantId, params.groupId, upserts);
-      await runD1Batches(deps.db, hashUpdates);
-      return upserts.length;
-    });
-    edgesReembedded += processed;
+        const upserts: VectorUpsertRecord[] = [];
+        const hashUpdates: D1PreparedStatement[] = [];
+
+        for (let i = 0; i < rows.length; i++) {
+          const row = rows[i];
+          const vec = vectors[i];
+          const text = texts[i];
+          if (!row || !vec || text === undefined) continue;
+
+          upserts.push({ kind: "f", uuid: row.uuid, values: vec });
+
+          const nextHash = await sha256Hex(text);
+          if (nextHash !== row.text_sha256) {
+            hashUpdates.push(
+              deps.db
+                .prepare(
+                  "UPDATE edges SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
+                )
+                .bind(nextHash, params.tenantId, params.groupId, row.uuid),
+            );
+          }
+        }
+
+        await deps.vectorize.upsertRecords(params.tenantId, params.groupId, upserts);
+        await runD1Batches(deps.db, hashUpdates);
+        const lastUuid = rows[rows.length - 1]?.uuid ?? cursor;
+        return {
+          processed: upserts.length,
+          lastUuid,
+          hasMore: rows.length === REEMBED_BATCH_SIZE,
+        };
+      },
+    );
+
+    edgesReembedded += res.processed;
+    edgeCursor = res.lastUuid;
+    if (!res.hasMore) break;
   }
 
   let communitiesReembedded = 0;
-  const communityBatches = Math.ceil(counts.communities / REEMBED_BATCH_SIZE);
-  for (let batchIdx = 0; batchIdx < communityBatches; batchIdx++) {
-    const offset = batchIdx * REEMBED_BATCH_SIZE;
-    const processed = await deps.step.do(`reembed-communities-batch-${batchIdx + 1}`, async () => {
-      const res = await deps.db
-        .prepare(
-          `SELECT uuid, name, summary
-             FROM communities
-            WHERE tenant_id = ? AND group_id = ?
-            ORDER BY uuid ASC
-            LIMIT ? OFFSET ?`,
-        )
-        .bind(params.tenantId, params.groupId, REEMBED_BATCH_SIZE, offset)
-        .all<CommunityReembedRow>();
-      const rows = res.results ?? [];
-      if (rows.length === 0) {
-        return 0;
-      }
+  let communityCursor = "";
+  for (let batchIdx = 1; batchIdx <= MAX_REEMBED_BATCHES_PER_KIND; batchIdx++) {
+    const cursor = communityCursor;
+    const res = await deps.step.do<KeysetBatchResult>(
+      `reembed-communities-batch-${batchIdx}`,
+      async () => {
+        const query = await deps.db
+          .prepare(
+            `SELECT uuid, name, summary, text_sha256
+               FROM communities
+              WHERE tenant_id = ? AND group_id = ? AND uuid > ?
+              ORDER BY uuid ASC
+              LIMIT ?`,
+          )
+          .bind(params.tenantId, params.groupId, cursor, REEMBED_BATCH_SIZE)
+          .all<CommunityReembedRow>();
+        const rows = query.results ?? [];
+        if (rows.length === 0) {
+          return { processed: 0, lastUuid: cursor, hasMore: false };
+        }
 
-      const texts = rows.map((r) => (r.summary ? `${r.name}: ${r.summary}` : r.name));
-      const vectors = await deps.embedding.embed(texts);
-      const upserts: VectorUpsertRecord[] = [];
+        const texts = rows.map((r) => `${r.name}\n${r.summary}`);
+        const vectors = await deps.embedding.embed(texts);
+        if (vectors.length !== rows.length) {
+          throw new Error(
+            `Embedding provider returned ${vectors.length} vectors for ${rows.length} communities`,
+          );
+        }
 
-      for (let i = 0; i < rows.length; i++) {
-        const row = rows[i];
-        const vec = vectors[i];
-        if (!row || !vec) continue;
+        const upserts: VectorUpsertRecord[] = [];
+        const hashUpdates: D1PreparedStatement[] = [];
 
-        upserts.push({
-          kind: "c",
-          uuid: row.uuid,
-          values: vec,
-        });
-      }
+        for (let i = 0; i < rows.length; i++) {
+          const row = rows[i];
+          const vec = vectors[i];
+          const text = texts[i];
+          if (!row || !vec || text === undefined) continue;
 
-      await deps.vectorize.upsertRecords(params.tenantId, params.groupId, upserts);
-      return upserts.length;
-    });
-    communitiesReembedded += processed;
+          upserts.push({ kind: "c", uuid: row.uuid, values: vec });
+
+          const nextHash = await sha256Hex(text);
+          if (nextHash !== row.text_sha256) {
+            hashUpdates.push(
+              deps.db
+                .prepare(
+                  "UPDATE communities SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
+                )
+                .bind(nextHash, params.tenantId, params.groupId, row.uuid),
+            );
+          }
+        }
+
+        await deps.vectorize.upsertRecords(params.tenantId, params.groupId, upserts);
+        await runD1Batches(deps.db, hashUpdates);
+        const lastUuid = rows[rows.length - 1]?.uuid ?? cursor;
+        return {
+          processed: upserts.length,
+          lastUuid,
+          hasMore: rows.length === REEMBED_BATCH_SIZE,
+        };
+      },
+    );
+
+    communitiesReembedded += res.processed;
+    communityCursor = res.lastUuid;
+    if (!res.hasMore) break;
   }
 
   return {
@@ -262,17 +310,27 @@ export async function runReembedGraphPipeline(
 }
 
 export class ReembedGraphWorkflow extends WorkflowEntrypoint<AppEnv, ReembedGraphParams> {
-  async run(
+  override async run(
     event: WorkflowEvent<ReembedGraphParams>,
     step: WorkflowStep,
   ): Promise<ReembedGraphResult> {
     const tenant = await getTenantById(this.env.DB, event.payload.tenantId);
+    if (!tenant) {
+      return {
+        tenantId: event.payload.tenantId,
+        groupId: event.payload.groupId,
+        entitiesReembedded: 0,
+        edgesReembedded: 0,
+        communitiesReembedded: 0,
+        totalVectors: 0,
+      };
+    }
+
     const ai = resolveAIProviders(this.env, { tenant });
     const vectorize = new TenantVectorizeClient(
       resolveVectorizeBinding({
         binding: this.env.VECTORIZE,
         fallbackMock: getSharedMockVectorize(),
-        useMock: !this.env.VECTORIZE,
       }),
     );
 
@@ -281,7 +339,7 @@ export class ReembedGraphWorkflow extends WorkflowEntrypoint<AppEnv, ReembedGrap
         db: this.env.DB,
         vectorize,
         embedding: ai.embedding,
-        step: step as unknown as WorkflowStepRunner,
+        step,
       },
       event.payload,
     );
