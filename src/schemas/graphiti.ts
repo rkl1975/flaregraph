@@ -6,6 +6,7 @@ export const MAX_IDENTIFIER_UTF8_BYTES = 64;
 export const MAX_SEARCH_LIMIT = 50;
 export const MAX_TRAVERSAL_HOPS = 3;
 export const MAX_IMPORT_RECORDS = 50;
+export const MAX_KEY_ALLOWED_GROUPS = 40;
 export const MAX_DLQ_LIMIT = 200;
 
 export function Utf8MaxBytesSchema(maxBytes = MAX_IDENTIFIER_UTF8_BYTES, fieldName = "identifier") {
@@ -199,7 +200,7 @@ export type CreateTenantSchemaInput = z.infer<typeof CreateTenantSchema>;
 export const CreateKeySchema = z.object({
   tenant_id: TenantIdSchema.optional(),
   scopes: z.array(ScopeSchema).min(1),
-  allowed_group_ids: z.array(GroupIdSchema).nullable().optional(),
+  allowed_group_ids: z.array(GroupIdSchema).max(MAX_KEY_ALLOWED_GROUPS).nullable().optional(),
   expires_at: z.number().int().positive().nullable().optional(),
 });
 export type CreateKeySchemaInput = z.infer<typeof CreateKeySchema>;

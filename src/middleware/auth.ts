@@ -403,7 +403,8 @@ export function requireScopes(auth: AuthContext, ...allowedAny: Scope[]): void {
 export function assertCanMintKey(
   auth: AuthContext,
   targetTenantId: string,
-  requestedScopes: Scope[],
+  requestedScopes: readonly Scope[],
+  requestedAllowedGroupIds: string[] | null = null,
 ): void {
   if (!Array.isArray(requestedScopes) || requestedScopes.length === 0) {
     throw new AuthError(400, "invalid_input", "scopes must be a non-empty array");
@@ -428,5 +429,31 @@ export function assertCanMintKey(
       "tenant_forbidden",
       "Tenant admin key cannot mint keys for another tenant",
     );
+  }
+
+  if (auth.allowedGroupIds !== null) {
+    if (auth.allowedGroupIds.length === 0) {
+      throw new AuthError(
+        403,
+        "group_forbidden",
+        "Group-restricted API key with empty allowed_group_ids cannot mint API keys",
+      );
+    }
+    if (requestedAllowedGroupIds === null) {
+      throw new AuthError(
+        403,
+        "group_forbidden",
+        "Group-restricted admin key cannot mint unrestricted API keys",
+      );
+    }
+    for (const groupId of requestedAllowedGroupIds) {
+      if (!auth.allowedGroupIds.includes(groupId)) {
+        throw new AuthError(
+          403,
+          "group_forbidden",
+          `Cannot mint key for unauthorized group: ${groupId}`,
+        );
+      }
+    }
   }
 }

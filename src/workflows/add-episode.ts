@@ -312,12 +312,28 @@ export async function runAddEpisodePipeline(
   try {
     // Step 1: Persist episode & deterministic content_sha256 deduplication
     const persistResult = await step.do<PersistEpisodeResult>("persist-episode", async () => {
+      const existingByUuid = await db
+        .prepare("SELECT group_id FROM episodes WHERE tenant_id = ? AND uuid = ? LIMIT 1")
+        .bind(params.tenantId, params.episodeUuid)
+        .first<{ group_id: string }>();
+
+      if (existingByUuid && existingByUuid.group_id !== params.groupId) {
+        throw new AuthError(
+          403,
+          "group_forbidden",
+          "Cannot overwrite existing episode in a different group",
+        );
+      }
+
       const contentSha256 = await sha256Hex(params.content);
       const existing = await db
         .prepare(
-          "SELECT uuid FROM episodes WHERE tenant_id = ? AND group_id = ? AND content_sha256 = ? LIMIT 1",
+          `SELECT uuid FROM episodes
+            WHERE tenant_id = ? AND group_id = ? AND content_sha256 = ?
+            ORDER BY (uuid = ?) DESC
+            LIMIT 1`,
         )
-        .bind(params.tenantId, params.groupId, contentSha256)
+        .bind(params.tenantId, params.groupId, contentSha256, params.episodeUuid)
         .first<{ uuid: string }>();
 
       // Short-circuit only for a DIFFERENT episodeUuid with identical content;
@@ -337,7 +353,6 @@ export async function runAddEpisodePipeline(
             content, content_sha256, reference_time, saga, saga_previous_episode_uuid, created_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(tenant_id, uuid) DO UPDATE SET
-            group_id = excluded.group_id,
             name = excluded.name,
             source = excluded.source,
             source_description = excluded.source_description,

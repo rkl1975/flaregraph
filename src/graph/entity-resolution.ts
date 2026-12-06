@@ -585,13 +585,13 @@ export async function resolveEntityBatch(
     );
   }
 
-  if (d1Statements.length > 0) {
-    await deps.db.batch(d1Statements);
-  }
-
   const vectorsToUpsert = Array.from(vectorsToUpsertByUuid.values());
   if (vectorsToUpsert.length > 0) {
     await deps.vectorize.upsertRecords(input.tenantId, input.groupId, vectorsToUpsert);
+  }
+
+  if (d1Statements.length > 0) {
+    await deps.db.batch(d1Statements);
   }
 
   return { nameToUuid, stats };

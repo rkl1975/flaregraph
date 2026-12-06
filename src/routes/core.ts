@@ -126,6 +126,21 @@ export function handleRouteError(
     );
   }
 
+  if (
+    err instanceof Error &&
+    /SQLITE_CONSTRAINT|FOREIGN KEY constraint failed|UNIQUE constraint failed|NOT NULL constraint failed/i.test(
+      err.message,
+    )
+  ) {
+    return c.json(
+      {
+        error: "constraint_violation",
+        message: redactText(err.message),
+      },
+      400,
+    );
+  }
+
   const effectiveLogger = logger ?? createLogger({ component: "http-routes" });
   effectiveLogger.error("Unhandled route error", { error: err });
 

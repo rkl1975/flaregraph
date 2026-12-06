@@ -942,4 +942,173 @@ describe("M4 S4.2: Edge invalidation, saga append, and D1 DLQ", () => {
     });
     expect(allAfterReplay).toHaveLength(2);
   });
+
+  it("blocks cross-group episode UUID overwrite and prioritizes own UUID in content_sha256 dedup", async () => {
+    const sharedUuid = "70000000-0000-0000-0000-000000000001";
+    const earlierDupUuid = "70000000-0000-0000-0000-000000000000";
+    const sharedContent = "Idempotent replay content";
+
+    await seedEpisodeRow(testEnv.DB, {
+      tenantId: "tenant-a",
+      groupId: "group-alpha",
+      episodeUuid: earlierDupUuid,
+      content: sharedContent,
+    });
+    await seedEpisodeRow(testEnv.DB, {
+      tenantId: "tenant-a",
+      groupId: "group-alpha",
+      episodeUuid: sharedUuid,
+      content: sharedContent,
+    });
+
+    const { ai, extractSpy } = makeMockAi({
+      extract: async () => ({
+        entities: [{ name: "ReplayEntity", labels: ["Concept"], summary: "Replayed" }],
+        facts: [],
+      }),
+    });
+
+    // Cross-group overwrite attempt using sharedUuid in group-beta MUST fail with 403 group_forbidden
+    const crossGroupRun = createRecordingStep();
+    await expect(
+      runAddEpisodePipeline(
+        {
+          tenantId: "tenant-a",
+          groupId: "group-beta",
+          episodeUuid: sharedUuid,
+          name: "Cross-group attempt",
+          source: "message",
+          content: "Malicious overwrite",
+          referenceTime: NOW_ISO,
+        },
+        crossGroupRun.step,
+        testEnv,
+        { db: testEnv.DB, vectorize, ai, now: () => NOW_ISO },
+      ),
+    ).rejects.toMatchObject({ status: 403, code: "group_forbidden" });
+    expect(extractSpy).not.toHaveBeenCalled();
+
+    const preserved = await testEnv.DB.prepare(
+      "SELECT group_id, content FROM episodes WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind("tenant-a", sharedUuid)
+      .first<{ group_id: string; content: string }>();
+    expect(preserved?.group_id).toBe("group-alpha");
+    expect(preserved?.content).toBe(sharedContent);
+
+    // Same-UUID replay with duplicate content_sha256 in same group prioritizes own UUID and proceeds
+    const replayRun = createRecordingStep();
+    const replayRes = await runAddEpisodePipeline(
+      {
+        tenantId: "tenant-a",
+        groupId: "group-alpha",
+        episodeUuid: sharedUuid,
+        name: "Own UUID Replay",
+        source: "message",
+        content: sharedContent,
+        referenceTime: NOW_ISO,
+        replay: true,
+      },
+      replayRun.step,
+      testEnv,
+      { db: testEnv.DB, vectorize, ai, now: () => NOW_ISO },
+    );
+
+    expect(replayRes.status).toBe("completed");
+    expect(replayRes.deduplicated).toBe(false);
+    expect(replayRes.episodeUuid).toBe(sharedUuid);
+    expect(extractSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("upserts Vectorize before committing D1 so transient Vectorize failure leaves D1 clean for retry", async () => {
+    const episodeUuid = "80000000-0000-0000-0000-000000000001";
+    await seedEpisodeRow(testEnv.DB, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      episodeUuid,
+      content: "Alice works at Acme",
+    });
+
+    const upsertSpy = vi
+      .spyOn(mockIndex, "upsert")
+      .mockRejectedValueOnce(new Error("Transient Vectorize failure"));
+
+    const { ai } = makeMockAi({
+      embed: async (texts) => texts.map((_, idx) => makeBasisVector(60 + idx)),
+    });
+
+    // Fail on fallback entity Vectorize upsert -> D1 must NOT have created fallback entities or edges
+    await expect(
+      resolveAndInvalidateEdgeBatch(
+        {
+          db: testEnv.DB,
+          vectorize,
+          embedding: ai.embedding,
+          decision: ai.decision,
+        },
+        {
+          tenantId: "tenant-a",
+          groupId: "main",
+          episodeUuid,
+          referenceTime: NOW_ISO,
+          nowIso: NOW_ISO,
+          nameToUuid: {},
+          facts: [
+            {
+              source_entity_name: "Alice",
+              target_entity_name: "Acme",
+              name: "WORKS_AT",
+              fact: "Alice works at Acme",
+            },
+          ],
+        },
+      ),
+    ).rejects.toThrow("Transient Vectorize failure");
+
+    const entitiesAfterFirstAttempt = await testEnv.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM entities WHERE tenant_id = ?",
+    )
+      .bind("tenant-a")
+      .first<{ cnt: number }>();
+    expect(entitiesAfterFirstAttempt?.cnt).toBe(0);
+
+    const edgesAfterFirstAttempt = await testEnv.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM edges WHERE tenant_id = ?",
+    )
+      .bind("tenant-a")
+      .first<{ cnt: number }>();
+    expect(edgesAfterFirstAttempt?.cnt).toBe(0);
+
+    // Retry succeeds and persists both D1 rows and Vectorize records
+    upsertSpy.mockRestore();
+    const retryRes = await resolveAndInvalidateEdgeBatch(
+      {
+        db: testEnv.DB,
+        vectorize,
+        embedding: ai.embedding,
+        decision: ai.decision,
+      },
+      {
+        tenantId: "tenant-a",
+        groupId: "main",
+        episodeUuid,
+        referenceTime: NOW_ISO,
+        nowIso: NOW_ISO,
+        nameToUuid: {},
+        facts: [
+          {
+            source_entity_name: "Alice",
+            target_entity_name: "Acme",
+            name: "WORKS_AT",
+            fact: "Alice works at Acme",
+          },
+        ],
+      },
+    );
+
+    expect(retryRes.edgeUuids).toHaveLength(1);
+    const edgeVectorId = await toVectorId("tenant-a", "f", retryRes.edgeUuids[0] ?? "");
+    const storedEdgeVec = await mockIndex.getByIds([edgeVectorId]);
+    expect(storedEdgeVec).toHaveLength(1);
+  });
 });

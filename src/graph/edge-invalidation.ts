@@ -281,11 +281,11 @@ async function resolveMissingFactEntities(
     }
   }
 
-  if (d1Statements.length > 0) {
-    await deps.db.batch(d1Statements);
-  }
   if (vectorsToUpsert.length > 0) {
     await deps.vectorize.upsertRecords(input.tenantId, input.groupId, vectorsToUpsert);
+  }
+  if (d1Statements.length > 0) {
+    await deps.db.batch(d1Statements);
   }
 
   return { createdCount, embeddingsComputed };
@@ -774,12 +774,12 @@ export async function resolveAndInvalidateEdgeBatch(
     }
   }
 
-  if (d1Statements.length > 0) {
-    await deps.db.batch(d1Statements);
-  }
-
   if (vectorsToUpsert.length > 0) {
     await deps.vectorize.upsertRecords(input.tenantId, input.groupId, vectorsToUpsert);
+  }
+
+  if (d1Statements.length > 0) {
+    await deps.db.batch(d1Statements);
   }
 
   return {

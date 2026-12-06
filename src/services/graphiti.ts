@@ -11,6 +11,7 @@ import {
   generateApiKey,
   MAX_IDENTIFIER_BYTES,
   resolveReadableGroupIds,
+  type Scope,
   sha256Hex,
 } from "../auth/keys";
 import {
@@ -382,6 +383,25 @@ export async function addMemoryService(
   assertGroupAllowed(auth, groupId);
 
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
+
+  if (parsed.uuid !== undefined) {
+    const existingEpisode = await deps.db
+      .prepare("SELECT group_id FROM episodes WHERE tenant_id = ? AND uuid = ? LIMIT 1")
+      .bind(tenantId, parsed.uuid)
+      .first<{ group_id: string }>();
+
+    if (existingEpisode) {
+      assertGroupAllowed(auth, existingEpisode.group_id);
+      if (existingEpisode.group_id !== groupId) {
+        throw new ServiceError(
+          409,
+          "episode_group_conflict",
+          `Episode '${parsed.uuid}' already exists in group '${existingEpisode.group_id}'`,
+        );
+      }
+    }
+  }
+
   const workflowBinding = deps.env.ADD_EPISODE_WORKFLOW as unknown as
     | Workflow<AddEpisodeParams>
     | undefined;
@@ -394,7 +414,16 @@ export async function addMemoryService(
   }
 
   const episodeUuid = parsed.uuid ?? crypto.randomUUID();
-  const content = parsed.episode_body ?? parsed.content ?? "";
+  const content = [parsed.episode_body, parsed.content].find(
+    (v): v is string => typeof v === "string" && v.trim().length > 0,
+  );
+  if (!content) {
+    throw new ServiceError(
+      400,
+      "invalid_input",
+      "Either episode_body or content must be a non-empty non-whitespace string",
+    );
+  }
   const nowMs = deps.nowMs?.() ?? Date.now();
   const referenceTime = parsed.reference_time ?? new Date(nowMs).toISOString();
 
@@ -1283,7 +1312,37 @@ export async function createKeyService(
   requireScope(auth, "admin");
   const parsed = CreateKeySchema.parse(input);
   const targetTenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
-  assertCanMintKey(auth, targetTenantId, parsed.scopes);
+  const requestedAllowedGroupIds = parsed.allowed_group_ids ?? null;
+  (
+    assertCanMintKey as (
+      auth: AuthContext,
+      targetTenantId: string,
+      requestedScopes: Scope[],
+      requestedAllowedGroupIds?: string[] | null,
+    ) => void
+  )(auth, targetTenantId, parsed.scopes, requestedAllowedGroupIds);
+
+  if (auth.kind !== "bootstrap" && auth.allowedGroupIds !== null) {
+    if (auth.allowedGroupIds.length === 0) {
+      throw new AuthError(403, "group_forbidden", "API key denies all groups");
+    }
+    if (requestedAllowedGroupIds === null) {
+      throw new AuthError(
+        403,
+        "group_forbidden",
+        "Group-restricted admin key cannot mint unrestricted keys",
+      );
+    }
+    for (const gid of requestedAllowedGroupIds) {
+      if (!auth.allowedGroupIds.includes(gid)) {
+        throw new AuthError(
+          403,
+          "group_forbidden",
+          "Group-restricted admin key cannot mint keys for unauthorized groups",
+        );
+      }
+    }
+  }
 
   const tenant = await getTenantById(deps.db, targetTenantId);
   if (!tenant) {
@@ -1584,6 +1643,34 @@ export interface ImportRecordsResult {
   vector_count: number;
 }
 
+const D1_IMPORT_IN_CHUNK_SIZE = 40;
+
+async function fetchExistingGroupsByUuid(
+  db: D1Database,
+  table: "episodes" | "entities" | "edges",
+  tenantId: string,
+  uuids: readonly string[],
+): Promise<Map<string, string>> {
+  const existing = new Map<string, string>();
+  if (uuids.length === 0) {
+    return existing;
+  }
+  const uniqueUuids = Array.from(new Set(uuids));
+  for (const chunk of chunkArray(uniqueUuids, D1_IMPORT_IN_CHUNK_SIZE)) {
+    const placeholders = chunk.map(() => "?").join(", ");
+    const res = await db
+      .prepare(
+        `SELECT uuid, group_id FROM ${table} WHERE tenant_id = ? AND uuid IN (${placeholders})`,
+      )
+      .bind(tenantId, ...chunk)
+      .all<{ uuid: string; group_id: string }>();
+    for (const row of res.results ?? []) {
+      existing.set(row.uuid, row.group_id);
+    }
+  }
+  return existing;
+}
+
 async function fetchExistingHashes(
   db: D1Database,
   table: "entities" | "edges",
@@ -1595,7 +1682,7 @@ async function fetchExistingHashes(
     return existing;
   }
   const uniqueUuids = Array.from(new Set(uuids));
-  for (const chunk of chunkArray(uniqueUuids, D1_MAX_IN_PARAMS)) {
+  for (const chunk of chunkArray(uniqueUuids, D1_IMPORT_IN_CHUNK_SIZE)) {
     const placeholders = chunk.map(() => "?").join(", ");
     const res = await db
       .prepare(
@@ -1656,6 +1743,145 @@ export async function importRecordsService(
       embedded_count: 0,
       vector_count: 0,
     };
+  }
+
+  const incomingEpisodeGroups = new Map<string, string>();
+  for (const ep of parsed.episodes) {
+    const prior = incomingEpisodeGroups.get(ep.uuid);
+    if (prior !== undefined && prior !== ep.group_id) {
+      throw new ServiceError(
+        409,
+        "group_conflict",
+        `Conflicting group_id values for episode '${ep.uuid}' in import batch`,
+      );
+    }
+    incomingEpisodeGroups.set(ep.uuid, ep.group_id);
+  }
+
+  const incomingEntityGroups = new Map<string, string>();
+  for (const entity of parsed.entities) {
+    const prior = incomingEntityGroups.get(entity.uuid);
+    if (prior !== undefined && prior !== entity.group_id) {
+      throw new ServiceError(
+        409,
+        "group_conflict",
+        `Conflicting group_id values for entity '${entity.uuid}' in import batch`,
+      );
+    }
+    incomingEntityGroups.set(entity.uuid, entity.group_id);
+  }
+
+  const neededEpisodeUuids = new Set<string>(parsed.episodes.map((ep) => ep.uuid));
+  for (const ee of parsed.episode_entities) {
+    neededEpisodeUuids.add(ee.episode_uuid);
+  }
+
+  const neededEntityUuids = new Set<string>(parsed.entities.map((e) => e.uuid));
+  for (const ee of parsed.episode_entities) {
+    neededEntityUuids.add(ee.entity_uuid);
+  }
+  for (const edge of parsed.edges) {
+    neededEntityUuids.add(edge.source_node_uuid);
+    neededEntityUuids.add(edge.target_node_uuid);
+  }
+
+  const [existingEpisodeGroups, existingEntityGroups, existingEdgeGroups] = await Promise.all([
+    fetchExistingGroupsByUuid(deps.db, "episodes", targetTenantId, Array.from(neededEpisodeUuids)),
+    fetchExistingGroupsByUuid(deps.db, "entities", targetTenantId, Array.from(neededEntityUuids)),
+    fetchExistingGroupsByUuid(
+      deps.db,
+      "edges",
+      targetTenantId,
+      parsed.edges.map((e) => e.uuid),
+    ),
+  ]);
+
+  for (const ep of parsed.episodes) {
+    const existingGroup = existingEpisodeGroups.get(ep.uuid);
+    if (existingGroup !== undefined && existingGroup !== ep.group_id) {
+      assertGroupAllowed(auth, existingGroup);
+      throw new ServiceError(
+        403,
+        "group_forbidden",
+        `Cannot move existing episode '${ep.uuid}' across groups`,
+      );
+    }
+  }
+
+  for (const entity of parsed.entities) {
+    const existingGroup = existingEntityGroups.get(entity.uuid);
+    if (existingGroup !== undefined && existingGroup !== entity.group_id) {
+      assertGroupAllowed(auth, existingGroup);
+      throw new ServiceError(
+        403,
+        "group_forbidden",
+        `Cannot move existing entity '${entity.uuid}' across groups`,
+      );
+    }
+  }
+
+  for (const edge of parsed.edges) {
+    const existingGroup = existingEdgeGroups.get(edge.uuid);
+    if (existingGroup !== undefined && existingGroup !== edge.group_id) {
+      assertGroupAllowed(auth, existingGroup);
+      throw new ServiceError(
+        403,
+        "group_forbidden",
+        `Cannot move existing edge '${edge.uuid}' across groups`,
+      );
+    }
+  }
+
+  const resolvedEpisodeGroups = new Map<string, string>(existingEpisodeGroups);
+  for (const [uuid, groupId] of incomingEpisodeGroups.entries()) {
+    resolvedEpisodeGroups.set(uuid, groupId);
+  }
+
+  const resolvedEntityGroups = new Map<string, string>(existingEntityGroups);
+  for (const [uuid, groupId] of incomingEntityGroups.entries()) {
+    resolvedEntityGroups.set(uuid, groupId);
+  }
+
+  for (const ee of parsed.episode_entities) {
+    const epGroup = resolvedEpisodeGroups.get(ee.episode_uuid);
+    const entGroup = resolvedEntityGroups.get(ee.entity_uuid);
+    if (!epGroup || !entGroup) {
+      throw new ServiceError(
+        400,
+        "invalid_reference",
+        "Referenced episode or entity does not exist",
+      );
+    }
+    assertGroupAllowed(auth, epGroup);
+    assertGroupAllowed(auth, entGroup);
+    if (epGroup !== ee.group_id || entGroup !== ee.group_id) {
+      throw new ServiceError(
+        403,
+        "group_forbidden",
+        "Cannot link episode_entities across different groups",
+      );
+    }
+  }
+
+  for (const edge of parsed.edges) {
+    const srcGroup = resolvedEntityGroups.get(edge.source_node_uuid);
+    const tgtGroup = resolvedEntityGroups.get(edge.target_node_uuid);
+    if (!srcGroup || !tgtGroup) {
+      throw new ServiceError(
+        400,
+        "invalid_reference",
+        "Referenced source or target entity does not exist",
+      );
+    }
+    assertGroupAllowed(auth, srcGroup);
+    assertGroupAllowed(auth, tgtGroup);
+    if (srcGroup !== edge.group_id || tgtGroup !== edge.group_id) {
+      throw new ServiceError(
+        400,
+        "invalid_reference",
+        "Edge endpoints must belong to the same group as the edge",
+      );
+    }
   }
 
   const nowIso = new Date(deps.nowMs?.() ?? Date.now()).toISOString();

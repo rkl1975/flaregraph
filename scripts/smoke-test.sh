@@ -11,9 +11,10 @@ Verifies a deployed graphiti-cf Worker:
   3. Authenticated GET /v1/status returns HTTP 200
 
 Options:
-  --url <url>        Worker base URL (or set WORKER_URL env var)
-  --api-key <key>    API key or bootstrap token (or set API_KEY env var)
-  -h, --help         Show this help message
+  --url <url>          Worker base URL (or set WORKER_URL env var)
+  --api-key <key>      API key or bootstrap token (or set API_KEY env var)
+  --tenant-id <id>     Optional tenant_id query parameter for /v1/status (or set TENANT_ID env var)
+  -h, --help           Show this help message
 
 Optional Cloudflare Access environment variables:
   CF_ACCESS_CLIENT_ID      Cloudflare Access service token client ID
@@ -23,6 +24,7 @@ EOF
 
 WORKER_URL="${WORKER_URL:-}"
 API_KEY="${API_KEY:-}"
+TENANT_ID="${TENANT_ID:-}"
 CF_ACCESS_CLIENT_ID="${CF_ACCESS_CLIENT_ID:-}"
 CF_ACCESS_CLIENT_SECRET="${CF_ACCESS_CLIENT_SECRET:-}"
 
@@ -55,6 +57,18 @@ while [[ $# -gt 0 ]]; do
       ;;
     --api-key=*)
       API_KEY="${1#*=}"
+      shift
+      ;;
+    --tenant-id)
+      if [[ $# -lt 2 ]]; then
+        echo "ERROR: --tenant-id requires an argument." >&2
+        exit 2
+      fi
+      TENANT_ID="$2"
+      shift 2
+      ;;
+    --tenant-id=*)
+      TENANT_ID="${1#*=}"
       shift
       ;;
     --)
@@ -135,6 +149,24 @@ if [[ -n "$CF_ACCESS_CLIENT_ID" && -n "$CF_ACCESS_CLIENT_SECRET" ]]; then
   )
 fi
 
+url_encode() {
+  local raw="$1"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$raw"
+  elif [[ "$raw" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    printf '%s' "$raw"
+  else
+    echo "ERROR: TENANT_ID contains characters requiring python3 for URL encoding." >&2
+    exit 2
+  fi
+}
+
+STATUS_PATH="/v1/status"
+if [[ -n "$TENANT_ID" ]]; then
+  ENCODED_TENANT_ID="$(url_encode "$TENANT_ID")"
+  STATUS_PATH="/v1/status?tenant_id=${ENCODED_TENANT_ID}"
+fi
+
 check_health_json() {
   local body_file="$1"
   if command -v python3 >/dev/null 2>&1; then
@@ -175,30 +207,30 @@ fi
 # 2. Unauthenticated GET /v1/status -> 401
 unauth_body="${TMP_DIR}/unauth_status.body"
 unauth_code=""
-if unauth_code="$(curl -sS --max-time 15 -o "$unauth_body" -w "%{http_code}" "${COMMON_HEADERS[@]}" "${WORKER_URL}/v1/status")"; then
+if unauth_code="$(curl -sS --max-time 15 -o "$unauth_body" -w "%{http_code}" "${COMMON_HEADERS[@]}" "${WORKER_URL}${STATUS_PATH}")"; then
   if [[ "$unauth_code" == "401" ]]; then
-    echo "PASS [2/3]: Unauthenticated GET /v1/status returned HTTP 401"
+    echo "PASS [2/3]: Unauthenticated GET ${STATUS_PATH} returned HTTP 401"
   else
-    echo "FAIL [2/3]: Unauthenticated GET /v1/status expected HTTP 401, got HTTP ${unauth_code}" >&2
+    echo "FAIL [2/3]: Unauthenticated GET ${STATUS_PATH} expected HTTP 401, got HTTP ${unauth_code}" >&2
     failures=$((failures + 1))
   fi
 else
-  echo "FAIL [2/3]: Unauthenticated GET /v1/status request failed" >&2
+  echo "FAIL [2/3]: Unauthenticated GET ${STATUS_PATH} request failed" >&2
   failures=$((failures + 1))
 fi
 
 # 3. Authenticated GET /v1/status -> 200
 auth_body="${TMP_DIR}/auth_status.body"
 auth_code=""
-if auth_code="$(curl -sS --max-time 15 -o "$auth_body" -w "%{http_code}" "${COMMON_HEADERS[@]}" -H "Authorization: Bearer ${API_KEY}" "${WORKER_URL}/v1/status")"; then
+if auth_code="$(curl -sS --max-time 15 -o "$auth_body" -w "%{http_code}" "${COMMON_HEADERS[@]}" -H "Authorization: Bearer ${API_KEY}" "${WORKER_URL}${STATUS_PATH}")"; then
   if [[ "$auth_code" == "200" ]]; then
-    echo "PASS [3/3]: Authenticated GET /v1/status returned HTTP 200"
+    echo "PASS [3/3]: Authenticated GET ${STATUS_PATH} returned HTTP 200"
   else
-    echo "FAIL [3/3]: Authenticated GET /v1/status expected HTTP 200, got HTTP ${auth_code}" >&2
+    echo "FAIL [3/3]: Authenticated GET ${STATUS_PATH} expected HTTP 200, got HTTP ${auth_code}" >&2
     failures=$((failures + 1))
   fi
 else
-  echo "FAIL [3/3]: Authenticated GET /v1/status request failed" >&2
+  echo "FAIL [3/3]: Authenticated GET ${STATUS_PATH} request failed" >&2
   failures=$((failures + 1))
 fi
 
