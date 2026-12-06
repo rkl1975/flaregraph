@@ -9,6 +9,7 @@ import {
   importRecordsService,
   listDlqService,
   type ResolveServiceDepsOverrides,
+  reembedGraphService,
   replayDlqService,
   resolveServiceDeps,
   revokeKeyService,
@@ -228,6 +229,38 @@ export function createAdminRoutes(options?: AdminRoutesOptions): Hono<HonoAppEnv
       const body = await readJsonBody(c);
       const result = await importRecordsService(deps, auth, body as never);
       return c.json(result, 200);
+    } catch (err) {
+      return handleRouteError(c, err, deps?.logger);
+    }
+  });
+
+  router.post("/v1/admin/reembed", adminBodyLimit, async (c) => {
+    let deps: ServiceRuntimeDeps | undefined;
+    try {
+      deps = getDeps(c);
+      const auth = getAuthContext(c);
+      const body = await readOptionalJsonBody(c);
+      const queryDryRun = parseDryRunQuery(c.req.query("dry_run"));
+      const bodyToken = typeof body.confirm_token === "string" ? body.confirm_token : undefined;
+      const confirmToken = resolveConfirmTokenFromRequest(
+        bodyToken,
+        c.req.header("X-Confirm-Token"),
+      );
+      const queryTenantId = c.req.query("tenant_id");
+
+      const input: Record<string, unknown> = { ...body };
+      if (queryTenantId !== undefined && input.tenant_id === undefined) {
+        input.tenant_id = queryTenantId;
+      }
+      if (queryDryRun !== undefined) {
+        input.dry_run = queryDryRun;
+      }
+      if (confirmToken !== undefined) {
+        input.confirm_token = confirmToken;
+      }
+
+      const result = await reembedGraphService(deps, auth, input as never);
+      return c.json(result, "confirm_token" in result ? 200 : 202);
     } catch (err) {
       return handleRouteError(c, err, deps?.logger);
     }

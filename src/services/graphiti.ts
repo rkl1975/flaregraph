@@ -75,6 +75,8 @@ import {
   ListCommunitiesSchema,
   type ListDlqInput,
   ListDlqSchema,
+  type ReembedGraphInput,
+  ReembedGraphSchema,
   type ReplayDlqInput,
   ReplayDlqSchema,
   RevokeKeySchema,
@@ -88,6 +90,7 @@ import {
 } from "../schemas/graphiti";
 import type { EntityRecord } from "../search/fts";
 import { type ScoredFact, type ScoredNode, searchMemoryFacts, searchNodes } from "../search/hybrid";
+import { isFeatureFlagEnabled, type RerankerBinding } from "../search/rerank";
 import {
   consumeConfirmToken,
   type IssueConfirmTokenResult,
@@ -102,6 +105,7 @@ import {
 import { getSharedMockVectorize, resolveVectorizeBinding } from "../vector/mock";
 import type { AddEpisodeParams } from "../workflows/add-episode";
 import type { BuildCommunitiesParams } from "../workflows/build-communities";
+import type { ReembedGraphParams } from "../workflows/reembed-graph";
 
 export const FREE_TIER_VECTOR_LIMIT = 6510;
 export const VECTOR_CAPACITY_WARNING_RATIO = 0.8;
@@ -804,11 +808,21 @@ export async function searchFactsService(
   const tenant = await getTenantById(deps.db, tenantId);
   const tenantAi = resolveAiForTenant(deps, tenant);
 
+  const rerankEnabled = isFeatureFlagEnabled(deps.env.FEATURE_SEARCH_RERANK);
+  const rerankerAi =
+    rerankEnabled && parsed.rerank === true
+      ? (deps.env.AI as unknown as RerankerBinding | undefined)
+      : undefined;
+
   const facts = await searchMemoryFacts(
     {
       db: deps.db,
       vectorize: deps.vectorize,
       embedding: tenantAi.embedding,
+      ...(rerankerAi ? { rerankerAi } : {}),
+      ...(deps.env.WORKERS_AI_RERANKER_MODEL
+        ? { rerankerModel: deps.env.WORKERS_AI_RERANKER_MODEL }
+        : {}),
     },
     auth,
     {
@@ -822,6 +836,9 @@ export async function searchFactsService(
       validAt: parsed.valid_at,
       invalidAt: parsed.invalid_at,
       maxHops: parsed.max_hops,
+      rerank: rerankEnabled && parsed.rerank === true,
+      mmr: rerankEnabled && parsed.mmr === true,
+      mmrLambda: parsed.mmr_lambda,
     },
   );
 
@@ -849,11 +866,21 @@ export async function searchNodesService(
   const tenant = await getTenantById(deps.db, tenantId);
   const tenantAi = resolveAiForTenant(deps, tenant);
 
+  const rerankEnabled = isFeatureFlagEnabled(deps.env.FEATURE_SEARCH_RERANK);
+  const rerankerAi =
+    rerankEnabled && parsed.rerank === true
+      ? (deps.env.AI as unknown as RerankerBinding | undefined)
+      : undefined;
+
   const nodes = await searchNodes(
     {
       db: deps.db,
       vectorize: deps.vectorize,
       embedding: tenantAi.embedding,
+      ...(rerankerAi ? { rerankerAi } : {}),
+      ...(deps.env.WORKERS_AI_RERANKER_MODEL
+        ? { rerankerModel: deps.env.WORKERS_AI_RERANKER_MODEL }
+        : {}),
     },
     auth,
     {
@@ -865,6 +892,9 @@ export async function searchNodesService(
       edgeTypes: parsed.edge_types,
       onlyActive: parsed.only_active,
       maxHops: parsed.max_hops,
+      rerank: rerankEnabled && parsed.rerank === true,
+      mmr: rerankEnabled && parsed.mmr === true,
+      mmrLambda: parsed.mmr_lambda,
     },
   );
 
@@ -2140,5 +2170,100 @@ export async function importRecordsService(
     },
     embedded_count: embedItems.length,
     vector_count: upsertedVectorCount,
+  };
+}
+
+export interface ReembedGraphResultResponse {
+  workflow_id: string;
+  tenant_id: string;
+  group_id: string;
+  status: "queued";
+}
+
+export async function reembedGraphService(
+  deps: ServiceRuntimeDeps,
+  auth: AuthContext,
+  input: ReembedGraphInput,
+): Promise<IssueConfirmTokenResult | ReembedGraphResultResponse> {
+  requireScope(auth, "admin");
+  if (!isFeatureFlagEnabled(deps.env.FEATURE_BULK_REEMBED)) {
+    throw new AuthError(403, "feature_disabled", "Bulk re-embedding is disabled");
+  }
+  const parsed = ReembedGraphSchema.parse(input);
+  const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
+  assertGroupAllowed(auth, parsed.group_id);
+
+  const confirmSecret = deps.env.CONFIRM_TOKEN_SECRET;
+  if (!confirmSecret || confirmSecret.trim().length === 0) {
+    throw new AuthError(503, "server_misconfigured", "CONFIRM_TOKEN_SECRET is not configured");
+  }
+
+  const workflow = deps.env.REEMBED_GRAPH_WORKFLOW as Workflow<ReembedGraphParams> | undefined;
+  if (!workflow) {
+    throw new AuthError(503, "server_misconfigured", "REEMBED_GRAPH_WORKFLOW binding is missing");
+  }
+
+  const canonicalParams = { tenant_id: tenantId, group_id: parsed.group_id };
+
+  if (parsed.dry_run === true) {
+    const [entRow, edgeRow, commRow] = await Promise.all([
+      deps.db
+        .prepare("SELECT COUNT(*) AS count FROM entities WHERE tenant_id = ? AND group_id = ?")
+        .bind(tenantId, parsed.group_id)
+        .first<{ count: number }>(),
+      deps.db
+        .prepare("SELECT COUNT(*) AS count FROM edges WHERE tenant_id = ? AND group_id = ?")
+        .bind(tenantId, parsed.group_id)
+        .first<{ count: number }>(),
+      deps.db
+        .prepare("SELECT COUNT(*) AS count FROM communities WHERE tenant_id = ? AND group_id = ?")
+        .bind(tenantId, parsed.group_id)
+        .first<{ count: number }>(),
+    ]);
+
+    const entities = Number(entRow?.count ?? 0);
+    const edges = Number(edgeRow?.count ?? 0);
+    const communities = Number(commRow?.count ?? 0);
+
+    return issueConfirmToken({
+      db: deps.db,
+      secret: confirmSecret,
+      tenantId,
+      keyId: auth.keyId,
+      action: "reembed_graph",
+      params: canonicalParams,
+      impact: {
+        entities,
+        edges,
+        communities,
+        total_vectors: entities + edges + communities,
+      },
+      nowMs: deps.nowMs?.(),
+    });
+  }
+
+  await consumeConfirmToken({
+    db: deps.db,
+    secret: confirmSecret,
+    tenantId,
+    keyId: auth.keyId,
+    action: "reembed_graph",
+    params: canonicalParams,
+    confirmToken: parsed.confirm_token,
+    nowMs: deps.nowMs?.(),
+  });
+
+  const instance = await workflow.create({
+    params: {
+      tenantId,
+      groupId: parsed.group_id,
+    },
+  });
+
+  return {
+    workflow_id: instance.id,
+    tenant_id: tenantId,
+    group_id: parsed.group_id,
+    status: "queued",
   };
 }

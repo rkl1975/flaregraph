@@ -13,6 +13,10 @@ Designed to run at **$0/month on the Cloudflare Free Tier** (zero local Docker/O
 - **Durable Minimum-Spend Workflows:**
   - `AddEpisodeWorkflow`: `content_sha256` deduplication, optional noise triage, single-pass entity + fact extraction, deterministic-first entity resolution (exact normalized match -> Vectorize cosine bands, invoking `DecisionProvider` only in `0.72-0.90`), conditional out-of-order-safe edge invalidation, chunked steps, and D1 Dead-Letter Queue (`ingestion_dlq`) capture/replay.
   - `BuildCommunitiesWorkflow`: Strictly on-demand seeded Label Propagation clustering and chunked (`<= 5`/step) community summarization.
+  - **Optional Feature-Flagged Enhancements (all default `"false"` in `wrangler.jsonc`):**
+    - `FEATURE_SEARCH_RERANK`: Enables per-request `rerank` (`@cf/baai/bge-reranker-base`) and CPU-bounded Unicode `mmr` diversity reranking on `search_memory_facts` and `search_nodes`.
+    - `FEATURE_SCHEDULED_COMMUNITIES`: Enables the daily Cron (`0 3 * * *`) handler to enqueue `BuildCommunitiesWorkflow` for stale groups (fair per-tenant round-robin, capped by `SCHEDULED_COMMUNITIES_MAX_GROUPS`, default `5`).
+    - `FEATURE_BULK_REEMBED`: Enables `POST /v1/admin/reembed` (two-phase `dry_run -> confirm_token`) and `ReembedGraphWorkflow` (keyset-paginated `<= 50`/step re-embedding across entities, edges, and communities).
 - **3-Slot Pluggable AI Architecture:**
   - `EmbeddingProvider` (strictly 768-dim, `<= 512` tokens, `<= 100`/batch): `workers-ai` (default `@cf/baai/bge-base-en-v1.5`), `gemini` (`gemini-embedding-001`), `openai` (`text-embedding-3-small`).
   - `ExtractionProvider`: `gemini` (default `gemini-2.5-flash` / `gemini-3.5-flash-lite`), `openai` (`gpt-4.1-mini`), `workers-ai` (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`), or SSRF-allowlisted `openai-compat`.

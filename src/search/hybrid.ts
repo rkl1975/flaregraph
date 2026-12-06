@@ -9,6 +9,12 @@ import {
   searchEdgesFts,
   searchEntitiesFts,
 } from "./fts";
+import {
+  DEFAULT_WORKERS_AI_RERANKER_MODEL,
+  type RerankerBinding,
+  rerankWithCrossEncoder,
+  rerankWithMmr,
+} from "./rerank";
 import { type GraphTraversalResult, traverseGraphFromCenter } from "./traversal";
 
 export const DEFAULT_RRF_K = 60;
@@ -21,6 +27,8 @@ export interface HybridSearchDeps {
   db: D1Database;
   vectorize: TenantVectorizeClient;
   embedding: EmbeddingProvider;
+  rerankerAi?: RerankerBinding;
+  rerankerModel?: string;
 }
 
 export interface SearchFactsInput {
@@ -34,6 +42,9 @@ export interface SearchFactsInput {
   validAt?: string;
   invalidAt?: string;
   tenantId?: string;
+  rerank?: boolean;
+  mmr?: boolean;
+  mmrLambda?: number;
 }
 
 export interface SearchNodesInput {
@@ -45,6 +56,9 @@ export interface SearchNodesInput {
   edgeTypes?: string[];
   onlyActive?: boolean;
   tenantId?: string;
+  rerank?: boolean;
+  mmr?: boolean;
+  mmrLambda?: number;
 }
 
 export interface ScoredFact extends EdgeRecord {
@@ -425,7 +439,21 @@ export async function searchMemoryFacts(
   }
 
   results.sort(compareByScoreDescUuidAsc);
-  return results.slice(0, maxFacts);
+
+  let ranked = results;
+  if (input.rerank === true && deps.rerankerAi && ranked.length > 1) {
+    ranked = await rerankWithCrossEncoder(
+      deps.rerankerAi,
+      input.query,
+      ranked,
+      (item) => `${item.name}: ${item.fact}`,
+      deps.rerankerModel ?? DEFAULT_WORKERS_AI_RERANKER_MODEL,
+    );
+  }
+  if (input.mmr === true && ranked.length > 1) {
+    return rerankWithMmr(ranked, (item) => `${item.name}: ${item.fact}`, maxFacts, input.mmrLambda);
+  }
+  return ranked.slice(0, maxFacts);
 }
 
 export async function searchNodes(
@@ -556,5 +584,24 @@ export async function searchNodes(
   }
 
   results.sort(compareByScoreDescUuidAsc);
-  return results.slice(0, maxNodes);
+
+  let ranked = results;
+  if (input.rerank === true && deps.rerankerAi && ranked.length > 1) {
+    ranked = await rerankWithCrossEncoder(
+      deps.rerankerAi,
+      input.query,
+      ranked,
+      (item) => (item.summary ? `${item.name}: ${item.summary}` : item.name),
+      deps.rerankerModel ?? DEFAULT_WORKERS_AI_RERANKER_MODEL,
+    );
+  }
+  if (input.mmr === true && ranked.length > 1) {
+    return rerankWithMmr(
+      ranked,
+      (item) => (item.summary ? `${item.name}: ${item.summary}` : item.name),
+      maxNodes,
+      input.mmrLambda,
+    );
+  }
+  return ranked.slice(0, maxNodes);
 }

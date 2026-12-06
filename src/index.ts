@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { createMcpRoutes } from "./mcp/server";
 import { authMiddleware, type HonoAppEnv, securityHeadersMiddleware } from "./middleware/auth";
+import { createLogger } from "./observability/logger";
 import { createAdminRoutes } from "./routes/admin";
 import { createCoreRoutes, handleRouteError } from "./routes/core";
 import { createSynthesisRoutes } from "./routes/synthesis";
@@ -8,6 +9,8 @@ import type { ResolveServiceDepsOverrides, ServiceRuntimeDeps } from "./services
 import type { AppEnv } from "./types/env";
 import { AddEpisodeWorkflow } from "./workflows/add-episode";
 import { BuildCommunitiesWorkflow } from "./workflows/build-communities";
+import { ReembedGraphWorkflow } from "./workflows/reembed-graph";
+import { runScheduledCommunities } from "./workflows/scheduled-communities";
 
 export interface CreateAppOptions {
   depsFactory?: (env: AppEnv) => Partial<ServiceRuntimeDeps> | ResolveServiceDepsOverrides;
@@ -50,10 +53,20 @@ export function createApp(options?: CreateAppOptions): Hono<HonoAppEnv> {
 
 export const app = createApp();
 
-export { AddEpisodeWorkflow, BuildCommunitiesWorkflow };
+export { AddEpisodeWorkflow, BuildCommunitiesWorkflow, ReembedGraphWorkflow };
 
 export default {
   fetch(request: Request, env: AppEnv, ctx: ExecutionContext): Response | Promise<Response> {
     return app.fetch(request, env, ctx);
+  },
+  scheduled(_controller: ScheduledController, env: AppEnv, ctx: ExecutionContext): void {
+    const logger = createLogger({ component: "scheduled" });
+    ctx.waitUntil(
+      runScheduledCommunities(env, { logger }).catch((err) => {
+        logger.error("scheduled_handler_failed", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }),
+    );
   },
 } satisfies ExportedHandler<AppEnv>;

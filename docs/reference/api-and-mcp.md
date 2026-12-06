@@ -55,6 +55,7 @@ Destructive operations never execute on the first call without confirmation:
 - `DELETE /v1/edges/:uuid` / MCP `delete_entity_edge`
 - `POST /v1/graph/clear` / MCP `clear_graph`
 - `POST /v1/admin/keys/:id/revoke`
+- `POST /v1/admin/reembed` (when `FEATURE_BULK_REEMBED === "true"`)
 
 ### Phase 1: Dry Run (`dry_run: true`)
 
@@ -102,7 +103,7 @@ Errors return JSON with an `error` code and redacted `message`:
 Common HTTP status codes:
 - `400`: `invalid_json`, `invalid_input`, `validation_error`, `tenant_id_required`
 - `401`: `unauthorized`, `cf_access_unauthorized`
-- `403`: `insufficient_scope`, `bootstrap_required`, `tenant_forbidden`, `group_forbidden`, `confirm_token_required`, `confirm_token_invalid`, `confirm_token_expired`, `confirm_token_rejected`, `ssrf_blocked`, `ssrf_redirect_blocked`
+- `403`: `insufficient_scope`, `bootstrap_required`, `tenant_forbidden`, `group_forbidden`, `feature_disabled`, `confirm_token_required`, `confirm_token_invalid`, `confirm_token_expired`, `confirm_token_rejected`, `ssrf_blocked`, `ssrf_redirect_blocked`
 - `404`: `tenant_not_found`, `episode_not_found`, `edge_not_found`, `key_not_found`, `dlq_not_found`, `saga_not_found`
 - `405`: `method_not_allowed` (`GET /mcp`, `DELETE /mcp`)
 - `406`: `Not Acceptable` (missing `Accept: application/json, text/event-stream` on `POST /mcp`)
@@ -160,6 +161,7 @@ Common HTTP status codes:
 | `GET /v1/admin/dlq` | `BOOTSTRAP_ADMIN_TOKEN` or tenant `admin` | Query: `tenant_id?`, `group_id?`, `include_replayed?`, `limit?` (`1..200`, default `50`) | `200 { tenant_id, entries, count }` |
 | `POST /v1/admin/dlq/:id/replay` | `BOOTSTRAP_ADMIN_TOKEN` or tenant `admin` | Query/Body: `tenant_id?` | `202 { workflow_id, dlq_id, tenant_id, group_id, episode_uuid, status: "queued" }` |
 | `POST /v1/admin/import` | `BOOTSTRAP_ADMIN_TOKEN` or tenant `admin` | JSON (512 KB max, `<= 50` total records): `{ tenant_id?, episodes?, entities?, episode_entities?, edges? }` | `200 { tenant_id, imported: { episodes, entities, episode_entities, edges }, embedded_count, vector_count }` |
+| `POST /v1/admin/reembed` | `BOOTSTRAP_ADMIN_TOKEN` or tenant `admin` *(requires `FEATURE_BULK_REEMBED="true"`)* | JSON/Query: `{ tenant_id?, group_id?, dry_run?, confirm_token? }` or `?dry_run=true` + `X-Confirm-Token` | `200` dry-run `{ dry_run, confirm_token, expires_at, impact }` or `202 { workflow_id, tenant_id, group_id, status: "queued" }` |
 
 Example two-phase `DELETE` with `X-Confirm-Token`:
 
@@ -195,8 +197,8 @@ curl -fsS -X DELETE "${WORKER_URL}/v1/episodes/${EPISODE_UUID}" \
 | Tool Name | Required Scope | Annotations | Input Schema Parameters |
 | :--- | :--- | :--- | :--- |
 | `add_memory` | `write` | write | `name` (req), `episode_body` or `content` (req), `group_id` (def `"main"`), `source` (def `"text"`), `source_description?`, `reference_time?`, `uuid?`, `saga?`, `saga_previous_episode_uuid?`, `entity_types?`, `edge_types?`, `tenant_id?` |
-| `search_memory_facts` | `read` | readOnly, idempotent | `query` (req), `group_ids?`, `max_facts` (`1..50`, def `10`), `center_node_uuid?`, `edge_types?`, `only_active` (def `true`), `valid_at?`, `invalid_at?`, `max_hops` (`1..3`, def `2`), `tenant_id?` |
-| `search_nodes` | `read` | readOnly, idempotent | `query` (req), `group_ids?`, `max_nodes` (`1..50`, def `10`), `center_node_uuid?`, `edge_types?`, `only_active?`, `max_hops` (`1..3`, def `2`), `tenant_id?` |
+| `search_memory_facts` | `read` | readOnly, idempotent | `query` (req), `group_ids?`, `max_facts` (`1..50`, def `10`), `center_node_uuid?`, `edge_types?`, `only_active` (def `true`), `valid_at?`, `invalid_at?`, `max_hops` (`1..3`, def `2`), `rerank?`, `mmr?`, `mmr_lambda?` (`0..1`, gated by `FEATURE_SEARCH_RERANK`), `tenant_id?` |
+| `search_nodes` | `read` | readOnly, idempotent | `query` (req), `group_ids?`, `max_nodes` (`1..50`, def `10`), `center_node_uuid?`, `edge_types?`, `only_active?`, `max_hops` (`1..3`, def `2`), `rerank?`, `mmr?`, `mmr_lambda?` (`0..1`, gated by `FEATURE_SEARCH_RERANK`), `tenant_id?` |
 | `add_triplet` | `write` | write | `group_id` (def `"main"`), `source_entity` (req: `{ uuid?, name, labels?, summary?, attributes? }`), `target_entity` (req), `edge` (req: `{ uuid?, name, fact, valid_at?, invalid_at?, expired_at?, attributes? }`), `tenant_id?` |
 | `get_episodes` | `read` | readOnly, idempotent | `group_id?`, `last_n` (`1..50`, def `10`), `tenant_id?` |
 | `delete_episode` | `write` or `admin` | destructive | `uuid` (req), `dry_run?`, `confirm_token?`, `tenant_id?` |

@@ -75,6 +75,9 @@ export const SearchFactsSchema = z.object({
   valid_at: IsoTimestampSchema.optional(),
   invalid_at: IsoTimestampSchema.optional(),
   max_hops: z.number().int().min(1).max(MAX_TRAVERSAL_HOPS).default(2),
+  rerank: z.boolean().optional(),
+  mmr: z.boolean().optional(),
+  mmr_lambda: z.number().min(0).max(1).optional(),
 });
 export type SearchFactsInput = z.infer<typeof SearchFactsSchema>;
 
@@ -87,6 +90,9 @@ export const SearchNodesSchema = z.object({
   edge_types: z.array(NonEmptyStringSchema).max(MAX_SEARCH_LIMIT).optional(),
   only_active: z.boolean().optional(),
   max_hops: z.number().int().min(1).max(MAX_TRAVERSAL_HOPS).default(2),
+  rerank: z.boolean().optional(),
+  mmr: z.boolean().optional(),
+  mmr_lambda: z.number().min(0).max(1).optional(),
 });
 export type SearchNodesInput = z.infer<typeof SearchNodesSchema>;
 
@@ -161,6 +167,14 @@ export const ClearGraphSchema = z.object({
   dry_run: z.boolean().optional(),
   confirm_token: NonEmptyStringSchema.optional(),
 });
+
+export const ReembedGraphSchema = z.object({
+  tenant_id: TenantIdSchema.optional(),
+  group_id: GroupIdSchema.default("main"),
+  dry_run: z.boolean().optional(),
+  confirm_token: NonEmptyStringSchema.optional(),
+});
+export type ReembedGraphInput = z.infer<typeof ReembedGraphSchema>;
 export type ClearGraphInput = z.infer<typeof ClearGraphSchema>;
 
 export const BuildCommunitiesSchema = z.object({
