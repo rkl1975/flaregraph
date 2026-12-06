@@ -1,0 +1,264 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - staging
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gitleaks:
+    name: Secret Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks scan
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+          GITLEAKS_ENABLE_COMMENTS: "false"
+
+  deps-audit:
+    name: Dependency Audit & License Allowlist
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run npm vulnerability audit
+        run: npm audit --audit-level=high
+
+      - name: Verify dependency license allowlist
+        run: |
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import re
+          import sys
+
+          ALLOWED_LICENSES = {
+              "MIT",
+              "Apache-2.0",
+              "BSD-2-Clause",
+              "BSD-3-Clause",
+              "ISC",
+              "0BSD",
+              "CC0-1.0",
+              "CC-BY-4.0",
+              "BlueOak-1.0.0",
+              "Unlicense",
+              "Python-2.0",
+              "MPL-2.0",
+              "Zlib",
+              "WTFPL",
+          }
+
+          # Wrangler's optional sharp dependency pulls prebuilt libvips binaries (dev + optional only).
+          SHARP_DEV_OPTIONAL_LICENSES = ALLOWED_LICENSES | {"LGPL-3.0-or-later"}
+
+          TOKEN_RE = re.compile(r"\(|\)|AND|OR|[^\s()]+")
+
+
+          def eval_spdx(expr: str, allowed: set[str]) -> bool:
+              tokens = TOKEN_RE.findall(expr.strip())
+              if not tokens:
+                  return False
+              pos = 0
+
+              def parse_or() -> bool:
+                  nonlocal pos
+                  val = parse_and()
+                  while pos < len(tokens) and tokens[pos] == "OR":
+                      pos += 1
+                      rhs = parse_and()
+                      val = val or rhs
+                  return val
+
+              def parse_and() -> bool:
+                  nonlocal pos
+                  val = parse_atom()
+                  while pos < len(tokens) and tokens[pos] == "AND":
+                      pos += 1
+                      rhs = parse_atom()
+                      val = val and rhs
+                  return val
+
+              def parse_atom() -> bool:
+                  nonlocal pos
+                  if pos >= len(tokens):
+                      return False
+                  tok = tokens[pos]
+                  if tok == "(":
+                      pos += 1
+                      val = parse_or()
+                      if pos < len(tokens) and tokens[pos] == ")":
+                          pos += 1
+                      return val
+                  pos += 1
+                  return tok in allowed
+
+              result = parse_or()
+              return result and pos == len(tokens)
+
+
+          def extract_license(meta: dict) -> str | None:
+              lic = meta.get("license")
+              if isinstance(lic, str) and lic.strip():
+                  return lic.strip()
+              if isinstance(lic, dict) and isinstance(lic.get("type"), str):
+                  return lic["type"].strip()
+              lics = meta.get("licenses")
+              if isinstance(lics, list) and lics:
+                  parts = []
+                  for item in lics:
+                      if isinstance(item, str) and item.strip():
+                          parts.append(item.strip())
+                      elif isinstance(item, dict) and isinstance(item.get("type"), str):
+                          parts.append(item["type"].strip())
+                  if parts:
+                      return " OR ".join(parts)
+              return None
+
+
+          lock_path = pathlib.Path("package-lock.json")
+          if not lock_path.exists():
+              print("ERROR: package-lock.json is required for license audit", file=sys.stderr)
+              sys.exit(1)
+
+          lock_data = json.loads(lock_path.read_text(encoding="utf-8"))
+          packages = lock_data.get("packages", {})
+          violations = []
+          checked = 0
+
+          for pkg_path, meta in packages.items():
+              if pkg_path == "" or meta.get("link") is True:
+                  continue
+              checked += 1
+              lic_expr = extract_license(meta)
+              if lic_expr is None:
+                  pkg_json = pathlib.Path(pkg_path) / "package.json"
+                  if pkg_json.exists():
+                      pkg_meta = json.loads(pkg_json.read_text(encoding="utf-8"))
+                      lic_expr = extract_license(pkg_meta)
+
+              pkg_name = pkg_path.split("node_modules/")[-1]
+              allowed = (
+                  SHARP_DEV_OPTIONAL_LICENSES
+                  if pkg_name.startswith("@img/sharp-")
+                  and meta.get("dev") is True
+                  and meta.get("optional") is True
+                  else ALLOWED_LICENSES
+              )
+
+              if lic_expr is None or not eval_spdx(lic_expr, allowed):
+                  violations.append((pkg_path, lic_expr or "<MISSING>"))
+
+          if violations:
+              print("Disallowed or missing dependency licenses detected:", file=sys.stderr)
+              for pkg_path, lic in violations:
+                  print(f"  - {pkg_path}: {lic}", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"License allowlist passed across {checked} locked packages.")
+          PY
+
+  quality-and-invariants:
+    name: Typecheck, Lint, Invariants & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run strict TypeScript check
+        run: npx tsc --noEmit
+
+      - name: Run Biome lint and format check
+        run: npm run lint
+
+      - name: Run deterministic invariant ratchet
+        run: python3 scripts/lint-invariants.py
+
+      - name: Run offline test suite
+        run: npm test
+
+  trivy-sbom:
+    name: Trivy Vulnerability Scan & SBOM
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Generate CycloneDX SBOM
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: "fs"
+          scan-ref: "."
+          format: "cyclonedx"
+          output: "trivy-sbom.cdx.json"
+          skip-dirs: ".git,node_modules"
+
+      - name: Upload CycloneDX SBOM artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cyclonedx-sbom
+          path: trivy-sbom.cdx.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Fail on CRITICAL or HIGH vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: "fs"
+          scan-ref: "."
+          format: "table"
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: "CRITICAL,HIGH"
+          skip-dirs: ".git,node_modules"
+          skip-setup-trivy: "true"
