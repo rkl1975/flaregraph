@@ -23,17 +23,27 @@ const EXPECTED_TABLES = [
 const EXPECTED_INDEXES = [
   "idx_api_keys_tenant",
   "idx_episodes_tenant_group_created",
+  "idx_episodes_tenant_group_reftime",
+  "idx_episodes_tenant_group_saga",
   "idx_episodes_dedup",
+  "idx_episodes_tenant_agent",
   "idx_entities_tenant_group_norm",
-  "idx_entities_tenant_group",
   "idx_episode_entities_entity",
+  "idx_episode_entities_tenant_group",
   "idx_edges_source_active",
   "idx_edges_target_active",
   "idx_edges_tenant_group_active",
-  "idx_communities_tenant_group",
+  "idx_communities_tenant_group_updated",
   "idx_sagas_tenant_group_name",
   "idx_confirm_tokens_expires",
   "idx_dlq_tenant_created",
+  "idx_dlq_pending",
+] as const;
+
+const DROPPED_REDUNDANT_INDEXES = [
+  "idx_groups_tenant",
+  "idx_entities_tenant_group",
+  "idx_communities_tenant_group",
 ] as const;
 
 const EXPECTED_TRIGGERS = [
@@ -70,6 +80,10 @@ describe("D1 0001_initial.sql schema", () => {
 
     for (const indexName of EXPECTED_INDEXES) {
       expect(indexNames.has(indexName)).toBe(true);
+    }
+
+    for (const droppedIndex of DROPPED_REDUNDANT_INDEXES) {
+      expect(indexNames.has(droppedIndex)).toBe(false);
     }
 
     const triggersResult = await testEnv.DB.prepare(
