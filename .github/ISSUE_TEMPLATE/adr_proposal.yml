@@ -1,0 +1,34 @@
+name: ADR Proposal
+description: Propose or discuss an Architecture Decision Record (ADR)
+title: '[ADR]: '
+labels:
+- type:adr
+- triage
+body:
+- type: markdown
+  attributes:
+    value: Once agreed, commit the record to `docs/adr/NNNN-<slug>.md` using [`docs/adr/0000-adr-template.md`](https://github.com/rkl1975/flaregraph/blob/main/docs/adr/0000-adr-template.md).
+- type: input
+  id: domain
+  attributes:
+    label: Primary Architectural Domain
+  validations:
+    required: true
+- type: textarea
+  id: context
+  attributes:
+    label: Context & Problem Statement
+  validations:
+    required: true
+- type: textarea
+  id: options
+  attributes:
+    label: Options Considered (1..N)
+  validations:
+    required: true
+- type: textarea
+  id: recommendation
+  attributes:
+    label: Proposed Decision, Security & FinOps Impact
+  validations:
+    required: true

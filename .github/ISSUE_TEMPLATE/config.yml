@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+- name: Security Advisory (Sensitive Vulnerability)
+  url: https://github.com/rkl1975/flaregraph/security/advisories/new
+  about: Report sensitive credentials or unpatched vulnerabilities privately.

@@ -1,0 +1,2 @@
+# Synthetic test fixture in tests/security/auth-matrix.test.ts (false positive)
+2bdd6602abc8a8d71d8bad01aab14ce28fe6ba85:tests/security/auth-matrix.test.ts:generic-api-key:1840

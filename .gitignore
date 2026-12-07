@@ -1,0 +1,23 @@
+# Out-of-Git Master Specifications (enforced by governance)
+*spec*.md
+SPEC.md
+PRD.md
+MASTER_PLAN.md
+
+# Local secrets & Cloudflare Wrangler state
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+.wrangler/
+wrangler.local.jsonc
+
+# Node / TypeScript build artifacts
+node_modules/
+dist/
+coverage/
+
+# Migration dumps & logs
+*.jsonl
+logs/
+.DS_Store

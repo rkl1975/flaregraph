@@ -1,0 +1,208 @@
+import { applyD1Migrations } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { type AuthContext, generateApiKey } from "../../src/auth/keys";
+import { createTenant, insertApiKey } from "../../src/db/tenants";
+import { createApp } from "../../src/index";
+import { clearJwksCache, verifyCloudflareAccessJwt } from "../../src/middleware/auth";
+import { redactText } from "../../src/observability/logger";
+import { AddMemorySchema, MAX_EPISODE_BODY_CHARS } from "../../src/schemas/graphiti";
+import {
+  getStatusService,
+  resolveServiceDeps,
+  revokeKeyService,
+} from "../../src/services/graphiti";
+import type { AppEnv } from "../../src/types/env";
+import { TenantVectorizeClient } from "../../src/vector/client";
+import { MockVectorize } from "../helpers/mock-vectorize";
+
+const testEnv = env as unknown as AppEnv;
+
+describe("M8 Pre-Deploy Security Hardening", () => {
+  beforeAll(async () => {
+    if (testEnv.TEST_MIGRATIONS) {
+      await applyD1Migrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
+    }
+  });
+
+  beforeEach(async () => {
+    clearJwksCache();
+    await testEnv.DB.batch([
+      testEnv.DB.prepare("DELETE FROM confirm_tokens"),
+      testEnv.DB.prepare("DELETE FROM api_keys"),
+      testEnv.DB.prepare("DELETE FROM episodes"),
+      testEnv.DB.prepare("DELETE FROM entities"),
+      testEnv.DB.prepare("DELETE FROM tenants"),
+    ]);
+  });
+
+  it("fails closed with 503 when VECTORIZE is missing outside test mode", () => {
+    const prodLikeEnv = {
+      ...testEnv,
+      VECTORIZE: undefined as unknown as VectorizeIndex,
+      TEST_MIGRATIONS: undefined,
+    };
+    expect(() => resolveServiceDeps(prodLikeEnv)).toThrowError(
+      /VECTORIZE binding is not configured/,
+    );
+  });
+
+  it("prevents group-restricted admin keys from revoking unrestricted or other-group keys", async () => {
+    await createTenant(testEnv.DB, { id: "t-sec", name: "Sec Tenant" });
+    const pepper = "test-pepper-32-bytes-minimum-value";
+    const unrestricted = await generateApiKey(pepper);
+    const otherGroup = await generateApiKey(pepper);
+
+    await insertApiKey(testEnv.DB, {
+      id: unrestricted.keyId,
+      tenantId: "t-sec",
+      keyHash: unrestricted.keyHash,
+      scopes: ["read", "write", "admin"],
+      allowedGroupIds: null,
+      createdAt: Date.now(),
+    });
+    await insertApiKey(testEnv.DB, {
+      id: otherGroup.keyId,
+      tenantId: "t-sec",
+      keyHash: otherGroup.keyHash,
+      scopes: ["read"],
+      allowedGroupIds: ["group-b"],
+      createdAt: Date.now(),
+    });
+
+    const restrictedAdmin: AuthContext = {
+      kind: "api_key",
+      tenantId: "t-sec",
+      keyId: "k-admin-a",
+      scopes: ["read", "write", "admin"],
+      allowedGroupIds: ["group-a"],
+    };
+
+    const deps = resolveServiceDeps(
+      { ...testEnv, CONFIRM_TOKEN_SECRET: "test-confirm-secret" },
+      { db: testEnv.DB, vectorize: new TenantVectorizeClient(new MockVectorize()) },
+    );
+
+    await expect(
+      revokeKeyService(deps, restrictedAdmin, { id: unrestricted.keyId, dry_run: true }),
+    ).rejects.toMatchObject({ code: "group_forbidden", status: 403 });
+
+    await expect(
+      revokeKeyService(deps, restrictedAdmin, { id: otherGroup.keyId, dry_run: true }),
+    ).rejects.toMatchObject({ code: "group_forbidden", status: 403 });
+  });
+
+  it("scopes /v1/status counts to allowedGroupIds for group-restricted keys", async () => {
+    await createTenant(testEnv.DB, { id: "t-sec", name: "Sec Tenant" });
+    await testEnv.DB.batch([
+      testEnv.DB.prepare(
+        `INSERT INTO entities (tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, created_at, updated_at)
+         VALUES ('t-sec', 'e-a', 'group-a', 'A', 'a', '[]', '', 'h1', '2026-12-06T00:00:00.000Z', '2026-12-06T00:00:00.000Z'),
+                ('t-sec', 'e-b', 'group-b', 'B', 'b', '[]', '', 'h2', '2026-12-06T00:00:00.000Z', '2026-12-06T00:00:00.000Z')`,
+      ),
+    ]);
+
+    const deps = resolveServiceDeps(testEnv, {
+      db: testEnv.DB,
+      vectorize: new TenantVectorizeClient(new MockVectorize()),
+    });
+
+    const restrictedRead: AuthContext = {
+      kind: "api_key",
+      tenantId: "t-sec",
+      keyId: "k-read-a",
+      scopes: ["read"],
+      allowedGroupIds: ["group-a"],
+    };
+    const status = await getStatusService(deps, restrictedRead);
+    expect(status.counts.entities).toBe(1);
+  });
+
+  it("throttles Cloudflare Access JWKS forceRefresh within 60s cooldown on unknown kid", async () => {
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify({ keys: [] }), { status: 200 }),
+    );
+    const fakeHeader = btoa(JSON.stringify({ alg: "RS256", kid: "unknown-kid-1" }))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+    const fakePayload = btoa(
+      JSON.stringify({ iss: "https://team.cloudflareaccess.com", aud: "aud1", exp: 9999999999 }),
+    )
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+    const fakeJwt = `${fakeHeader}.${fakePayload}.AAAA`;
+
+    const accessEnv = {
+      ...testEnv,
+      CF_ACCESS_ENABLED: "true",
+      CF_ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
+      CF_ACCESS_AUD: "aud1",
+    };
+
+    await expect(
+      verifyCloudflareAccessJwt(fakeJwt, accessEnv, {
+        fetchImpl: fetchMock,
+        nowSec: 1_700_000_000,
+      }),
+    ).rejects.toMatchObject({ code: "cf_access_unauthorized" });
+    await expect(
+      verifyCloudflareAccessJwt(fakeJwt, accessEnv, {
+        fetchImpl: fetchMock,
+        nowSec: 1_700_000_010,
+      }),
+    ).rejects.toMatchObject({ code: "cf_access_unauthorized" });
+
+    // Only 1 JWKS fetch should have occurred within the 60s cooldown
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("redacts Google AIza and OpenAI sk- API keys in redactText()", () => {
+    const syntheticGoogle = `AIza${"A".repeat(35)}`;
+    const syntheticOpenAi = `sk-proj-${"B".repeat(28)}`;
+    const redacted = redactText(`Upstream failed with ${syntheticGoogle} and ${syntheticOpenAi}`);
+    expect(redacted).not.toContain(syntheticGoogle);
+    expect(redacted).not.toContain(syntheticOpenAi);
+    expect(redacted).toContain("AIza[REDACTED]");
+    expect(redacted).toContain("sk-[REDACTED]");
+  });
+
+  it("enforces episode_body 32KB cap and bounded entity_types hints", () => {
+    expect(
+      AddMemorySchema.safeParse({
+        name: "Huge episode",
+        episode_body: "x".repeat(MAX_EPISODE_BODY_CHARS + 1),
+      }).success,
+    ).toBe(false);
+
+    const tooManyTypes: Record<string, string> = {};
+    for (let i = 0; i < 25; i++) {
+      tooManyTypes[`Type${i}`] = "desc";
+    }
+    expect(
+      AddMemorySchema.safeParse({
+        name: "Too many types",
+        episode_body: "hello",
+        entity_types: tooManyTypes,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("sets global security headers including HSTS and X-Frame-Options on /health", async () => {
+    const app = createApp();
+    const res = await app.fetch(
+      new Request("https://brain.example.com/health"),
+      testEnv,
+      {} as ExecutionContext,
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Strict-Transport-Security")).toBe(
+      "max-age=31536000; includeSubDomains",
+    );
+    expect(res.headers.get("X-Frame-Options")).toBe("DENY");
+    expect(res.headers.get("Referrer-Policy")).toBe("no-referrer");
+    expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+  });
+});

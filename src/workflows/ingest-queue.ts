@@ -1,0 +1,135 @@
+import { sha256Hex } from "../auth/keys";
+import { createLogger, type StructuredLogger } from "../observability/logger";
+import type { AppEnv } from "../types/env";
+import type { AddEpisodeParams } from "./add-episode";
+
+export const QUEUE_RETRY_BASE_DELAY_SECONDS = 10;
+export const QUEUE_RETRY_MAX_DELAY_SECONDS = 300;
+export const QUEUE_RETRY_JITTER_RATIO = 0.2;
+
+/**
+ * Derives a deterministic, tenant-scoped, Cloudflare-Workflow-safe instance ID
+ * (`ep_<32-hex>`, 35 chars, strictly `[a-z0-9_]`, <= 100 chars) so two tenants
+ * using the same caller-supplied `episodeUuid` never collide in Workflows.
+ */
+export async function deriveIngestWorkflowId(
+  tenantId: string,
+  episodeUuid: string,
+): Promise<string> {
+  const hash = await sha256Hex(`${tenantId}\0${episodeUuid}`);
+  return `ep_${hash.slice(0, 32)}`;
+}
+
+export interface QueueBatchSummary {
+  total: number;
+  acked: number;
+  deduplicated: number;
+  retried: number;
+}
+
+export function computeRetryDelaySeconds(
+  attempts: number,
+  jitterFn: () => number = Math.random,
+): number {
+  const safeAttempt = Math.max(1, Math.floor(attempts || 1));
+  const base = Math.min(
+    QUEUE_RETRY_MAX_DELAY_SECONDS,
+    QUEUE_RETRY_BASE_DELAY_SECONDS * 2 ** (safeAttempt - 1),
+  );
+  const rawJitter = jitterFn();
+  const clampedJitter = Number.isFinite(rawJitter) ? Math.min(Math.max(rawJitter, 0), 1) : 0;
+  const jitterSeconds = Math.round(base * QUEUE_RETRY_JITTER_RATIO * clampedJitter);
+  return Math.min(QUEUE_RETRY_MAX_DELAY_SECONDS, base + jitterSeconds);
+}
+
+function isDuplicateWorkflowError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /already exists|duplicate|instance_already_exists/i.test(msg);
+}
+
+export async function handleIngestQueueBatch(
+  batch: MessageBatch<AddEpisodeParams>,
+  env: AppEnv,
+  options?: {
+    logger?: StructuredLogger;
+    jitterFn?: () => number;
+  },
+): Promise<QueueBatchSummary> {
+  const logger = options?.logger ?? createLogger({ component: "ingest-queue" });
+  const jitterFn = options?.jitterFn ?? Math.random;
+  const workflowBinding = env.ADD_EPISODE_WORKFLOW as unknown as
+    | Workflow<AddEpisodeParams>
+    | undefined;
+
+  let acked = 0;
+  let deduplicated = 0;
+  let retried = 0;
+
+  for (const msg of batch.messages) {
+    const params = msg.body;
+    if (!params || typeof params.episodeUuid !== "string" || params.episodeUuid.length === 0) {
+      logger.error("ingest_queue_invalid_message", { messageId: msg.id });
+      msg.ack();
+      acked += 1;
+      continue;
+    }
+
+    if (!workflowBinding) {
+      const delaySeconds = computeRetryDelaySeconds(msg.attempts, jitterFn);
+      logger.error("ingest_queue_missing_workflow_binding", {
+        messageId: msg.id,
+        episodeUuid: params.episodeUuid,
+        attempts: msg.attempts,
+        delaySeconds,
+      });
+      msg.retry({ delaySeconds });
+      retried += 1;
+      continue;
+    }
+
+    try {
+      const workflowId = await deriveIngestWorkflowId(params.tenantId, params.episodeUuid);
+      await workflowBinding.create({
+        id: workflowId,
+        params,
+      });
+      msg.ack();
+      acked += 1;
+    } catch (err) {
+      if (isDuplicateWorkflowError(err)) {
+        msg.ack();
+        acked += 1;
+        deduplicated += 1;
+        continue;
+      }
+
+      const delaySeconds = computeRetryDelaySeconds(msg.attempts, jitterFn);
+      logger.warn("ingest_queue_retry_scheduled", {
+        messageId: msg.id,
+        episodeUuid: params.episodeUuid,
+        tenantId: params.tenantId,
+        groupId: params.groupId,
+        attempts: msg.attempts,
+        delaySeconds,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      msg.retry({ delaySeconds });
+      retried += 1;
+    }
+  }
+
+  logger.info("ingest_queue_batch_completed", {
+    queue: batch.queue,
+    total: batch.messages.length,
+    acked,
+    deduplicated,
+    retried,
+  });
+
+  return {
+    total: batch.messages.length,
+    acked,
+    deduplicated,
+    retried,
+  };
+}

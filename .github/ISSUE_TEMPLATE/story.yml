@@ -1,0 +1,76 @@
+name: User Story
+description: Deliverable implementation story linked to a Feature Epic with testable
+  acceptance criteria
+title: '[Story]: '
+labels:
+- type:story
+body:
+- type: input
+  id: epic
+  attributes:
+    label: Parent Epic / Milestone
+    placeholder: 'e.g., Epic #2 (F1 — M1)'
+- type: input
+  id: persona
+  attributes:
+    label: Primary Persona
+  validations:
+    required: true
+- type: dropdown
+  id: size
+  attributes:
+    label: Estimate / Complexity
+    options:
+    - XS (< 2 hrs)
+    - S (Half day)
+    - M (1-2 days)
+    - L (Split recommended if > 1 subsystem)
+  validations:
+    required: true
+- type: dropdown
+  id: priority
+  attributes:
+    label: Priority
+    options:
+    - P0 - Blocker / Core Path
+    - P1 - High
+    - P2 - Medium
+    - P3 - Nice to Have
+  validations:
+    required: true
+- type: textarea
+  id: story
+  attributes:
+    label: User Story
+    value: '**As a** <persona>,
+
+      **I want** <capability>,
+
+      **So that** <outcome>.'
+  validations:
+    required: true
+- type: textarea
+  id: scope
+  attributes:
+    label: Technical Scope & Module Ownership
+  validations:
+    required: true
+- type: textarea
+  id: acceptance_criteria
+  attributes:
+    label: Acceptance Criteria (Given / When / Then)
+    value: '- [ ] **Given** ..., **when** ..., **then** ...'
+  validations:
+    required: true
+- type: checkboxes
+  id: dod
+  attributes:
+    label: Definition of Done
+    options:
+    - label: Formatting, strict lints, and supply-chain checks pass clean
+      required: true
+    - label: Unit and offline emulator/mock integration tests pass (`just verify`)
+      required: true
+    - label: Relevant `docs/adr/`, `docs/runbooks/`, and `docs/reference/` pages updated
+        in the same PR (if applicable)
+      required: true

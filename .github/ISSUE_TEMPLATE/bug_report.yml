@@ -1,0 +1,56 @@
+name: Bug Report
+description: Report a failure, data mismatch, UI defect, or regression
+title: '[Bug]: '
+labels:
+- type:bug
+- triage
+body:
+- type: markdown
+  attributes:
+    value: '**Do NOT paste live secrets, API keys, or unredacted token URLs into this
+      issue.**'
+- type: dropdown
+  id: severity
+  attributes:
+    label: Severity
+    options:
+    - P0 - Critical
+    - P1 - High
+    - P2 - Medium
+    - P3 - Low
+  validations:
+    required: true
+- type: dropdown
+  id: environment
+  attributes:
+    label: Environment
+    options:
+    - Local Emulators
+    - Staging
+    - Production
+    - GitHub Actions CI
+  validations:
+    required: true
+- type: input
+  id: component
+  attributes:
+    label: Subsystem / Component
+  validations:
+    required: true
+- type: textarea
+  id: steps
+  attributes:
+    label: Steps to Reproduce
+  validations:
+    required: true
+- type: textarea
+  id: expected_vs_actual
+  attributes:
+    label: Expected vs. Actual Behavior
+  validations:
+    required: true
+- type: textarea
+  id: logs
+  attributes:
+    label: Sanitized Logs / Trace ID
+    render: shell

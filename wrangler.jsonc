@@ -1,0 +1,196 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "flaregraph",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-06",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 0.1 }
+  },
+  "vars": {
+    "DEFAULT_EXTRACTION_PROVIDER": "gemini",
+    "DEFAULT_DECISION_PROVIDER": "gemini",
+    "DEFAULT_EMBEDDING_PROVIDER": "gemini",
+    "CLOUDFLARE_AI_EMBEDDING_MODEL": "@cf/baai/bge-base-en-v1.5",
+    "CLOUDFLARE_AI_EXTRACTION_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "CLOUDFLARE_AI_DECISION_MODEL": "@cf/meta/llama-4-scout-17b-16e-instruct",
+    "CLOUDFLARE_AI_RERANKER_MODEL": "@cf/baai/bge-reranker-base",
+    "GEMINI_EXTRACTION_MODEL": "gemini-3.5-flash-lite",
+    "GEMINI_DECISION_MODEL": "gemini-decision-1",
+    "GEMINI_EMBEDDING_MODEL": "gemini-embedding-001",
+    "OPENAI_EXTRACTION_MODEL": "gpt-5-mini",
+    "OPENAI_DECISION_MODEL": "gpt-5-mini",
+    "OPENAI_EMBEDDING_MODEL": "text-embedding-3-small",
+    "JEV_DECISION_MODEL": "jev-latest",
+    "OPENAI_COMPAT_BASE_URL": "",
+    "OPENAI_COMPAT_MODEL": "",
+    "ALLOWED_AI_HOSTS": "",
+    "ENABLE_NOISE_TRIAGE": "false",
+    "FEATURE_SEARCH_RERANK": "false",
+    "FEATURE_SCHEDULED_COMMUNITIES": "false",
+    "SCHEDULED_COMMUNITIES_MAX_GROUPS": "5",
+    "FEATURE_BULK_REEMBED": "false",
+    "FEATURE_INGEST_QUEUE": "true",
+    "VECTOR_DIMENSIONS": "768",
+    "CF_ACCESS_ENABLED": "false",
+    "CF_ACCESS_TEAM_DOMAIN": "",
+    "CF_ACCESS_AUD": ""
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "flaregraph-db",
+      "database_id": "<REPLACE_WITH_D1_ID>",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vectorize": [
+    {
+      "binding": "VECTORIZE",
+      "index_name": "flaregraph-vec"
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  },
+  "workflows": [
+    {
+      "name": "add-episode-workflow",
+      "binding": "ADD_EPISODE_WORKFLOW",
+      "class_name": "AddEpisodeWorkflow"
+    },
+    {
+      "name": "build-communities-workflow",
+      "binding": "BUILD_COMMUNITIES_WORKFLOW",
+      "class_name": "BuildCommunitiesWorkflow"
+    },
+    {
+      "name": "reembed-graph-workflow",
+      "binding": "REEMBED_GRAPH_WORKFLOW",
+      "class_name": "ReembedGraphWorkflow"
+    }
+  ],
+  "triggers": {
+    "crons": ["0 3 * * *"]
+  },
+  "queues": {
+    "producers": [
+      {
+        "binding": "INGEST_QUEUE",
+        "queue": "flaregraph-ingest"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "flaregraph-ingest",
+        "max_batch_size": 10,
+        "max_batch_timeout": 5,
+        "max_concurrency": 3,
+        "max_retries": 5,
+        "dead_letter_queue": "flaregraph-ingest-dlq"
+      }
+    ]
+  },
+  "env": {
+    "staging": {
+      "name": "flaregraph-staging",
+      "workers_dev": true,
+      "preview_urls": false,
+      "observability": {
+        "enabled": true,
+        "head_sampling_rate": 1,
+        "logs": { "enabled": true, "head_sampling_rate": 1 },
+        "traces": { "enabled": true, "head_sampling_rate": 1 }
+      },
+      "vars": {
+        "DEFAULT_EXTRACTION_PROVIDER": "gemini",
+        "DEFAULT_DECISION_PROVIDER": "gemini",
+        "DEFAULT_EMBEDDING_PROVIDER": "gemini",
+        "CLOUDFLARE_AI_EMBEDDING_MODEL": "@cf/baai/bge-base-en-v1.5",
+        "CLOUDFLARE_AI_EXTRACTION_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        "CLOUDFLARE_AI_DECISION_MODEL": "@cf/meta/llama-4-scout-17b-16e-instruct",
+        "CLOUDFLARE_AI_RERANKER_MODEL": "@cf/baai/bge-reranker-base",
+        "GEMINI_EXTRACTION_MODEL": "gemini-3.5-flash-lite",
+        "GEMINI_DECISION_MODEL": "gemini-decision-1",
+        "GEMINI_EMBEDDING_MODEL": "gemini-embedding-001",
+        "OPENAI_EXTRACTION_MODEL": "gpt-5-mini",
+        "OPENAI_DECISION_MODEL": "gpt-5-mini",
+        "OPENAI_EMBEDDING_MODEL": "text-embedding-3-small",
+        "JEV_DECISION_MODEL": "jev-latest",
+        "OPENAI_COMPAT_BASE_URL": "",
+        "OPENAI_COMPAT_MODEL": "",
+        "ALLOWED_AI_HOSTS": "",
+        "ENABLE_NOISE_TRIAGE": "false",
+        "FEATURE_SEARCH_RERANK": "false",
+        "FEATURE_SCHEDULED_COMMUNITIES": "false",
+        "SCHEDULED_COMMUNITIES_MAX_GROUPS": "5",
+        "FEATURE_BULK_REEMBED": "false",
+        "FEATURE_INGEST_QUEUE": "true",
+        "VECTOR_DIMENSIONS": "768",
+        "CF_ACCESS_ENABLED": "false",
+        "CF_ACCESS_TEAM_DOMAIN": "",
+        "CF_ACCESS_AUD": ""
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "flaregraph-db-staging",
+          "database_id": "<REPLACE_WITH_STAGING_D1_ID>",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "vectorize": [
+        {
+          "binding": "VECTORIZE",
+          "index_name": "flaregraph-vec-staging"
+        }
+      ],
+      "ai": {
+        "binding": "AI"
+      },
+      "workflows": [
+        {
+          "name": "add-episode-workflow-staging",
+          "binding": "ADD_EPISODE_WORKFLOW",
+          "class_name": "AddEpisodeWorkflow"
+        },
+        {
+          "name": "build-communities-workflow-staging",
+          "binding": "BUILD_COMMUNITIES_WORKFLOW",
+          "class_name": "BuildCommunitiesWorkflow"
+        },
+        {
+          "name": "reembed-graph-workflow-staging",
+          "binding": "REEMBED_GRAPH_WORKFLOW",
+          "class_name": "ReembedGraphWorkflow"
+        }
+      ],
+      "triggers": {
+        "crons": ["0 3 * * *"]
+      },
+      "queues": {
+        "producers": [
+          {
+            "binding": "INGEST_QUEUE",
+            "queue": "flaregraph-ingest-staging"
+          }
+        ],
+        "consumers": [
+          {
+            "queue": "flaregraph-ingest-staging",
+            "max_batch_size": 10,
+            "max_batch_timeout": 5,
+            "max_concurrency": 3,
+            "max_retries": 5,
+            "dead_letter_queue": "flaregraph-ingest-dlq-staging"
+          }
+        ]
+      }
+    }
+  }
+}

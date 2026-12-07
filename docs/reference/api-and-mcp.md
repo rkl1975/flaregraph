@@ -1,0 +1,252 @@
+# `flaregraph` REST API & MCP Reference
+
+This reference covers authentication, scopes, two-phase destructive confirmation tokens, all REST endpoints (`/health`, `/v1/*`), and the stateless Streamable HTTP MCP server (`/mcp`).
+
+---
+
+## 1. Authentication, Scopes & Security Headers
+
+### Security Headers & Request Correlation
+
+Every response (including `/health`, `/v1/*`, and `/mcp`) includes:
+- `Cache-Control: no-store`
+- `X-Content-Type-Options: nosniff`
+- `Strict-Transport-Security: max-age=31536000; includeSubDomains`
+- `X-Frame-Options: DENY`
+- `Referrer-Policy: no-referrer`
+
+Every `/v1/*` and `/mcp` response also returns an `X-Request-Id` header matching the structured JSON `http_request_completed` log entry in Cloudflare Workers Logs.
+
+### Credential Types (`Authorization: Bearer <token>`)
+
+All `/v1/*` and `/mcp` routes require `Authorization: Bearer <token>`. (`GET /health` is unauthenticated.)
+
+1. **Platform Bootstrap Admin (`BOOTSTRAP_ADMIN_TOKEN`):**
+   - Any Bearer token not starting with `fg_` is verified against `BOOTSTRAP_ADMIN_TOKEN` using SHA-256 + constant-time comparison.
+   - Grants `kind: "bootstrap"`, `keyId: "bootstrap"`, scopes `["read", "write", "admin"]`, and `allowedGroupIds: null`.
+   - **Exclusive capability:** Required for `POST /v1/admin/tenants` and for minting keys for arbitrary tenants.
+   - **Target tenant resolution:** When calling tenant-scoped endpoints with `BOOTSTRAP_ADMIN_TOKEN`, supply `tenant_id` (query param or JSON body depending on the endpoint). On `POST /v1/admin/keys/:id/revoke` and `POST /v1/admin/dlq/:id/replay`, if `tenant_id` is omitted, the Worker resolves it from the target D1 row. Missing `tenant_id` returns `400`; unknown tenant returns `404`.
+2. **Tenant-Scoped API Keys (`fg_<key_id>_<secret>`):**
+   - Verified in D1 via `HMAC-SHA256(API_KEY_PEPPER, rawKey)` and constant-time comparison.
+   - Fails `401` if malformed, unknown, revoked (`revoked_at IS NOT NULL`), or expired (`expires_at <= nowMs`).
+   - Strictly bound to the key's `tenant_id` (`403 tenant_forbidden` if attempting to target another tenant).
+   - **Scopes:**
+     - `read`: Read/search/status endpoints and tools.
+     - `write`: Ingestion (`add_memory`), `add_triplet`, `build_communities`, `summarize_saga`, and single-item deletes (`delete_episode`, `delete_entity_edge`).
+     - `admin`: Grants all `read` and `write` permissions for the tenant, plus `/v1/graph/clear`, `/v1/admin/keys`, `/v1/admin/keys/:id/revoke`, `/v1/admin/dlq`, `/v1/admin/dlq/:id/replay`, `/v1/admin/import`, `/v1/admin/reembed`, and exact `vector_count` in `/v1/status`. Cannot call `POST /v1/admin/tenants` (`403 bootstrap_required`).
+   - **`allowed_group_ids`:**
+     - `null`: All groups permitted for the tenant.
+     - `[]` (empty array): All group-scoped endpoints and tools are denied (`403`).
+     - `["g1", ...]`: Access is restricted to the listed `group_id` values across all reads, searches, writes, and UUID-only lookups (`get_episode_entities`, `get_entity_edge`, `delete_episode`, `delete_entity_edge`).
+
+### Optional Cloudflare Access Layer (`CF_ACCESS_ENABLED === "true"`)
+
+When `CF_ACCESS_ENABLED` is `"true"`, the Worker additionally requires `Cf-Access-Jwt-Assertion` on `/v1/*` and `/mcp`, verifying the `RS256` signature against `https://<CF_ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs`, `iss`, `aud` (`CF_ACCESS_AUD`), `exp`, and `nbf`. Missing/misconfigured Access env vars return `503`; missing/invalid JWT returns `401`.
+
+### Identifier, Ingest Hygiene & Payload Limits
+
+- `tenant_id`: non-empty string, max **64 UTF-8 bytes**.
+- `group_id`: automatically trimmed and lowercased, max **64 UTF-8 bytes**, must match `^[a-z0-9_][a-z0-9._-]{0,63}$`.
+- `source` on `add_memory` / `POST /v1/episodes`: restricted to `"text" | "json" | "message"` (default `"text"`). Newlines and outer/trailing whitespace are normalized before deduplication hashing; `source: "json"` is parsed and canonicalized (`400 invalid_json_episode` on malformed JSON).
+- **Secret / credential guardrail:** `add_memory` and `POST /v1/episodes` reject payloads containing common credential patterns (`fg_`, `fgct_`, `AIza...`, `sk-...`, `ghp_`/`github_pat_`, `AKIA...`, PEM private keys, or `Bearer <token>`) with `400 secret_detected` before writing to D1 or calling AI providers.
+- **Groups Registry enforcement:** Once a tenant registers one or more groups via `POST /v1/groups` or MCP `register_group`, writes (`add_memory`, `add_triplet`) targeting an unregistered `group_id` fail with `400 unknown_group` and return the tenant's valid registered groups.
+- Request body limits:
+  - **32 KB (`32768` chars)** max `episode_body` / `content` on `add_memory` / `POST /v1/episodes` (plus `<= 20` bounded `entity_types` / `edge_types` hints).
+  - **64 KB (`65536` bytes)** max JSON body on `/mcp` and all `/v1/*` JSON endpoints except `/v1/admin/import` and `/v1/episodes/batch`.
+  - **512 KB (`524288` bytes)** on `POST /v1/admin/import` (`<= 50` records/call) and `POST /v1/episodes/batch` (`<= 100` episodes/call).
+  - Oversized payloads return `413 payload_too_large`.
+
+---
+
+## 2. Two-Phase Destructive Guardrail (`dry_run` -> `confirm_token`)
+
+Destructive operations never execute on the first call without confirmation:
+- `DELETE /v1/episodes/:uuid` / MCP `delete_episode`
+- `DELETE /v1/edges/:uuid` / MCP `delete_entity_edge`
+- `POST /v1/graph/clear` / MCP `clear_graph`
+- `POST /v1/admin/keys/:id/revoke`
+- `POST /v1/admin/reembed` (when `FEATURE_BULK_REEMBED === "true"`)
+
+### Phase 1: Dry Run (`dry_run: true`)
+
+Call the endpoint or tool with `dry_run: true` (JSON body `{"dry_run": true}` or query `?dry_run=true` on REST). The Worker computes the impact preview and issues a single-use `HMAC-SHA256` token (`fgct_...`) with a **10-minute TTL**:
+
+```json
+{
+  "dry_run": true,
+  "confirm_token": "fgct_<base64url>",
+  "expires_at": 1796600600000,
+  "impact": {
+    "episodes": 1,
+    "pruned_edges": 2,
+    "deleted_edges": 1,
+    "deleted_entities": 0
+  }
+}
+```
+
+### Phase 2: Execute with `confirm_token`
+
+Re-send the exact same target parameters along with `confirm_token`:
+- On REST `DELETE` routes (or any REST confirm route), pass the token in the `X-Confirm-Token` HTTP header (takes precedence if both header and body are sent) or in the JSON body (`"confirm_token": "fgct_..."`).
+- On MCP tools, pass `"confirm_token": "fgct_..."` in tool arguments (without `dry_run: true`).
+
+Validation rules enforced atomically in D1 (`confirm_tokens`):
+- Missing token returns `403` `{ "error": "confirm_token_required", "message": "...", "hint": "Call with dry_run=true first" }`.
+- Bound to `(tenant_id, key_id, action, canonical_params_hash)`.
+- Single-use and time-bounded (`used_at IS NULL AND expires_at > nowMs`). Replays, expired tokens, wrong caller key, or altered parameters return `403` (`confirm_token_invalid`, `confirm_token_expired`, or `confirm_token_rejected`).
+- All affected Vectorize IDs are deleted (`VECTORIZE.deleteByIds`, chunked `<= 1000`) **before** D1 rows are removed.
+
+---
+
+## 3. Standard Error Format
+
+Errors return JSON with an `error` code and redacted `message`:
+
+```json
+{
+  "error": "insufficient_scope",
+  "message": "Required scope 'write' is missing"
+}
+```
+
+Common HTTP status codes:
+- `400`: `invalid_json`, `invalid_json_episode`, `invalid_input`, `validation_error`, `tenant_id_required`, `secret_detected`, `unknown_group`
+- `401`: `unauthorized`, `cf_access_unauthorized`
+- `403`: `insufficient_scope`, `bootstrap_required`, `tenant_forbidden`, `group_forbidden`, `feature_disabled`, `confirm_token_required`, `confirm_token_invalid`, `confirm_token_expired`, `confirm_token_rejected`, `ssrf_blocked`, `ssrf_redirect_blocked`
+- `404`: `tenant_not_found`, `episode_not_found`, `edge_not_found`, `key_not_found`, `dlq_not_found`, `saga_not_found`
+- `405`: `method_not_allowed` (`GET /mcp`, `DELETE /mcp`)
+- `406`: `Not Acceptable` (missing `Accept: application/json, text/event-stream` on `POST /mcp`)
+- `409`: `tenant_exists`, `dlq_already_replayed`
+- `413`: `payload_too_large`
+- `502`: `malformed_structured_output`, `invalid_decision_output`, `invalid_embedding_dimensions`, `provider_request_failed`
+- `503`: `server_misconfigured`, `provider_misconfigured`, `cf_access_misconfigured`, `cf_access_jwks_unavailable`
+
+---
+
+## 4. REST Endpoints (`/health`, `/v1/*`)
+
+### Health & Status
+
+| Method & Path | Auth Scope | Description |
+| :--- | :--- | :--- |
+| `GET /health` | None | Liveness probe. Returns `200 {"status":"ok"}`. |
+| `GET /v1/status` | `read` or `admin` | Returns tenant D1 counts, `registered_groups`, active AI providers, `vector_capacity_warning` (`true` at `>= 5208`, 80% of 6,510 Free Tier vectors), and `vector_count` (`admin` / `bootstrap` only). Optional `?tenant_id=<id>` for `bootstrap`. |
+
+### Groups Registry
+
+| Method & Path | Auth Scope | Request / Query | Response |
+| :--- | :--- | :--- | :--- |
+| `POST /v1/groups` | `write` | JSON: `{ group_id, description?, tenant_id? }` (idempotent upsert; canonicalizes `group_id` to lowercase) | `201` (created) or `200` (updated) `{ tenant_id, group_id, description, created_at, created }` |
+| `GET /v1/groups` | `read` | Query: `tenant_id?` (scoped by `allowed_group_ids`) | `200 { tenant_id, groups, count }` |
+
+### Episodes & Triplets
+
+| Method & Path | Auth Scope | Request / Query | Response |
+| :--- | :--- | :--- | :--- |
+| `POST /v1/episodes` | `write` | JSON: `{ name, episode_body \| content, group_id? ("main"), source? ("text"\|"json"\|"message"), source_description?, agent_id?, reference_time?, uuid?, saga?, saga_previous_episode_uuid?, entity_types?, edge_types?, tenant_id? }` | `202 { workflow_id, episode_uuid, tenant_id, group_id, status: "queued" }` |
+| `POST /v1/episodes/batch` | `write` | JSON (512 KB max): `{ episodes: AddMemoryInput[] }` (`1..100` episodes, validated atomically and enqueued via Cloudflare Queues `sendBatch`) | `202 { queued, episodes: [...] }` |
+| `GET /v1/episodes` | `read` | Query: `group_id?`, `last_n?` (`1..50`, default `10`), `tenant_id?` | `200 { tenant_id, episodes, count }` (includes `created_by_key_id` and `agent_id`) |
+| `GET /v1/episodes/:uuid/entities` | `read` | Query: `tenant_id?` | `200 { episode, entities, count }` |
+| `DELETE /v1/episodes/:uuid` | `write` or `admin` | Query/Body: `dry_run=true` or `X-Confirm-Token` / `confirm_token`, `tenant_id?` | `200` dry-run token or `{ deleted: true, tenant_id, uuid, impact: { episodes, pruned_edges, deleted_edges, deleted_entities } }` |
+| `POST /v1/triplets` | `write` | JSON: `{ group_id? ("main"), source_entity: { uuid?, name, labels?, summary?, attributes? }, target_entity: { ... }, edge: { uuid?, name, fact, valid_at?, invalid_at?, expired_at?, attributes? }, tenant_id? }` | `200 { tenant_id, group_id, source_entity, target_entity, edge, embedded_count, vector_ids }` |
+
+### Hybrid Search & Edges
+
+| Method & Path | Auth Scope | Request / Query | Response |
+| :--- | :--- | :--- | :--- |
+| `POST /v1/search/facts` | `read` | JSON: `{ query, group_ids?, max_facts? (1..50, default 10), center_node_uuid?, edge_types?, only_active? (true), valid_at?, invalid_at?, max_hops? (1..3, default 2), rerank?, mmr?, mmr_lambda?, tenant_id? }` | `200 { tenant_id, facts, count }` |
+| `POST /v1/search/nodes` | `read` | JSON: `{ query, group_ids?, max_nodes? (1..50, default 10), center_node_uuid?, edge_types?, only_active?, max_hops? (1..3, default 2), rerank?, mmr?, mmr_lambda?, tenant_id? }` | `200 { tenant_id, nodes, count }` |
+| `GET /v1/edges/:uuid` | `read` | Query: `tenant_id?` | `200 EdgeRecord` |
+| `DELETE /v1/edges/:uuid` | `write` or `admin` | Query/Body: `dry_run=true` or `X-Confirm-Token` / `confirm_token`, `tenant_id?` | `200` dry-run token or `{ deleted: true, tenant_id, uuid, impact: { edges: 1 } }` |
+
+### Communities, Sagas & Graph Clear
+
+| Method & Path | Auth Scope | Request / Query | Response |
+| :--- | :--- | :--- | :--- |
+| `POST /v1/communities/build` | `write` | Optional JSON: `{ group_id? ("main"), tenant_id? }` | `202 { workflow_id, tenant_id, group_id, status: "queued" }` |
+| `GET /v1/communities` | `read` | Query: `group_id?`, `limit?` (`1..50`, default `20`), `tenant_id?` | `200 { tenant_id, communities, count }` |
+| `POST /v1/sagas/:name/summarize` | `write` | Path `:name` -> `saga_name`; Query/Body: `group_id? ("main")`, `tenant_id?` | `200 { uuid, name, summary, episodeCount, updatedAt }` |
+| `POST /v1/graph/clear` | `admin` | Query/Body: `group_id?`, `group_ids?`, `tenant_id?`, `dry_run=true` or `X-Confirm-Token` / `confirm_token` | `200` dry-run token or `{ cleared: true, tenant_id, group_ids, impact: { episodes, entities, edges, communities, sagas, episode_entities } }` |
+
+### Admin Endpoints (`/v1/admin/*`)
+
+| Method & Path | Auth Scope | Request / Query | Response |
+| :--- | :--- | :--- | :--- |
+| `POST /v1/admin/tenants` | `BOOTSTRAP_ADMIN_TOKEN` only | JSON: `{ id, name, llm_provider?, embedding_provider?, decision_provider? }` | `201 { tenant }` |
+| `POST /v1/admin/keys` | `BOOTSTRAP_ADMIN_TOKEN` or tenant `admin` | JSON: `{ tenant_id?, label?, scopes: ["read"\|"write"\|"admin", ...], allowed_group_ids?: string[] \| null, expires_at?: number \| null }` | `201 { key, api_key }` (`api_key` shown once) |
+| `POST /v1/admin/keys/:id/revoke` | `BOOTSTRAP_ADMIN_TOKEN` or tenant `admin` | Query/Body: `tenant_id?`, `dry_run=true` or `X-Confirm-Token` / `confirm_token` | `200` dry-run token or `{ revoked, key_id, tenant_id, revoked_at }` |
+| `GET /v1/admin/dlq` | `BOOTSTRAP_ADMIN_TOKEN` or tenant `admin` | Query: `tenant_id?`, `group_id?`, `include_replayed?`, `limit?` (`1..200`, default `50`) | `200 { tenant_id, entries, count }` |
+| `POST /v1/admin/dlq/:id/replay` | `BOOTSTRAP_ADMIN_TOKEN` or tenant `admin` | Query/Body: `tenant_id?` | `202 { workflow_id, dlq_id, tenant_id, group_id, episode_uuid, status: "queued" }` |
+| `POST /v1/admin/import` | `BOOTSTRAP_ADMIN_TOKEN` or tenant `admin` | JSON (512 KB max, `<= 50` total records): `{ tenant_id?, episodes?, entities?, episode_entities?, edges? }` | `200 { tenant_id, imported: { episodes, entities, episode_entities, edges }, embedded_count, vector_count }` |
+| `POST /v1/admin/reembed` | `BOOTSTRAP_ADMIN_TOKEN` or tenant `admin` *(requires `FEATURE_BULK_REEMBED="true"`)* | JSON/Query: `{ tenant_id?, group_id?, dry_run?, confirm_token? }` or `?dry_run=true` + `X-Confirm-Token` | `200` dry-run `{ dry_run, confirm_token, expires_at, impact }` or `202 { workflow_id, tenant_id, group_id, status: "queued" }` |
+
+Example two-phase `DELETE` with `X-Confirm-Token`:
+
+```bash
+# Phase 1: Dry run
+curl -fsS -X DELETE "${WORKER_URL}/v1/episodes/${EPISODE_UUID}?dry_run=true" \
+  -H "Authorization: Bearer ${FLAREGRAPH_API_KEY}"
+
+# Phase 2: Confirm via X-Confirm-Token header
+curl -fsS -X DELETE "${WORKER_URL}/v1/episodes/${EPISODE_UUID}" \
+  -H "Authorization: Bearer ${FLAREGRAPH_API_KEY}" \
+  -H "X-Confirm-Token: fgct_<token>"
+```
+
+---
+
+## 5. Stateless Streamable HTTP MCP Server (`/mcp`)
+
+### Transport Contract
+
+- **Supported Method:** `POST /mcp`
+  - Uses `WebStandardStreamableHTTPServerTransport` in stateless JSON-response mode (`sessionIdGenerator: undefined`, `enableJsonResponse: true`, `64 KB` max body).
+  - **Required Headers:**
+    - `Authorization: Bearer <token>`
+    - `Content-Type: application/json`
+    - `Accept: application/json, text/event-stream` (requests without both media types fail with `406 Not Acceptable`)
+- **Unsupported Methods:**
+  - `GET /mcp` and `DELETE /mcp` return `405 Method Not Allowed` with `Allow: POST` and `{ "error": "method_not_allowed", "message": "Method not allowed. Use POST /mcp for stateless Streamable HTTP requests." }`.
+- **Error Responses:** Tool-level validation, auth, scope, and service errors return a standard MCP `CallToolResult` with `isError: true` and JSON text `{ error, message, status? }` (plus `hint: "Call with dry_run=true first"` on `confirm_token_required`).
+
+### Registered MCP Tools (15 Tools)
+
+| Tool Name | Required Scope | Annotations | Input Schema Parameters |
+| :--- | :--- | :--- | :--- |
+| `add_memory` | `write` | write | `name` (req), `episode_body` or `content` (req), `group_id` (def `"main"`), `source` (`"text"\|"json"\|"message"`, def `"text"`), `source_description?`, `agent_id?`, `reference_time?`, `uuid?`, `saga?`, `saga_previous_episode_uuid?`, `entity_types?`, `edge_types?`, `tenant_id?` |
+| `search_memory_facts` | `read` | readOnly, idempotent | `query` (req), `group_ids?`, `max_facts` (`1..50`, def `10`), `center_node_uuid?`, `edge_types?`, `only_active` (def `true`), `valid_at?`, `invalid_at?`, `max_hops` (`1..3`, def `2`), `rerank?`, `mmr?`, `mmr_lambda?` (`0..1`, gated by `FEATURE_SEARCH_RERANK`), `tenant_id?` |
+| `search_nodes` | `read` | readOnly, idempotent | `query` (req), `group_ids?`, `max_nodes` (`1..50`, def `10`), `center_node_uuid?`, `edge_types?`, `only_active?`, `max_hops` (`1..3`, def `2`), `rerank?`, `mmr?`, `mmr_lambda?` (`0..1`, gated by `FEATURE_SEARCH_RERANK`), `tenant_id?` |
+| `add_triplet` | `write` | write | `group_id` (def `"main"`), `source_entity` (req: `{ uuid?, name, labels?, summary?, attributes? }`), `target_entity` (req), `edge` (req: `{ uuid?, name, fact, valid_at?, invalid_at?, expired_at?, attributes? }`), `tenant_id?` |
+| `get_episodes` | `read` | readOnly, idempotent | `group_id?`, `last_n` (`1..50`, def `10`), `tenant_id?` |
+| `delete_episode` | `write` or `admin` | destructive | `uuid` (req), `dry_run?`, `confirm_token?`, `tenant_id?` |
+| `get_entity_edge` | `read` | readOnly, idempotent | `uuid` (req), `tenant_id?` |
+| `delete_entity_edge` | `write` or `admin` | destructive | `uuid` (req), `dry_run?`, `confirm_token?`, `tenant_id?` |
+| `get_episode_entities` | `read` | readOnly, idempotent | `uuid` (req), `tenant_id?` |
+| `build_communities` | `write` | write | `group_id` (def `"main"`), `tenant_id?` |
+| `summarize_saga` | `write` | write | `saga_name` (req), `group_id` (def `"main"`), `tenant_id?` |
+| `clear_graph` | `admin` | destructive | `group_id?`, `group_ids?`, `dry_run?`, `confirm_token?`, `tenant_id?` |
+| `get_status` | `read` or `admin` | readOnly, idempotent | `tenant_id?` |
+| `register_group` | `write` | write | `group_id` (req), `description?`, `tenant_id?` |
+| `list_groups` | `read` | readOnly, idempotent | `tenant_id?` |
+
+### Example MCP JSON-RPC `tools/call`
+
+```bash
+curl -fsS -X POST "${WORKER_URL}/mcp" \
+  -H "Authorization: Bearer ${FLAREGRAPH_API_KEY}" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "tools/call",
+    "params": {
+      "name": "search_memory_facts",
+      "arguments": {
+        "query": "TypeScript preferences",
+        "max_facts": 5
+      }
+    }
+  }'
+```
