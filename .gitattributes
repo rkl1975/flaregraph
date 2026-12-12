@@ -1,2 +1,4 @@
+* text=auto eol=lf
+*.sh text eol=lf
 worker-configuration.d.ts linguist-generated=true -diff
 package-lock.json linguist-generated=true -diff

@@ -26,7 +26,7 @@ Describe the architectural context, constraints, and problem forcing a decision.
 
 ## 4. Decision Outcome
 
-**Chosen option:** **Option 1 — <Title>**, because <justification>.
+**Chosen option:** **Option 1 - <Title>**, because <justification>.
 
 ### Consequences
 

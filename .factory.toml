@@ -3,8 +3,8 @@ schema_version = 1
 default_base_branch = "main"
 
 [commands]
-verify_fast = "npm run typecheck"
-verify_full = "npm test"
+verify_fast = "npm run verify:fast"
+verify_full = "npm run verify"
 lint_cmd = "npm run invariants"
 
 [limits]
@@ -18,7 +18,12 @@ max_wall_clock_minutes = 90
 command_timeout_seconds = 900
 
 [guardrails]
-extra_protected_paths = []
+extra_protected_paths = [
+  "migrations/CHECKSUMS",
+  "scripts/tenant-global-allowlist.txt",
+  ".github/CODEOWNERS",
+  ".gitleaksignore",
+]
 
 [holdouts]
 enabled = false
