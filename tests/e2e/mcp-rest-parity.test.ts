@@ -2415,4 +2415,210 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
     }
     querySpy.mockRestore();
   });
+
+  it("12: safely parses GET query params (last_n, limit, empty strings, and include_replayed boolean parsing)", async () => {
+    const { tenantId, readKey, adminKey } = await bootstrapTenantAndKeys(harness, "tenant-query");
+
+    // Seed 6 episodes, 3 communities, and 3 DLQ entries (2 pending + 1 replayed)
+    const statements: D1PreparedStatement[] = [];
+    for (let i = 1; i <= 6; i++) {
+      const iso = new Date(BASE_NOW_MS + i * 1000).toISOString();
+      statements.push(
+        baseEnv.DB.prepare(
+          `INSERT INTO episodes (
+            tenant_id, uuid, group_id, name, source, source_description,
+            content, content_sha256, reference_time, saga, saga_previous_episode_uuid, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          tenantId,
+          `ep-q-${i}`,
+          "main",
+          `Episode ${i}`,
+          "text",
+          null,
+          `Episode content ${i}`,
+          `sha-ep-${i}`,
+          iso,
+          null,
+          null,
+          iso,
+        ),
+      );
+    }
+
+    for (let i = 1; i <= 3; i++) {
+      const iso = new Date(BASE_NOW_MS + i * 1000).toISOString();
+      statements.push(
+        baseEnv.DB.prepare(
+          `INSERT INTO communities (
+            tenant_id, uuid, group_id, name, summary, member_entity_uuids,
+            text_sha256, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          tenantId,
+          `comm-q-${i}`,
+          "main",
+          `Community ${i}`,
+          `Summary ${i}`,
+          "[]",
+          `sha-comm-${i}`,
+          iso,
+          iso,
+        ),
+      );
+    }
+
+    const dlqRows = [
+      { id: "dlq-q-1", createdAt: BASE_NOW_MS + 1000, replayedAt: null },
+      { id: "dlq-q-2", createdAt: BASE_NOW_MS + 2000, replayedAt: null },
+      { id: "dlq-q-3", createdAt: BASE_NOW_MS + 3000, replayedAt: BASE_NOW_MS + 4000 },
+    ];
+    for (const row of dlqRows) {
+      statements.push(
+        baseEnv.DB.prepare(
+          `INSERT INTO ingestion_dlq (
+            id, tenant_id, group_id, workflow_id, episode_uuid, step_name,
+            error_message, payload, created_at, replayed_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          row.id,
+          tenantId,
+          "main",
+          `wf-${row.id}`,
+          null,
+          "extract-entities",
+          "Transient error",
+          "{}",
+          row.createdAt,
+          row.replayedAt,
+        ),
+      );
+    }
+    await baseEnv.DB.batch(statements);
+
+    // GET /v1/episodes: ?last_n=5, ?last_n= (normalized to undefined -> default 10), and invalid values
+    const epLast5 = await restRequest<{ count: number; episodes: Array<{ uuid: string }> }>(
+      harness,
+      "/v1/episodes?last_n=5",
+      { token: readKey },
+    );
+    expect(epLast5.res.status).toBe(200);
+    expect(epLast5.data.count).toBe(5);
+
+    const epEmptyLastN = await restRequest<{ count: number }>(harness, "/v1/episodes?last_n=", {
+      token: readKey,
+    });
+    expect(epEmptyLastN.res.status).toBe(200);
+    expect(epEmptyLastN.data.count).toBe(6);
+
+    const epBadLastN = await restRequest<{ error: string }>(harness, "/v1/episodes?last_n=abc", {
+      token: readKey,
+    });
+    expect(epBadLastN.res.status).toBe(400);
+    expect(epBadLastN.data.error).toBe("validation_error");
+
+    const epZeroLastN = await restRequest<{ error: string }>(harness, "/v1/episodes?last_n=0", {
+      token: readKey,
+    });
+    expect(epZeroLastN.res.status).toBe(400);
+    expect(epZeroLastN.data.error).toBe("validation_error");
+
+    // GET /v1/communities: ?limit=2, ?limit=10, ?limit= (normalized to undefined -> default 20), and invalid values
+    const commLimit2 = await restRequest<{ count: number }>(harness, "/v1/communities?limit=2", {
+      token: readKey,
+    });
+    expect(commLimit2.res.status).toBe(200);
+    expect(commLimit2.data.count).toBe(2);
+
+    const commLimit10 = await restRequest<{ count: number }>(harness, "/v1/communities?limit=10", {
+      token: readKey,
+    });
+    expect(commLimit10.res.status).toBe(200);
+    expect(commLimit10.data.count).toBe(3);
+
+    const commEmptyLimit = await restRequest<{ count: number }>(harness, "/v1/communities?limit=", {
+      token: readKey,
+    });
+    expect(commEmptyLimit.res.status).toBe(200);
+    expect(commEmptyLimit.data.count).toBe(3);
+
+    const commBadLimit = await restRequest<{ error: string }>(harness, "/v1/communities?limit=-1", {
+      token: readKey,
+    });
+    expect(commBadLimit.res.status).toBe(400);
+    expect(commBadLimit.data.error).toBe("validation_error");
+
+    // GET /v1/admin/dlq: include_replayed=false MUST evaluate to false (never true), include_replayed=true includes replayed, ?limit= normalizes to default
+    const dlqFalse = await restRequest<{
+      count: number;
+      entries: Array<{ id: string; replayed_at: number | null }>;
+    }>(harness, "/v1/admin/dlq?include_replayed=false", { token: adminKey });
+    expect(dlqFalse.res.status).toBe(200);
+    expect(dlqFalse.data.count).toBe(2);
+    expect(dlqFalse.data.entries.every((e) => e.replayed_at === null)).toBe(true);
+
+    const dlqZero = await restRequest<{ count: number }>(
+      harness,
+      "/v1/admin/dlq?include_replayed=0",
+      { token: adminKey },
+    );
+    expect(dlqZero.res.status).toBe(200);
+    expect(dlqZero.data.count).toBe(2);
+
+    const dlqTrue = await restRequest<{
+      count: number;
+      entries: Array<{ id: string; replayed_at: number | null }>;
+    }>(harness, "/v1/admin/dlq?include_replayed=true", { token: adminKey });
+    expect(dlqTrue.res.status).toBe(200);
+    expect(dlqTrue.data.count).toBe(3);
+    expect(dlqTrue.data.entries.some((e) => e.id === "dlq-q-3" && e.replayed_at !== null)).toBe(
+      true,
+    );
+
+    const dlqOne = await restRequest<{ count: number }>(
+      harness,
+      "/v1/admin/dlq?include_replayed=1",
+      { token: adminKey },
+    );
+    expect(dlqOne.res.status).toBe(200);
+    expect(dlqOne.data.count).toBe(3);
+
+    const dlqLimit10 = await restRequest<{ count: number }>(
+      harness,
+      "/v1/admin/dlq?limit=10&include_replayed=false",
+      { token: adminKey },
+    );
+    expect(dlqLimit10.res.status).toBe(200);
+    expect(dlqLimit10.data.count).toBe(2);
+
+    const dlqLimit1 = await restRequest<{ count: number }>(
+      harness,
+      "/v1/admin/dlq?limit=1&include_replayed=true",
+      { token: adminKey },
+    );
+    expect(dlqLimit1.res.status).toBe(200);
+    expect(dlqLimit1.data.count).toBe(1);
+
+    const dlqEmptyLimit = await restRequest<{ count: number }>(
+      harness,
+      "/v1/admin/dlq?limit=&include_replayed=false",
+      { token: adminKey },
+    );
+    expect(dlqEmptyLimit.res.status).toBe(200);
+    expect(dlqEmptyLimit.data.count).toBe(2);
+
+    const dlqBadBool = await restRequest<{ error: string }>(
+      harness,
+      "/v1/admin/dlq?include_replayed=notabool",
+      { token: adminKey },
+    );
+    expect(dlqBadBool.res.status).toBe(400);
+    expect(dlqBadBool.data.error).toBe("invalid_input");
+
+    const dlqBadLimit = await restRequest<{ error: string }>(harness, "/v1/admin/dlq?limit=abc", {
+      token: adminKey,
+    });
+    expect(dlqBadLimit.res.status).toBe(400);
+    expect(dlqBadLimit.data.error).toBe("validation_error");
+  });
 });

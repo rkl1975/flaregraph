@@ -13,7 +13,9 @@ import {
   type DepsFactory,
   getAuthContext,
   handleRouteError,
+  parseOptionalIntQuery,
   readOptionalJsonBody,
+  safeGetLoggerFromDepsFactory,
 } from "./_shared";
 
 export interface SynthesisRoutesOptions {
@@ -30,78 +32,61 @@ export function createSynthesisRoutes(options?: SynthesisRoutesOptions): Hono<Ho
   };
 
   router.onError((err, c) => {
-    const logger = options?.depsFactory?.(c.env)?.logger;
+    const logger = safeGetLoggerFromDepsFactory(options?.depsFactory, c.env);
     return handleRouteError(c, err, logger);
   });
 
   router.post("/v1/communities/build", synthesisBodyLimit, async (c) => {
-    let deps: ServiceRuntimeDeps | undefined;
-    try {
-      deps = getDeps(c);
-      const auth = getAuthContext(c);
-      const body = await readOptionalJsonBody(c);
-      const result = await buildCommunitiesService(deps, auth, body as never);
-      return c.json(result, 202);
-    } catch (err) {
-      return handleRouteError(c, err, deps?.logger);
-    }
+    const deps = getDeps(c);
+    const auth = getAuthContext(c);
+    const body = await readOptionalJsonBody(c);
+    const result = await buildCommunitiesService(deps, auth, body);
+    return c.json(result, 202);
   });
 
   router.get("/v1/communities", async (c) => {
-    let deps: ServiceRuntimeDeps | undefined;
-    try {
-      deps = getDeps(c);
-      const auth = getAuthContext(c);
-      const groupId = c.req.query("group_id");
-      const tenantId = c.req.query("tenant_id");
-      const rawLimit = c.req.query("limit");
+    const deps = getDeps(c);
+    const auth = getAuthContext(c);
+    const groupId = c.req.query("group_id");
+    const tenantId = c.req.query("tenant_id");
+    const limit = parseOptionalIntQuery(c.req.query("limit"));
 
-      const input: Record<string, unknown> = {};
-      if (groupId !== undefined) {
-        input.group_id = groupId;
-      }
-      if (tenantId !== undefined) {
-        input.tenant_id = tenantId;
-      }
-      if (rawLimit !== undefined) {
-        input.limit = /^\d+$/.test(rawLimit.trim())
-          ? Number.parseInt(rawLimit.trim(), 10)
-          : Number.NaN;
-      }
-
-      const result = await listCommunitiesService(deps, auth, input as never);
-      return c.json(result, 200);
-    } catch (err) {
-      return handleRouteError(c, err, deps?.logger);
+    const input: Record<string, unknown> = {};
+    if (groupId !== undefined) {
+      input.group_id = groupId;
     }
+    if (tenantId !== undefined) {
+      input.tenant_id = tenantId;
+    }
+    if (limit !== undefined) {
+      input.limit = limit;
+    }
+
+    const result = await listCommunitiesService(deps, auth, input);
+    return c.json(result, 200);
   });
 
   router.post("/v1/sagas/:name/summarize", synthesisBodyLimit, async (c) => {
-    let deps: ServiceRuntimeDeps | undefined;
-    try {
-      deps = getDeps(c);
-      const auth = getAuthContext(c);
-      const name = c.req.param("name");
-      const body = await readOptionalJsonBody(c);
-      const queryGroupId = c.req.query("group_id");
-      const queryTenantId = c.req.query("tenant_id");
+    const deps = getDeps(c);
+    const auth = getAuthContext(c);
+    const name = c.req.param("name");
+    const body = await readOptionalJsonBody(c);
+    const queryGroupId = c.req.query("group_id");
+    const queryTenantId = c.req.query("tenant_id");
 
-      const input: Record<string, unknown> = {
-        ...body,
-        saga_name: name,
-      };
-      if (queryGroupId !== undefined && input.group_id === undefined) {
-        input.group_id = queryGroupId;
-      }
-      if (queryTenantId !== undefined && input.tenant_id === undefined) {
-        input.tenant_id = queryTenantId;
-      }
-
-      const result = await summarizeSagaService(deps, auth, input as never);
-      return c.json(result, 200);
-    } catch (err) {
-      return handleRouteError(c, err, deps?.logger);
+    const input: Record<string, unknown> = {
+      ...body,
+      saga_name: name,
+    };
+    if (queryGroupId !== undefined && input.group_id === undefined) {
+      input.group_id = queryGroupId;
     }
+    if (queryTenantId !== undefined && input.tenant_id === undefined) {
+      input.tenant_id = queryTenantId;
+    }
+
+    const result = await summarizeSagaService(deps, auth, input);
+    return c.json(result, 200);
   });
 
   return router;

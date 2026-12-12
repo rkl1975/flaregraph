@@ -1,12 +1,7 @@
 import { assertGroupAllowed, resolveReadableGroupIds } from "../auth/keys";
 import { type AuthContext, requireScope } from "../auth/scopes";
 import type { GroupRecord } from "../db/types";
-import {
-  type ListGroupsInput,
-  ListGroupsSchema,
-  type RegisterGroupInput,
-  RegisterGroupSchema,
-} from "../schemas/graphiti";
+import { ListGroupsSchema, RegisterGroupSchema } from "../schemas/graphiti";
 import { parseInput, ServiceError } from "./errors";
 import { resolveServiceTenantId, type ServiceRuntimeDeps } from "./runtime";
 
@@ -77,7 +72,7 @@ export async function assertGroupRegisteredIfStrict(
 export async function registerGroupService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  input: RegisterGroupInput,
+  input: unknown,
 ): Promise<RegisterGroupResult> {
   requireScope(auth, "write");
   const parsed = parseInput(RegisterGroupSchema, input);
@@ -121,7 +116,7 @@ export async function registerGroupService(
 export async function listGroupsService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  input?: ListGroupsInput,
+  input?: unknown,
 ): Promise<ListGroupsResult> {
   requireScope(auth, "read");
   const parsed = parseInput(ListGroupsSchema, input ?? {});

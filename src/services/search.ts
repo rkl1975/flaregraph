@@ -6,14 +6,10 @@ import type { EdgeRecord } from "../db/types";
 import { type AddTripletResult, addTriplet } from "../graph/triplets";
 import {
   AddTripletSchema,
-  type AddTripletSchemaInput,
   type DeleteEdgeInput,
   DeleteEdgeSchema,
-  type GetEdgeInput,
   GetEdgeSchema,
-  type SearchFactsInput,
   SearchFactsSchema,
-  type SearchNodesInput,
   SearchNodesSchema,
 } from "../schemas/graphiti";
 import { type ScoredFact, type ScoredNode, searchMemoryFacts, searchNodes } from "../search/hybrid";
@@ -23,6 +19,7 @@ import { parseInput } from "./errors";
 import { assertGroupRegisteredIfStrict } from "./groups";
 import {
   deleteVectorsIfPresent,
+  normalizeCamelAliases,
   resolveAiForTenant,
   resolveServiceTenantId,
   runConfirmTokenGate,
@@ -32,7 +29,7 @@ import {
 export async function addTripletService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  input: AddTripletSchemaInput,
+  input: unknown,
 ): Promise<AddTripletResult> {
   requireScope(auth, "write");
   const parsed = parseInput(AddTripletSchema, input);
@@ -69,7 +66,7 @@ export interface SearchFactsResult {
 export async function searchFactsService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  input: SearchFactsInput,
+  input: unknown,
 ): Promise<SearchFactsResult> {
   requireScope(auth, "read");
   const parsed = parseInput(SearchFactsSchema, input);
@@ -127,7 +124,7 @@ export interface SearchNodesResult {
 export async function searchNodesService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  input: SearchNodesInput,
+  input: unknown,
 ): Promise<SearchNodesResult> {
   requireScope(auth, "read");
   const parsed = parseInput(SearchNodesSchema, input);
@@ -177,7 +174,7 @@ export async function searchNodesService(
 export async function getEdgeService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  uuidOrInput: string | GetEdgeInput,
+  uuidOrInput: unknown,
 ): Promise<EdgeRecord> {
   requireScope(auth, "read");
   const parsed =
@@ -212,15 +209,17 @@ export interface DeleteEdgeResult {
 export async function deleteEdgeService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  input: DeleteEdgeServiceInput,
+  input: unknown,
 ): Promise<IssueConfirmTokenResult | DeleteEdgeResult> {
   requireScopes(auth, "write", "admin");
-  const parsed: DeleteEdgeInput = parseInput(DeleteEdgeSchema, {
-    uuid: input?.uuid,
-    tenant_id: input?.tenant_id ?? input?.tenantId,
-    dry_run: input?.dry_run ?? input?.dryRun,
-    confirm_token: input?.confirm_token ?? input?.confirmToken,
-  });
+  const parsed: DeleteEdgeInput = parseInput(
+    DeleteEdgeSchema,
+    normalizeCamelAliases(input, {
+      tenantId: "tenant_id",
+      dryRun: "dry_run",
+      confirmToken: "confirm_token",
+    }),
+  );
 
   const edge = await getEdgeWithGroupCheck(deps.db, auth, parsed.uuid, parsed.tenant_id);
   if (!edge) {

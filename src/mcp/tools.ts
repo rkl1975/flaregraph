@@ -143,12 +143,12 @@ export function registerGraphitiTools(
   options?: RegisterGraphitiToolsOptions,
 ): void {
   const toolHandlers = new Map<string, (args: unknown) => Promise<CallToolResult>>();
-  const wrapTool = <TArgs>(
+  const wrapTool = (
     name: GraphitiMcpToolName,
-    fn: (args: TArgs) => Promise<unknown>,
-  ): ((args: TArgs) => Promise<CallToolResult>) => {
-    const handler = (args: TArgs) => runTool(deps.logger, () => fn(args), options);
-    toolHandlers.set(name, (rawArgs) => handler(rawArgs as TArgs));
+    fn: (args: unknown) => Promise<unknown>,
+  ): ((args: unknown) => Promise<CallToolResult>) => {
+    const handler = (args: unknown) => runTool(deps.logger, () => fn(args), options);
+    toolHandlers.set(name, handler);
     return handler;
   };
 

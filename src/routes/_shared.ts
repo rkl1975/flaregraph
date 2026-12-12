@@ -128,6 +128,17 @@ export function parseDryRunQuery(raw: string | undefined): boolean | undefined {
   return parseBooleanQuery(raw, "dry_run");
 }
 
+export function parseOptionalIntQuery(raw: string | undefined): number | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  return /^\d+$/.test(trimmed) ? Number.parseInt(trimmed, 10) : Number.NaN;
+}
+
 export function getAuthContext(c: Context<HonoAppEnv>): AuthContext {
   const auth = c.get("auth");
   if (!auth) {

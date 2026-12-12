@@ -1,19 +1,20 @@
 import { assertGroupAllowed, resolveReadableGroupIds } from "../auth/keys";
-import { type AuthContext, AuthError, requireScope } from "../auth/scopes";
+import { type AuthContext, requireScope } from "../auth/scopes";
 import { getTenantById } from "../db/tenants";
 import type { CommunityRecord } from "../db/types";
 import { type SummarizeSagaResult, summarizeSaga } from "../graph/sagas";
 import {
-  type BuildCommunitiesInput,
   BuildCommunitiesSchema,
-  type ListCommunitiesInput,
   ListCommunitiesSchema,
   SummarizeSagaSchema,
-  type SummarizeSagaSchemaInput,
 } from "../schemas/graphiti";
-import type { BuildCommunitiesParams } from "../types/workflows";
 import { parseInput } from "./errors";
-import { resolveAiForTenant, resolveServiceTenantId, type ServiceRuntimeDeps } from "./runtime";
+import {
+  requireWorkflowBinding,
+  resolveAiForTenant,
+  resolveServiceTenantId,
+  type ServiceRuntimeDeps,
+} from "./runtime";
 
 export interface BuildCommunitiesResult {
   workflow_id: string;
@@ -25,23 +26,17 @@ export interface BuildCommunitiesResult {
 export async function buildCommunitiesService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  input?: BuildCommunitiesInput,
+  input?: unknown,
 ): Promise<BuildCommunitiesResult> {
   requireScope(auth, "write");
   const parsed = parseInput(BuildCommunitiesSchema, input ?? {});
   assertGroupAllowed(auth, parsed.group_id);
 
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
-  const workflowBinding = deps.env.BUILD_COMMUNITIES_WORKFLOW as unknown as
-    | Workflow<BuildCommunitiesParams>
-    | undefined;
-  if (!workflowBinding) {
-    throw new AuthError(
-      503,
-      "server_misconfigured",
-      "BUILD_COMMUNITIES_WORKFLOW binding is not configured",
-    );
-  }
+  const workflowBinding = requireWorkflowBinding(
+    deps.env.BUILD_COMMUNITIES_WORKFLOW,
+    "BUILD_COMMUNITIES_WORKFLOW",
+  );
 
   const instance = await workflowBinding.create({
     params: { tenantId, groupId: parsed.group_id },
@@ -64,7 +59,7 @@ export interface ListCommunitiesResult {
 export async function listCommunitiesService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  input?: ListCommunitiesInput,
+  input?: unknown,
 ): Promise<ListCommunitiesResult> {
   requireScope(auth, "read");
   const parsed = parseInput(ListCommunitiesSchema, input ?? {});
@@ -108,7 +103,7 @@ export async function listCommunitiesService(
 export async function summarizeSagaService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  input: SummarizeSagaSchemaInput,
+  input: unknown,
 ): Promise<SummarizeSagaResult> {
   requireScope(auth, "write");
   const parsed = parseInput(SummarizeSagaSchema, input);
