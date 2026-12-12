@@ -57,9 +57,7 @@ export async function handleIngestQueueBatch(
 ): Promise<QueueBatchSummary> {
   const logger = options?.logger ?? createLogger({ component: "ingest-queue" });
   const jitterFn = options?.jitterFn ?? Math.random;
-  const workflowBinding = env.ADD_EPISODE_WORKFLOW as unknown as
-    | Workflow<AddEpisodeParams>
-    | undefined;
+  const workflowBinding = env.ADD_EPISODE_WORKFLOW;
 
   let acked = 0;
   let deduplicated = 0;

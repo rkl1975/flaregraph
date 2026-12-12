@@ -204,14 +204,30 @@ export async function deleteVectorsIfPresent(
   }
 }
 
+export function normalizeCamelAliases(
+  input: unknown,
+  aliases: Readonly<Record<string, string>>,
+): unknown {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    return input;
+  }
+  const raw = input as Record<string, unknown>;
+  const normalized: Record<string, unknown> = { ...raw };
+  for (const [camelKey, snakeKey] of Object.entries(aliases)) {
+    if (normalized[snakeKey] === undefined && raw[camelKey] !== undefined) {
+      normalized[snakeKey] = raw[camelKey];
+    }
+  }
+  return normalized;
+}
+
 export function requireWorkflowBinding<T>(
-  binding: unknown,
+  binding: Workflow<T> | undefined,
   bindingName: string,
   message = `${bindingName} binding is not configured`,
 ): Workflow<T> {
-  const workflowBinding = binding as Workflow<T> | undefined;
-  if (!workflowBinding) {
+  if (!binding) {
     throw new AuthError(503, "server_misconfigured", message);
   }
-  return workflowBinding;
+  return binding;
 }

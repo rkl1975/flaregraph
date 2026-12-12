@@ -29,14 +29,9 @@ import {
 import type { ApiKeyRecord, IngestionDlqRecord, TenantRecord } from "../db/types";
 import {
   CreateKeySchema,
-  type CreateKeySchemaInput,
   CreateTenantSchema,
-  type CreateTenantSchemaInput,
-  type GetStatusInput,
   GetStatusSchema,
-  type ListDlqInput,
   ListDlqSchema,
-  type ReplayDlqInput,
   ReplayDlqSchema,
   RevokeKeySchema,
   type RevokeKeySchemaInput,
@@ -46,6 +41,7 @@ import type { AddEpisodeParams } from "../types/workflows";
 import { parseInput, ServiceError } from "./errors";
 import { listTenantRegisteredGroupIds } from "./groups";
 import {
+  normalizeCamelAliases,
   requireWorkflowBinding,
   resolveAiForTenant,
   resolveServiceTenantId,
@@ -87,7 +83,7 @@ export interface GetStatusResult {
 export async function getStatusService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  input?: GetStatusInput,
+  input?: unknown,
 ): Promise<GetStatusResult> {
   requireScope(auth, "read");
   const parsed = parseInput(GetStatusSchema, input ?? {});
@@ -183,7 +179,7 @@ export async function getStatusService(
 export async function createTenantService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  input: CreateTenantSchemaInput,
+  input: unknown,
 ): Promise<{ tenant: TenantRecord }> {
   requireBootstrapAdmin(auth);
   const parsed = parseInput(CreateTenantSchema, input);
@@ -215,7 +211,7 @@ export interface CreateKeyResult {
 export async function createKeyService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  input: CreateKeySchemaInput,
+  input: unknown,
 ): Promise<CreateKeyResult> {
   requireScope(auth, "admin");
   const parsed = parseInput(CreateKeySchema, input);
@@ -296,15 +292,17 @@ export interface RevokeKeyResult {
 export async function revokeKeyService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  input: RevokeKeyServiceInput,
+  input: unknown,
 ): Promise<IssueConfirmTokenResult | RevokeKeyResult> {
   requireScope(auth, "admin");
-  const parsed: RevokeKeySchemaInput = parseInput(RevokeKeySchema, {
-    id: input?.id,
-    tenant_id: input?.tenant_id ?? input?.tenantId,
-    dry_run: input?.dry_run ?? input?.dryRun,
-    confirm_token: input?.confirm_token ?? input?.confirmToken,
-  });
+  const parsed: RevokeKeySchemaInput = parseInput(
+    RevokeKeySchema,
+    normalizeCamelAliases(input, {
+      tenantId: "tenant_id",
+      dryRun: "dry_run",
+      confirmToken: "confirm_token",
+    }),
+  );
   if (!parsed.id) {
     throw new AuthError(400, "invalid_input", "key id is required");
   }
@@ -392,7 +390,7 @@ export interface ListDlqResult {
 export async function listDlqService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  input?: ListDlqInput,
+  input?: unknown,
 ): Promise<ListDlqResult> {
   requireScope(auth, "admin");
   const parsed = parseInput(ListDlqSchema, input ?? {});
@@ -478,7 +476,7 @@ function buildReplayParamsFromDlq(entry: IngestionDlqRecord, nowMs: number): Add
 export async function replayDlqService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  input: ReplayDlqInput,
+  input: unknown,
 ): Promise<ReplayDlqResult> {
   requireScope(auth, "admin");
   const parsed = parseInput(ReplayDlqSchema, input);

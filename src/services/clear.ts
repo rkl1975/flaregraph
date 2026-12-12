@@ -1,18 +1,14 @@
 import { assertGroupAllowed, resolveReadableGroupIds } from "../auth/keys";
 import { type AuthContext, AuthError, requireScope } from "../auth/scopes";
 import { isFeatureFlagEnabled } from "../config/flags";
-import {
-  type ClearGraphInput,
-  ClearGraphSchema,
-  type ReembedGraphInput,
-  ReembedGraphSchema,
-} from "../schemas/graphiti";
+import { type ClearGraphInput, ClearGraphSchema, ReembedGraphSchema } from "../schemas/graphiti";
 import type { IssueConfirmTokenResult } from "../security/confirm-token";
-import type { ReembedGraphParams } from "../types/workflows";
 import type { VectorDeleteRecord } from "../vector/client";
 import { parseInput } from "./errors";
 import {
   deleteVectorsIfPresent,
+  normalizeCamelAliases,
+  requireWorkflowBinding,
   resolveServiceTenantId,
   runConfirmTokenGate,
   type ServiceRuntimeDeps,
@@ -50,16 +46,19 @@ export interface ClearGraphResult {
 export async function clearGraphService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  input?: ClearGraphServiceInput,
+  input?: unknown,
 ): Promise<IssueConfirmTokenResult | ClearGraphResult> {
   requireScope(auth, "admin");
-  const parsed: ClearGraphInput = parseInput(ClearGraphSchema, {
-    tenant_id: input?.tenant_id ?? input?.tenantId,
-    group_id: input?.group_id ?? input?.groupId,
-    group_ids: input?.group_ids ?? input?.groupIds,
-    dry_run: input?.dry_run ?? input?.dryRun,
-    confirm_token: input?.confirm_token ?? input?.confirmToken,
-  });
+  const parsed: ClearGraphInput = parseInput(
+    ClearGraphSchema,
+    normalizeCamelAliases(input ?? {}, {
+      tenantId: "tenant_id",
+      groupId: "group_id",
+      groupIds: "group_ids",
+      dryRun: "dry_run",
+      confirmToken: "confirm_token",
+    }),
+  );
 
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
 
@@ -183,7 +182,7 @@ export interface ReembedGraphResultResponse {
 export async function reembedGraphService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  input: ReembedGraphInput,
+  input: unknown,
 ): Promise<IssueConfirmTokenResult | ReembedGraphResultResponse> {
   requireScope(auth, "admin");
   if (!isFeatureFlagEnabled(deps.env.FEATURE_BULK_REEMBED)) {
@@ -198,10 +197,11 @@ export async function reembedGraphService(
     throw new AuthError(503, "server_misconfigured", "CONFIRM_TOKEN_SECRET is not configured");
   }
 
-  const workflow = deps.env.REEMBED_GRAPH_WORKFLOW as Workflow<ReembedGraphParams> | undefined;
-  if (!workflow) {
-    throw new AuthError(503, "server_misconfigured", "REEMBED_GRAPH_WORKFLOW binding is missing");
-  }
+  const workflow = requireWorkflowBinding(
+    deps.env.REEMBED_GRAPH_WORKFLOW,
+    "REEMBED_GRAPH_WORKFLOW",
+    "REEMBED_GRAPH_WORKFLOW binding is missing",
+  );
 
   const dryRunResult = await runConfirmTokenGate({
     deps,

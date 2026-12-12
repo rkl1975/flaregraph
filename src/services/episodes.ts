@@ -5,15 +5,11 @@ import { chunkArray, D1_MAX_IN_PARAMS, runD1Batches } from "../db/batch";
 import { getEpisodeWithGroupCheck } from "../db/tenants";
 import type { EntityRecord, EpisodeRecord } from "../db/types";
 import {
-  type AddMemoryBatchInput,
   AddMemoryBatchSchema,
-  type AddMemoryInput,
   AddMemorySchema,
   type DeleteEpisodeInput,
   DeleteEpisodeSchema,
-  type GetEpisodeEntitiesInput,
   GetEpisodeEntitiesSchema,
-  type GetEpisodesInput,
   GetEpisodesSchema,
 } from "../schemas/graphiti";
 import type { IssueConfirmTokenResult } from "../security/confirm-token";
@@ -25,6 +21,7 @@ import { parseInput, ServiceError } from "./errors";
 import { assertGroupRegisteredIfStrict } from "./groups";
 import {
   deleteVectorsIfPresent,
+  normalizeCamelAliases,
   parseJsonStringArray,
   requireWorkflowBinding,
   resolveServiceTenantId,
@@ -48,7 +45,7 @@ export interface AddMemoryBatchResult {
 async function prepareEpisodeParams(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  input: AddMemoryInput,
+  input: unknown,
 ): Promise<AddEpisodeParams> {
   const parsed = parseInput(AddMemorySchema, input);
   const groupId = parsed.group_id;
@@ -144,7 +141,7 @@ function toQueuedEpisodeResult(workflowId: string, params: AddEpisodeParams): Ad
 export async function addMemoryService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  input: AddMemoryInput,
+  input: unknown,
 ): Promise<AddMemoryResult> {
   requireScope(auth, "write");
   const params = await prepareEpisodeParams(deps, auth, input);
@@ -171,7 +168,7 @@ export async function addMemoryService(
 export async function addMemoryBatchService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  input: AddMemoryBatchInput,
+  input: unknown,
 ): Promise<AddMemoryBatchResult> {
   requireScope(auth, "write");
   const parsed = parseInput(AddMemoryBatchSchema, input);
@@ -244,7 +241,7 @@ export interface GetEpisodesResult {
 export async function getEpisodesService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  input?: GetEpisodesInput,
+  input?: unknown,
 ): Promise<GetEpisodesResult> {
   requireScope(auth, "read");
   const parsed = parseInput(GetEpisodesSchema, input ?? {});
@@ -294,7 +291,7 @@ export interface GetEpisodeEntitiesResult {
 export async function getEpisodeEntitiesService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  uuidOrInput: string | GetEpisodeEntitiesInput,
+  uuidOrInput: unknown,
 ): Promise<GetEpisodeEntitiesResult> {
   requireScope(auth, "read");
   const parsed =
@@ -357,15 +354,17 @@ export interface DeleteEpisodeResult {
 export async function deleteEpisodeService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  input: DeleteEpisodeServiceInput,
+  input: unknown,
 ): Promise<IssueConfirmTokenResult | DeleteEpisodeResult> {
   requireScopes(auth, "write", "admin");
-  const parsed: DeleteEpisodeInput = parseInput(DeleteEpisodeSchema, {
-    uuid: input?.uuid,
-    tenant_id: input?.tenant_id ?? input?.tenantId,
-    dry_run: input?.dry_run ?? input?.dryRun,
-    confirm_token: input?.confirm_token ?? input?.confirmToken,
-  });
+  const parsed: DeleteEpisodeInput = parseInput(
+    DeleteEpisodeSchema,
+    normalizeCamelAliases(input, {
+      tenantId: "tenant_id",
+      dryRun: "dry_run",
+      confirmToken: "confirm_token",
+    }),
+  );
 
   const episode = await getEpisodeWithGroupCheck(deps.db, auth, parsed.uuid, parsed.tenant_id);
   if (!episode) {
