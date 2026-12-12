@@ -1,5 +1,5 @@
+import { isFeatureFlagEnabled } from "../config/flags";
 import { createLogger, type StructuredLogger } from "../observability/logger";
-import { isFeatureFlagEnabled } from "../search/rerank";
 import type { AppEnv } from "../types/env";
 import type { BuildCommunitiesParams } from "./build-communities";
 

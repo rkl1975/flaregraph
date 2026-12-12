@@ -243,10 +243,6 @@ export function createCoreRoutes(options?: CoreRoutesOptions): Hono<HonoAppEnv> 
     return handleRouteError(c, err, logger);
   });
 
-  router.get("/health", (c) => {
-    return c.json({ status: "ok" }, 200);
-  });
-
   router.get("/v1/status", async (c) => {
     let deps: ServiceRuntimeDeps | undefined;
     try {

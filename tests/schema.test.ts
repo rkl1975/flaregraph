@@ -8,6 +8,7 @@ const testEnv = env as unknown as AppEnv;
 const EXPECTED_TABLES = [
   "tenants",
   "api_keys",
+  "groups",
   "episodes",
   "entities",
   "episode_entities",
@@ -62,7 +63,7 @@ describe("D1 0001_initial.sql schema", () => {
     await applyD1Migrations(testEnv.DB, testEnv.TEST_MIGRATIONS ?? []);
   });
 
-  it("creates all 10 relational tables, 2 FTS5 virtual tables, all indexes, and triggers", async () => {
+  it("creates all 11 relational tables, 2 FTS5 virtual tables, all indexes, and triggers", async () => {
     const tablesResult = await testEnv.DB.prepare(
       "SELECT name, sql FROM sqlite_master WHERE type = 'table'",
     ).all<{ name: string; sql: string | null }>();

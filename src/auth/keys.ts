@@ -1,3 +1,5 @@
+import { MAX_IDENTIFIER_UTF8_BYTES as MAX_IDENTIFIER_BYTES } from "../schemas/graphiti";
+
 export type Scope = "read" | "write" | "admin";
 
 export const VALID_SCOPES: readonly Scope[] = ["read", "write", "admin"] as const;
@@ -41,7 +43,7 @@ interface ApiKeyRow {
   revoked_at: number | null;
 }
 
-export const MAX_IDENTIFIER_BYTES = 64;
+export { MAX_IDENTIFIER_BYTES };
 export const API_KEY_PATTERN = /^fg_([0-9a-f]{16})_([A-Za-z0-9_-]{43})$/;
 
 const textEncoder = new TextEncoder();

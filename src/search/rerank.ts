@@ -1,5 +1,7 @@
 import { createLogger, type StructuredLogger } from "../observability/logger";
 
+export { isFeatureFlagEnabled } from "../config/flags";
+
 export const DEFAULT_MMR_LAMBDA = 0.7;
 export const MAX_RERANK_CANDIDATES = 30;
 export const MAX_RERANK_TEXT_CHARS = 2000;
@@ -8,10 +10,6 @@ export const DEFAULT_WORKERS_AI_RERANKER_MODEL = "@cf/baai/bge-reranker-base";
 
 export interface RerankerBinding {
   run(model: string, input: Record<string, unknown>): Promise<unknown>;
-}
-
-export function isFeatureFlagEnabled(raw: string | undefined): boolean {
-  return raw?.trim().toLowerCase() === "true";
 }
 
 function compareScoredDescUuidAsc<T extends { score: number; uuid: string }>(a: T, b: T): number {

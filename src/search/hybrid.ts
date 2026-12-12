@@ -31,7 +31,7 @@ export interface HybridSearchDeps {
   rerankerModel?: string;
 }
 
-export interface SearchFactsInput {
+export interface HybridSearchFactsParams {
   query: string;
   groupIds?: string[];
   maxFacts?: number;
@@ -47,7 +47,7 @@ export interface SearchFactsInput {
   mmrLambda?: number;
 }
 
-export interface SearchNodesInput {
+export interface HybridSearchNodesParams {
   query: string;
   groupIds?: string[];
   maxNodes?: number;
@@ -304,7 +304,7 @@ async function hydrateFilteredEntities(
 export async function searchMemoryFacts(
   deps: HybridSearchDeps,
   auth: AuthContext,
-  input: SearchFactsInput,
+  input: HybridSearchFactsParams,
 ): Promise<ScoredFact[]> {
   if (typeof input.query !== "string") {
     throw new AuthError(400, "invalid_input", "query must be a string");
@@ -459,7 +459,7 @@ export async function searchMemoryFacts(
 export async function searchNodes(
   deps: HybridSearchDeps,
   auth: AuthContext,
-  input: SearchNodesInput,
+  input: HybridSearchNodesParams,
 ): Promise<ScoredNode[]> {
   if (typeof input.query !== "string") {
     throw new AuthError(400, "invalid_input", "query must be a string");
