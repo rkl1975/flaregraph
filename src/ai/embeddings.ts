@@ -1,6 +1,6 @@
 import type { AppEnv } from "../types/env";
 import { VECTOR_DIMENSIONS } from "../vector/constants";
-import { AIProviderError } from "./provider";
+import { AIProviderError } from "./errors";
 import { buildAllowedAiHosts, safeFetch } from "./ssrf";
 
 export const EXPECTED_EMBEDDING_DIMENSIONS = VECTOR_DIMENSIONS;

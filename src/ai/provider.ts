@@ -1,4 +1,3 @@
-import { redactText } from "../observability/logger";
 import type { AppEnv } from "../types/env";
 import { createDecisionProvider, type DecisionProvider } from "./decisions";
 import {
@@ -6,37 +5,10 @@ import {
   type EmbeddingProvider,
   EXPECTED_EMBEDDING_DIMENSIONS,
 } from "./embeddings";
+import { AIProviderError, type AIProviderErrorCode } from "./errors";
 import { createExtractionProvider, type ExtractionProvider } from "./extraction";
 
-export type AIProviderErrorCode =
-  | "ssrf_blocked"
-  | "ssrf_redirect_blocked"
-  | "invalid_embedding_dimensions"
-  | "malformed_structured_output"
-  | "invalid_decision_output"
-  | "provider_misconfigured"
-  | "provider_request_failed"
-  | "unsupported_provider";
-
-export class AIProviderError extends Error {
-  readonly code: AIProviderErrorCode;
-  readonly provider: string;
-  readonly status?: number;
-
-  constructor(
-    code: AIProviderErrorCode,
-    provider: string,
-    message: string,
-    status?: number,
-    options?: ErrorOptions,
-  ) {
-    super(redactText(message), options);
-    this.name = "AIProviderError";
-    this.code = code;
-    this.provider = provider;
-    this.status = status;
-  }
-}
+export { AIProviderError, type AIProviderErrorCode };
 
 export interface AIProviderBundle {
   embedding: EmbeddingProvider;

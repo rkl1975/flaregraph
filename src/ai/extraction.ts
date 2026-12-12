@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { redactText } from "../observability/logger";
 import type { AppEnv } from "../types/env";
-import { AIProviderError } from "./provider";
+import { AIProviderError } from "./errors";
 import { buildAllowedAiHosts, safeFetch } from "./ssrf";
 
 export const DEFAULT_EXTRACTION_MAX_OUTPUT_TOKENS = 4096;
