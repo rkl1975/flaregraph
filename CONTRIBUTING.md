@@ -10,12 +10,12 @@ Requires **Node.js 22+** and **Python 3**.
 
 ```bash
 npm ci
-npm run types        # Regenerate worker-configuration.d.ts from wrangler.jsonc
-npm run types:check  # Verify worker-configuration.d.ts is up to date
-npm test             # Offline Vitest + Miniflare suite (zero network calls)
-npm run typecheck    # Strict TypeScript check
-npm run lint         # Biome lint & format check
-npm run invariants   # Deterministic repository invariants (< 1s)
+npm run verify:fast      # Fast gate: typecheck, lint, types:check, invariants, invariants:test
+npm run verify           # Full CI-parity verification (+ check:licenses + npm test)
+npm run types            # Regenerate worker-configuration.d.ts from wrangler.jsonc
+npm run types:check      # Verify worker-configuration.d.ts is up to date
+npm run invariants:test  # Stdlib Python unit tests for invariant and CI scripts
+npm run check:licenses   # Dependency SPDX license allowlist check
 ```
 
 All checks above must pass before opening a pull request.

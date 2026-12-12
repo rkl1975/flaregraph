@@ -90,12 +90,13 @@ Requires **Node.js 22+** and **Python 3**. All tests run offline inside Miniflar
 
 ```bash
 npm ci
-npm run types       # Generate Worker binding types from wrangler.jsonc
-npm test            # Offline Vitest + Miniflare suite
-npm run typecheck   # tsc --noEmit
-npm run lint        # Biome lint & format check
-npm run invariants  # Deterministic repo invariant checks (< 1s)
-npm run dev         # Local Wrangler dev server
+npm run verify:fast     # Fast local gate: typecheck, lint, types:check, invariants, invariants:test
+npm run verify          # Full CI-parity gate (+ check:licenses + offline test suite)
+npm run types           # Regenerate worker-configuration.d.ts (--include-runtime=false)
+npm run types:check     # Verify worker-configuration.d.ts is up to date
+npm run check:licenses  # Verify dependency SPDX license allowlist
+npm test                # Offline Vitest + Miniflare suite
+npm run dev:local       # Local Wrangler dev server (-c wrangler.local.jsonc)
 ```
 
 For Cloudflare provisioning (D1, Vectorize, Queues, secrets, Access, staging/production deploys, and tenant bootstrap), see [`docs/runbooks/01-setup.md`](docs/runbooks/01-setup.md).

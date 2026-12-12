@@ -27,7 +27,11 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "test": "vitest run",
-    "invariants": "python3 scripts/lint-invariants.py"
+    "invariants": "python3 scripts/lint-invariants.py",
+    "invariants:test": "python3 -m unittest discover -s scripts -p 'test_*.py'",
+    "check:licenses": "python3 scripts/check-licenses.py",
+    "verify:fast": "node scripts/verify.mjs --fast",
+    "verify": "node scripts/verify.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
