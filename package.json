@@ -13,10 +13,16 @@
   },
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "wrangler dev",
+    "dev:local": "wrangler dev -c wrangler.local.jsonc",
     "deploy": "wrangler deploy",
-    "types": "wrangler types",
+    "deploy:local": "wrangler deploy -c wrangler.local.jsonc",
+    "types": "wrangler types --include-runtime=false",
+    "types:check": "wrangler types --include-runtime=false --check",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",

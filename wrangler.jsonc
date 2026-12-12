@@ -36,7 +36,6 @@
     "SCHEDULED_COMMUNITIES_MAX_GROUPS": "5",
     "FEATURE_BULK_REEMBED": "false",
     "FEATURE_INGEST_QUEUE": "true",
-    "VECTOR_DIMENSIONS": "768",
     "CF_ACCESS_ENABLED": "false",
     "CF_ACCESS_TEAM_DOMAIN": "",
     "CF_ACCESS_AUD": ""
@@ -131,7 +130,6 @@
         "SCHEDULED_COMMUNITIES_MAX_GROUPS": "5",
         "FEATURE_BULK_REEMBED": "false",
         "FEATURE_INGEST_QUEUE": "true",
-        "VECTOR_DIMENSIONS": "768",
         "CF_ACCESS_ENABLED": "false",
         "CF_ACCESS_TEAM_DOMAIN": "",
         "CF_ACCESS_AUD": ""
