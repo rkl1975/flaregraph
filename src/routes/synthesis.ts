@@ -1,32 +1,23 @@
 import { type Context, Hono } from "hono";
-import { type AuthContext, AuthError } from "../auth/keys";
 import type { HonoAppEnv } from "../middleware/auth";
 import {
   buildCommunitiesService,
   listCommunitiesService,
-  type ResolveServiceDepsOverrides,
   resolveServiceDeps,
   type ServiceRuntimeDeps,
   summarizeSagaService,
 } from "../services/graphiti";
-import type { AppEnv } from "../types/env";
 import {
   BODY_LIMIT_64KB,
   createJsonBodyLimit,
+  type DepsFactory,
+  getAuthContext,
   handleRouteError,
   readOptionalJsonBody,
-} from "./core";
+} from "./_shared";
 
 export interface SynthesisRoutesOptions {
-  depsFactory?: (env: AppEnv) => Partial<ServiceRuntimeDeps> | ResolveServiceDepsOverrides;
-}
-
-function getAuthContext(c: Context<HonoAppEnv>): AuthContext {
-  const auth = c.get("auth");
-  if (!auth) {
-    throw new AuthError(401, "unauthorized", "Missing authentication context");
-  }
-  return auth;
+  depsFactory?: DepsFactory;
 }
 
 export function createSynthesisRoutes(options?: SynthesisRoutesOptions): Hono<HonoAppEnv> {

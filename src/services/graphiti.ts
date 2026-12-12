@@ -4,16 +4,22 @@ import {
   type TenantAIProviderConfig,
 } from "../ai/provider";
 import {
-  type AuthContext,
-  AuthError,
   assertGroupAllowed,
   assertUtf8MaxBytes,
   generateApiKey,
   MAX_IDENTIFIER_BYTES,
   resolveReadableGroupIds,
-  type Scope,
   sha256Hex,
 } from "../auth/keys";
+import {
+  type AuthContext,
+  AuthError,
+  assertCanMintKey,
+  requireBootstrapAdmin,
+  requireScope,
+  requireScopes,
+  type Scope,
+} from "../auth/scopes";
 import { isFeatureFlagEnabled } from "../config/flags";
 import {
   claimDlqEntryForReplay,
@@ -39,12 +45,6 @@ import {
 import { normalizeEntityName } from "../graph/entity-resolution";
 import { type SummarizeSagaResult, summarizeSaga } from "../graph/sagas";
 import { type AddTripletResult, addTriplet } from "../graph/triplets";
-import {
-  assertCanMintKey,
-  requireBootstrapAdmin,
-  requireScope,
-  requireScopes,
-} from "../middleware/auth";
 import { createLogger, type StructuredLogger } from "../observability/logger";
 import {
   type AddMemoryBatchInput,
