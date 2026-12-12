@@ -1,10 +1,11 @@
 # ADR-0009: Agent-Ready Repository Layout, Unified Error Envelope & Deterministic CI Ratchet
 
-- **Status:** `Proposed`
+- **Status:** `Accepted`
 - **Date:** 2026-12-12
 - **Deciders:** Engineering Architecture
-- **Related Issues / PRs:** Epic #44, Epic #49, Epic #54, Epic #59
+- **Related Issues / PRs:** PR #64, Epic #44, Epic #49, Epic #54, Epic #59
 - **Affected Subsystems:** Agent Orientation, Type Generation, REST/MCP Error Handling, Service Layer, CI/CD, Invariant Ratchet, Test Harness
+- **Amends (Without Mutating Immutable ADRs):** `ADR-0006`, `ADR-0007`
 
 ---
 
@@ -36,7 +37,7 @@ A 6-agent parallel codebase review (3 Claude Opus 5.5 High + 3 Gemini 4 Neon Hig
 - **Agent Orientation & Type Hygiene (`M9`, Epic #44):**
   - Add root `AGENTS.md` (~100 lines) + `CLAUDE.md` pointer; rename `docs/local-agent-setup.md` -> `docs/client-integration.md`; add `docs/reference/schema.md`; unify Runbooks `01` & `03` onto `wrangler.local.jsonc`.
   - Generate `worker-configuration.d.ts` via `wrangler types --include-runtime=false` (~115 lines), keeping `@cloudflare/workers-types` as the sole runtime types source, and check freshness via `--check`.
-  - Remove unused `VECTOR_DIMENSIONS` Wrangler var (single `768` constant in `src/vector/constants.ts`), remove shadowed `/health` in `src/routes/core.ts`, and move `isFeatureFlagEnabled` to `src/config/flags.ts`.
+  - Remove unused `VECTOR_DIMENSIONS` Wrangler var (single `768` constant moves to `src/vector/constants.ts` in `M11`), remove shadowed `/health` in `src/routes/core.ts`, and move `isFeatureFlagEnabled` to `src/config/flags.ts`.
 - **CI/CD & Deterministic Ratchet (`M10`, Epic #49):**
   - Commit `migrations/CHECKSUMS` (SHA-256 per SQL file) so migration immutability works at any Git depth; keep `scripts/lint-invariants.py` as the single static invariant engine backed by stdlib `scripts/test_lint_invariants.py` unit tests (slimming `tests/invariants.test.ts` to runtime checks).
   - Add ratchet rules for `WITHOUT ROWID`, sequential migration numbers, `-staging` D1/Vectorize names, queue tuning parity, `<REPLACE_WITH_*>` `database_id` placeholders, optional `wrangler.local.jsonc` parity, workflow `class_name` exports, static D1 `tenant_id` scoping, and `docs/reference/api-and-mcp.md` + `migrations/` doc parity.
@@ -45,7 +46,7 @@ A 6-agent parallel codebase review (3 Claude Opus 5.5 High + 3 Gemini 4 Neon Hig
   - Introduce `src/services/errors.ts` (`toErrorEnvelope`) as the single error mapper for REST and MCP, fixing `provider_request_failed`, `SQLITE_CONSTRAINT`, and unhandled error drift.
   - Split `src/services/graphiti.ts` into `src/services/{runtime,episodes,search,groups,synthesis,admin,import}.ts` with `graphiti.ts` kept as a thin barrel re-export; accept `unknown` inputs at service boundaries to eliminate all 18 `as never` casts.
   - Extract `src/auth/scopes.ts` (ending `services -> middleware` inversion), `src/routes/_shared.ts`, `src/db/{types,batch}.ts`, `src/vector/constants.ts` (decoupling `client.ts` from `mock.ts`), and `src/types/workflows.ts` (breaking `types -> workflows` inversion).
-  - Explicitly document intentional REST-only routes (`POST /v1/episodes/batch`, `GET /v1/communities`) versus the 15-tool REST+MCP parity surface.
+  - Explicitly document intentional REST-only routes (`POST /v1/episodes/batch`, `GET /v1/communities`, and the 7 `/v1/admin/*` operational routes, out of 24 `/v1/*` routes + `/health`) versus the 15-tool REST+MCP parity surface (documented in `M9` and enforced in `M10`/`M12`).
 - **Test Fixtures, Layout & Vitest Split (`M12`, Epic #59):**
   - Build composable `tests/helpers/{db,auth,app,vectors,ai,workflows}.ts` (`resetAllTables` covering every table including `groups`), expand `tests/e2e/mcp-rest-parity.test.ts` from 11 to all 15 MCP tools, mirror `src/` domains under `tests/` with `tests/README.md`, and split `vitest.config.ts` into `unit` (Node) + `workers` (Miniflare) projects plus `test:related` and `test:changed`.
 
@@ -78,5 +79,5 @@ A 6-agent parallel codebase review (3 Claude Opus 5.5 High + 3 Gemini 4 Neon Hig
 
 ## 6. Verification & Rollback Plan
 
-- **Verification:** Each milestone validates offline via `npm run verify` (`typecheck`, `lint`, `types:check`, `invariants`, `invariants:test`, `check:licenses`, `test`) and enforces 15-tool REST/MCP parity plus error-envelope parity tests.
+- **Verification:** `M9` validates offline via `typecheck`, `lint`, `types:check`, `invariants`, and `test`; `M10`-`M12` validate via single-command `npm run verify` (`typecheck`, `lint`, `types:check`, `invariants`, `invariants:test`, `check:licenses`, `test`) plus 15-tool REST/MCP parity and error-envelope parity tests.
 - **Rollback / Migration:** No D1 schema migrations are added; `src/services/graphiti.ts` remains a barrel re-export; each milestone PR can be reverted independently with zero data impact.
