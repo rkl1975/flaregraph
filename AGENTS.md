@@ -5,14 +5,18 @@ FlareGraph (`flaregraph.dev`) is a Cloudflare-native TypeScript bi-temporal know
 ## Commands
 
 ```bash
-npm run typecheck     # Strict TypeScript check (tsc --noEmit)
-npm run lint          # Biome lint & format check (npm run lint:fix to auto-fix)
-npm run types         # Regenerate worker-configuration.d.ts (--include-runtime=false)
-npm run types:check   # Verify worker-configuration.d.ts matches wrangler.jsonc
-npm run invariants    # Deterministic repo invariant checks (scripts/lint-invariants.py)
-npm test              # Offline Vitest + Miniflare suite (zero network calls)
-npm run dev:local     # Local Wrangler dev server using gitignored wrangler.local.jsonc
-npm run deploy:local  # Deploy Worker using gitignored wrangler.local.jsonc
+npm run verify:fast     # Fast gate: typecheck, lint, types:check, invariants, invariants:test
+npm run verify          # Full CI-parity gate (+ check:licenses + npm test)
+npm run typecheck       # Strict TypeScript check (tsc --noEmit)
+npm run lint            # Biome lint & format check (npm run lint:fix to auto-fix)
+npm run types           # Regenerate worker-configuration.d.ts (--include-runtime=false)
+npm run types:check     # Verify worker-configuration.d.ts matches wrangler.jsonc
+npm run invariants      # Deterministic repo invariant checks (scripts/lint-invariants.py)
+npm run invariants:test # Stdlib Python unit tests for scripts/* tooling
+npm run check:licenses  # SPDX dependency license allowlist audit (package-lock.json)
+npm test                # Offline Vitest + Miniflare suite (zero network calls)
+npm run dev:local       # Local Wrangler dev server using gitignored wrangler.local.jsonc
+npm run deploy:local    # Deploy Worker using gitignored wrangler.local.jsonc
 ```
 
 ## Directory Map
@@ -38,24 +42,20 @@ npm run deploy:local  # Deploy Worker using gitignored wrangler.local.jsonc
 
 ### `tests/`, `migrations/`, `scripts/`, `docs/`
 - `tests/`: Offline Miniflare Vitest suite (`*.test.ts`, `workflows/`, `security/`, `e2e/mcp-rest-parity.test.ts`, `helpers/`).
-- `migrations/`: Forward-only D1 SQL migrations (`0001_initial.sql` through `0004_query_indexes.sql`).
-- `scripts/`: `lint-invariants.py` (stdlib Python 3 ratchet), `migrate-from-orbstack.ts`, and `smoke-test.sh`.
+- `migrations/`: Forward-only D1 SQL migrations (`0001_initial.sql` through `0004_query_indexes.sql`) plus raw-byte SHA-256 lockfile `migrations/CHECKSUMS`.
+- `scripts/`: `lint-invariants.py`, `check-licenses.py`, `verify.mjs`, `tenant-global-allowlist.txt`, `test_*.py` stdlib suites, `migrate-from-orbstack.ts`, and `smoke-test.sh`.
 - `docs/`: `architecture-and-design.md`, `client-integration.md` (external MCP/CI setup), `reference/api-and-mcp.md`, `reference/schema.md`, `runbooks/01..03`, and `adr/0001..0009` (immutable accepted ADRs).
 
 ## Deterministic Invariants (`scripts/lint-invariants.py`)
 
-Run `npm run invariants` before every commit. The ratchet enforces:
-- **No `datetime('now')`** in `src/` or `migrations/` (use JS Unix epoch ms or ISO timestamps).
-- **No `INSERT OR REPLACE`** in `src/` or `migrations/` (use `ON CONFLICT ... DO UPDATE` to avoid FTS5/rowid churn).
+Run `npm run verify:fast` (or `npm run invariants`) before every commit. The ratchet enforces:
+- **No `datetime('now')`, `INSERT OR REPLACE`, or `WITHOUT ROWID`** in `src/` or `migrations/` (use JS Unix epoch ms / ISO timestamps and `ON CONFLICT ... DO UPDATE`).
 - **No Node DB drivers in `src/`**: `neo4j-driver`, `ioredis`, and `falkordb` imports are forbidden in `src/` (allowed in `scripts/` only).
-- **Forward-only migrations**: Never edit, rename, or delete existing files in `migrations/`; always add `NNNN_<slug>.sql`.
-- **`wrangler.jsonc` `env.staging` parity**: Top-level and `env.staging` must match on `vars` keys, `d1_databases`, `vectorize`, `ai`, `workflows` (`-staging` names, same `class_name`), `queues` producers/consumers/DLQs (`-staging` names), and `triggers.crons`.
-- **Cloudflare Access lock**: Setting `CF_ACCESS_ENABLED: "true"` (top-level or any `env.*`) requires `workers_dev: false`.
-- **GitHub Actions & shell safety**: All `uses:` references in `.github/workflows/*.yml` must be 40-hex SHA-pinned, every workflow needs explicit top-level `permissions:` (no `write-all`), `run-gemini-cli` is forbidden, and all `.sh` files under `scripts/` and `.github/` must pass `bash -n`.
-- **No local host paths or tracked specs**: Never write machine user-home paths or `file://` URIs into repo files, keep required `.gitignore` entries intact, and never commit `*spec*.md` or `SPEC.md`.
-
-Additional repository hygiene rule (not yet enforced statically by `scripts/lint-invariants.py`; static check planned for M10 per `ADR-0009`):
-- **`wrangler.local.jsonc` hygiene**: Keep tracked `wrangler.jsonc` clean (placeholder `<REPLACE_WITH_*>` D1 IDs, `CF_ACCESS_ENABLED: "false"`, empty Access AUD/domain, no `account_id` or `routes`). Put all real IDs, custom routes, and Access settings in gitignored `wrangler.local.jsonc`.
+- **Forward-only migrations & `migrations/CHECKSUMS`**: Never edit, rename, or delete existing files in `migrations/`; always add strictly sequential `NNNN_<slug>.sql` and append its raw-byte SHA-256 to `migrations/CHECKSUMS` (append-only in git diffs).
+- **Static D1 `tenant_id` scoping**: Every `.prepare(...)`/`.exec(...)` touching tenant-owned or `*_fts` tables must include a top-level AND-ed `tenant_id` predicate (no tautologies, ungrouped `OR`, or unscoped scalar subqueries) or match an audited hash in `scripts/tenant-global-allowlist.txt` (hash-only; stale entries fail).
+- **`wrangler.jsonc` & `wrangler.local.jsonc` parity**: Top-level and `env.staging` must match on `vars` keys, bindings, `-staging` D1/Vectorize/queue/DLQ/workflow names, queue consumer tuning keys, `triggers.crons`, and `src/index.ts` workflow exports. Tracked `wrangler.jsonc` must use `<REPLACE_WITH_*>` D1 IDs, empty Access AUD/domain, and no `account_id`/`routes`/`route`/`zone_id`/`preview_database_id`. When `wrangler.local.jsonc` exists locally, it must use distinct valid staging/prod UUIDs and fail-closed Access (`workers_dev: false` + non-empty AUD/domain whenever `CF_ACCESS_ENABLED: "true"`).
+- **GitHub Actions & shell safety**: All `uses:` references in `.github/workflows/*.yml` must be 40-hex SHA-pinned, every workflow needs explicit top-level `permissions:` (no `write-all`), `deploy.yml` must gate via `workflow_run` (`event == 'push'`, `head_repository`, `path == '.github/workflows/ci.yml'`) with no direct `push:`/`pull_request_target:`, `run-gemini-cli` is forbidden, and all `.sh` files under `scripts/` and `.github/` must pass `bash -n`.
+- **Docs, MCP & hygiene parity**: Every `migrations/*.sql` appears in `docs/architecture-and-design.md`, every `GRAPHITI_MCP_TOOL_NAMES` entry has a literal `server.registerTool(...)` and appears in `docs/reference/api-and-mcp.md`, zero `graphiti-cf` mentions outside `docs/adr/**` without `<!-- legacy-name-ok -->`, all inline/fenced-bash `npm run <script>` doc references exist in `package.json`, no newly added Unicode em dashes (`U+2014`), no local host paths or `file://` URIs, required `.gitignore` entries intact, and never commit `*spec*.md`, `SPEC.md`, or `wrangler.local.jsonc`.
 
 ## Architecture & Testing Rules
 

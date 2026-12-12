@@ -209,7 +209,7 @@ WORKER_URL="https://flaregraph-staging.yourdomain.com" \
   bash scripts/smoke-test.sh
 ```
 
-*(Note: the current `scripts/smoke-test.sh` probes `GET /v1/status` and expects HTTP `200`, which returns `403 group_forbidden` for a key with `allowed_group_ids: []`. Until the M10 `/mcp`-aware smoke probe lands, operators running `scripts/smoke-test.sh` today must use a dedicated `read`-only key scoped to an empty synthetic group such as `["smoke"]`, as noted in Pass 3 step 3.1. If Cloudflare Access protects the target hostname, also export `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` before invoking `scripts/smoke-test.sh`.)*
+*(Note: `scripts/smoke-test.sh` probes `/health`, unauthenticated `/v1/status` (`401`), authenticated `/v1/status` (`200`), read-only proof `POST /v1/graph/clear?dry_run=true` (`403`), `GET /mcp` (`405`), and `POST /mcp` `tools/list` (`200`). Use a dedicated `fg_` `read`-only key scoped to an empty synthetic group such as `["smoke"]` so `/v1/status` returns `200` while blocking access to real graph groups. If Cloudflare Access protects the target hostname, also export `SMOKE_CF_ACCESS_CLIENT_ID` / `SMOKE_CF_ACCESS_CLIENT_SECRET` or `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` before invoking `scripts/smoke-test.sh`.)*
 
 ---
 
@@ -277,7 +277,7 @@ curl -fsS -X POST "${WORKER_URL}/v1/admin/keys" \
 
 #### 3.1 Mint Dedicated Least-Privilege Smoke-Test Key
 
-For manual and CI deploy smoke probes (`SMOKE_TEST_API_KEY`), mint a dedicated `fg_` `read`-only key with `allowed_group_ids: []` so a leaked CI smoke key cannot read or write any tenant graph data:
+For manual and CI deploy smoke probes (`SMOKE_TEST_API_KEY`), mint a dedicated `fg_` `read`-only key scoped to an empty synthetic group (`allowed_group_ids: ["smoke"]`) so `GET /v1/status` returns `200`, `POST /v1/graph/clear?dry_run=true` returns `403`, `POST /mcp` `tools/list` returns `200`, and a leaked smoke key cannot read or write any real tenant graph data:
 
 ```bash
 curl -fsS -X POST "${WORKER_URL}/v1/admin/keys" \
@@ -287,7 +287,7 @@ curl -fsS -X POST "${WORKER_URL}/v1/admin/keys" \
     "tenant_id": "personal",
     "label": "ci-smoke-probe",
     "scopes": ["read"],
-    "allowed_group_ids": []
+    "allowed_group_ids": ["smoke"]
   }'
 ```
 
@@ -300,7 +300,7 @@ curl -fsS "${WORKER_URL}/v1/status" \
   -H "Authorization: Bearer ${FLAREGRAPH_API_KEY}"
 ```
 
-*(Note: `allowed_group_ids: []` permits authenticated MCP handshake / `tools/list` probes while denying group-scoped data reads with `403 group_forbidden`. If you run a legacy `/v1/status`-only check that expects `200`, scope a dedicated read-only key to an empty synthetic group such as `["smoke"]`.)*
+*(Note: do not set `allowed_group_ids: []` for `SMOKE_TEST_API_KEY`, because `GET /v1/status` returns `403 group_forbidden` for empty `allowed_group_ids` and would fail `scripts/smoke-test.sh` check 3/6. Using an empty synthetic group `["smoke"]` keeps real tenant groups inaccessible while allowing all 6 smoke probes to pass.)*
 
 ### 3.2 Optional: Register Canonical Project `group_id`s
 
@@ -383,7 +383,7 @@ If Cloudflare Access is enabled, add `"CF-Access-Client-Id"` and `"CF-Access-Cli
 
 Automated deployments in `.github/workflows/deploy.yml` use GitHub Environments (`staging` and `production`) to isolate credentials and branch approvals while keeping real Wrangler configuration out of Git.
 
-> **Current workflow vs. M10 upgrade status:** `.github/workflows/deploy.yml` currently consumes `vars.CF_DEPLOY_ENABLED`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `vars.WORKER_URL`. The remaining entries below (`WRANGLER_LOCAL_JSONC`, `SMOKE_TEST_API_KEY`, `SMOKE_CF_ACCESS_CLIENT_ID`, `SMOKE_CF_ACCESS_CLIENT_SECRET`, and `vars.SMOKE_ACCESS_REQUIRED`) are prepared for the upcoming M10 deploy-workflow upgrade and are not yet read by `.github/workflows/deploy.yml`.
+> **Workflow behavior:** `.github/workflows/deploy.yml` triggers after `CI` (`ci.yml`) succeeds via `workflow_run` (or manual `workflow_dispatch`), validates `WRANGLER_LOCAL_JSONC` via `scripts/lint-invariants.py`, deploys using `-c wrangler.local.jsonc`, probes `/health` plus `scripts/smoke-test.sh` (`/v1/status`, `403` read-only proof, `/mcp`), and rolls back automatically on failure.
 
 ### 1. Repository-Level Variable
 
@@ -403,17 +403,17 @@ Configure the following **exclusively inside each GitHub Environment** (**Settin
 | :--- | :--- | :--- |
 | `CLOUDFLARE_API_TOKEN` | Active in `deploy.yml` | Scoped Cloudflare API token authorized to deploy the target Worker, apply D1 migrations, and trigger `wrangler rollback`. |
 | `CLOUDFLARE_ACCOUNT_ID` | Active in `deploy.yml` | Target Cloudflare account ID for that environment. |
-| `WRANGLER_LOCAL_JSONC` | Planned for M10 | Full contents of the environment's `wrangler.local.jsonc` (real D1 IDs, custom routes, Access AUD/team domain) to be materialized transiently during CI deploy. |
-| `SMOKE_TEST_API_KEY` | Planned for M10 | Dedicated least-privilege `fg_` `read` key (`scopes: ["read"]`, `allowed_group_ids: []`) minted in Pass 3 step 3.1. Never use `BOOTSTRAP_ADMIN_TOKEN`. |
-| `SMOKE_CF_ACCESS_CLIENT_ID` | Planned for M10 | Cloudflare Access Service Token client ID for post-deploy probes (when Access is enabled for that environment). |
-| `SMOKE_CF_ACCESS_CLIENT_SECRET` | Planned for M10 | Cloudflare Access Service Token client secret for post-deploy probes. |
+| `WRANGLER_LOCAL_JSONC` | Active in `deploy.yml` | Base64-encoded contents of the environment's `wrangler.local.jsonc` (`base64 < wrangler.local.jsonc`; real D1 IDs, custom routes, Access AUD/team domain), materialized transiently with `0600` permissions after `npm ci` and deleted in a final `if: always()` step. |
+| `SMOKE_TEST_API_KEY` | Active in `deploy.yml` | Dedicated least-privilege `fg_` `read` key (`scopes: ["read"]`, `allowed_group_ids: ["smoke"]`) minted in Pass 3 step 3.1. Never use `BOOTSTRAP_ADMIN_TOKEN`. |
+| `SMOKE_CF_ACCESS_CLIENT_ID` | Active in `deploy.yml` | Cloudflare Access Service Token client ID for post-deploy probes (when Access is enabled for that environment). |
+| `SMOKE_CF_ACCESS_CLIENT_SECRET` | Active in `deploy.yml` | Cloudflare Access Service Token client secret for post-deploy probes. |
 
 **Environment-scoped Variables:**
 
 | Variable Name | Example / Value | Status | Purpose |
 | :--- | :--- | :--- | :--- |
-| `vars.WORKER_URL` | `https://flaregraph.yourdomain.com` (prod) / `https://flaregraph-staging.yourdomain.com` (staging) | Active in `deploy.yml` | Explicit post-deploy smoke/health probe base URL (required when `workers_dev: false` with custom domains). |
-| `vars.SMOKE_ACCESS_REQUIRED` | `"true"` or `"false"` | Planned for M10 | Signals whether the post-deploy smoke probe must enforce Cloudflare Access headers (`SMOKE_CF_ACCESS_CLIENT_ID` / `SMOKE_CF_ACCESS_CLIENT_SECRET`) and fail closed if missing. |
+| `vars.WORKER_URL` | `https://flaregraph.yourdomain.com` (prod) / `https://flaregraph-staging.yourdomain.com` (staging) | Active in `deploy.yml` | Required post-deploy smoke/health probe base URL (`https://...`; deploy fails closed if unset). |
+| `vars.SMOKE_ACCESS_REQUIRED` | `"true"` or `"false"` | Active in `deploy.yml` | Signals whether the post-deploy smoke probe must enforce Cloudflare Access headers (`SMOKE_CF_ACCESS_CLIENT_ID` / `SMOKE_CF_ACCESS_CLIENT_SECRET`) and fail closed if missing. |
 
 ### 3. GitHub Environment Branch Protection & Reviewers
 

@@ -1,7 +1,9 @@
 name: Deploy
 
 on:
-  push:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
     branches:
       - staging
       - main
@@ -21,39 +23,89 @@ permissions:
   deployments: write
 
 concurrency:
-  group: deploy-${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.ref == 'refs/heads/main' && 'production' || 'staging') }}
+  group: deploy-${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.event.workflow_run.head_branch == 'main' && 'production' || 'staging') }}
   cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   deploy:
-    name: Deploy to ${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.ref == 'refs/heads/main' && 'production' || 'staging') }}
-    if: github.event_name == 'workflow_dispatch' || vars.CF_DEPLOY_ENABLED == 'true'
+    name: Deploy to ${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.event.workflow_run.head_branch == 'main' && 'production' || 'staging') }}
+    if: >-
+      (
+        github.event_name == 'workflow_dispatch' &&
+        (inputs.environment != 'production' || github.ref == 'refs/heads/main')
+      ) || (
+        github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        vars.CF_DEPLOY_ENABLED == 'true'
+      )
     runs-on: ubuntu-latest
     environment:
-      name: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.ref == 'refs/heads/main' && 'production' || 'staging') }}
-      url: ${{ steps.deploy.outputs.worker_url }}
+      name: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.event.workflow_run.head_branch == 'main' && 'production' || 'staging') }}
     steps:
-      - name: Checkout repository
+      - name: Checkout target commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
-          cache: "npm"
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Resolve target environment
+      - name: Resolve target environment & verify branch freshness
         id: target
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_ENV: ${{ inputs.environment }}
+          SRC_BRANCH: ${{ github.event.workflow_run.head_branch || github.ref_name }}
+          TARGET_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          CONFIGURED_WORKER_URL: ${{ vars.WORKER_URL }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TARGET_ENV="${{ inputs.environment }}"
-          elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
+          set -euo pipefail
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TARGET_ENV="$DISPATCH_ENV"
+            if [ "$TARGET_ENV" = "production" ] && [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then
+              echo "ERROR: Manual production workflow_dispatch is restricted to refs/heads/main." >&2
+              exit 1
+            fi
+          elif [ "$SRC_BRANCH" = "main" ]; then
             TARGET_ENV="production"
-          else
+          elif [ "$SRC_BRANCH" = "staging" ]; then
             TARGET_ENV="staging"
+          else
+            echo "ERROR: Unsupported source branch for deploy." >&2
+            exit 1
+          fi
+
+          if [ -z "$CONFIGURED_WORKER_URL" ]; then
+            echo "ERROR: Environment-scoped vars.WORKER_URL must be set." >&2
+            exit 1
+          fi
+          case "$CONFIGURED_WORKER_URL" in
+            https://*) ;;
+            *)
+              echo "ERROR: vars.WORKER_URL must start with https://." >&2
+              exit 1
+              ;;
+          esac
+
+          CLEAN_URL="${CONFIGURED_WORKER_URL%/}"
+          HOST_PART="${CLEAN_URL#https://}"
+          HOST_PART="${HOST_PART%%/*}"
+          echo "::add-mask::${CLEAN_URL}"
+          echo "::add-mask::${HOST_PART}"
+
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            REMOTE_SHA="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${SRC_BRANCH}" --jq '.object.sha')"
+            if [ -z "$REMOTE_SHA" ] || [ "$REMOTE_SHA" != "$TARGET_SHA" ]; then
+              echo "ERROR: Refusing out-of-order deploy; branch head moved past ${TARGET_SHA}." >&2
+              exit 1
+            fi
           fi
 
           if [ "$TARGET_ENV" = "staging" ]; then
@@ -61,43 +113,67 @@ jobs:
           else
             echo "env_flag=" >> "$GITHUB_OUTPUT"
           fi
-          echo "target_env=$TARGET_ENV" >> "$GITHUB_OUTPUT"
+          echo "target_env=${TARGET_ENV}" >> "$GITHUB_OUTPUT"
+          echo "worker_url=${CLEAN_URL}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Materialize wrangler.local.jsonc and validate invariants
+        env:
+          WRANGLER_LOCAL_JSONC_B64: ${{ secrets.WRANGLER_LOCAL_JSONC }}
+        run: |
+          set -euo pipefail
+          if [ -z "$WRANGLER_LOCAL_JSONC_B64" ]; then
+            echo "ERROR: Environment secret WRANGLER_LOCAL_JSONC (base64-encoded) is required." >&2
+            exit 1
+          fi
+          umask 077
+          if ! printf '%s' "$WRANGLER_LOCAL_JSONC_B64" | tr -d '[:space:]' | base64 -d > wrangler.local.jsonc; then
+            rm -f wrangler.local.jsonc
+            echo "ERROR: WRANGLER_LOCAL_JSONC must be valid base64." >&2
+            exit 1
+          fi
+          chmod 600 wrangler.local.jsonc
+          python3 scripts/lint-invariants.py
 
       - name: Deploy Worker via Wrangler
         id: deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CONFIGURED_WORKER_URL: ${{ vars.WORKER_URL }}
+          ENV_FLAG: ${{ steps.target.outputs.env_flag }}
         run: |
+          set -euo pipefail
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "ERROR: CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets must be set." >&2
+            echo "ERROR: Environment secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must be set." >&2
             exit 1
           fi
-
-          DEPLOY_LOG="$(mktemp)"
-          # shellcheck disable=SC2086
-          npx wrangler deploy ${{ steps.target.outputs.env_flag }} 2>&1 | tee "$DEPLOY_LOG"
-
-          WORKER_URL="$CONFIGURED_WORKER_URL"
-          if [ -z "$WORKER_URL" ]; then
-            WORKER_URL="$(grep -Eo 'https://[^[:space:]]+' "$DEPLOY_LOG" | head -n 1 || true)"
+          if [ -n "$ENV_FLAG" ]; then
+            # shellcheck disable=SC2086
+            npx wrangler deploy -c wrangler.local.jsonc $ENV_FLAG
+          else
+            npx wrangler deploy -c wrangler.local.jsonc
           fi
-          rm -f "$DEPLOY_LOG"
-
-          echo "worker_url=${WORKER_URL%/}" >> "$GITHUB_OUTPUT"
 
       - name: Probe post-deploy /health endpoint
         env:
-          WORKER_URL: ${{ steps.deploy.outputs.worker_url }}
+          WORKER_URL: ${{ steps.target.outputs.worker_url }}
         run: |
-          if [ -z "$WORKER_URL" ]; then
-            echo "ERROR: Unable to determine deployed Worker URL for /health probe." >&2
-            exit 1
-          fi
-
+          set -euo pipefail
           for attempt in 1 2 3 4 5; do
-            echo "Health probe attempt ${attempt}/5: ${WORKER_URL}/health"
+            echo "Health probe attempt ${attempt}/5"
             if curl -fsS --max-time 10 "${WORKER_URL}/health"; then
               echo ""
               echo "Post-deploy health check succeeded."
@@ -105,16 +181,47 @@ jobs:
             fi
             sleep 5
           done
-
           echo "ERROR: Post-deploy /health probe failed after 5 attempts." >&2
           exit 1
 
-      - name: Rollback Worker on health probe failure
+      - name: Run post-deploy smoke test (/v1/status & /mcp)
+        env:
+          WORKER_URL: ${{ steps.target.outputs.worker_url }}
+          SMOKE_TEST_API_KEY: ${{ secrets.SMOKE_TEST_API_KEY }}
+          SMOKE_CF_ACCESS_CLIENT_ID: ${{ secrets.SMOKE_CF_ACCESS_CLIENT_ID }}
+          SMOKE_CF_ACCESS_CLIENT_SECRET: ${{ secrets.SMOKE_CF_ACCESS_CLIENT_SECRET }}
+          SMOKE_ACCESS_REQUIRED: ${{ vars.SMOKE_ACCESS_REQUIRED }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SMOKE_TEST_API_KEY" ]; then
+            echo "SMOKE_TEST_API_KEY not set in this environment; skipping extended smoke test."
+            exit 0
+          fi
+          if [ "$SMOKE_ACCESS_REQUIRED" = "true" ]; then
+            if [ -z "$SMOKE_CF_ACCESS_CLIENT_ID" ] || [ -z "$SMOKE_CF_ACCESS_CLIENT_SECRET" ]; then
+              echo "ERROR: SMOKE_ACCESS_REQUIRED is 'true' but SMOKE_CF_ACCESS_CLIENT_ID/SECRET are missing." >&2
+              exit 1
+            fi
+          fi
+          API_KEY="$SMOKE_TEST_API_KEY" bash scripts/smoke-test.sh --url "$WORKER_URL"
+
+      - name: Rollback Worker on verification failure
         if: failure() && steps.deploy.outcome == 'success'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TARGET_ENV: ${{ steps.target.outputs.target_env }}
+          ENV_FLAG: ${{ steps.target.outputs.env_flag }}
         run: |
-          echo "Triggering automatic Wrangler rollback for ${{ steps.target.outputs.target_env }}..."
-          # shellcheck disable=SC2086
-          npx wrangler rollback --yes ${{ steps.target.outputs.env_flag }} --message "Auto-rollback: post-deploy /health probe failed"
+          set -euo pipefail
+          echo "Triggering automatic Wrangler rollback for ${TARGET_ENV}..."
+          if [ -n "$ENV_FLAG" ]; then
+            # shellcheck disable=SC2086
+            npx wrangler rollback --yes -c wrangler.local.jsonc $ENV_FLAG --message "Auto-rollback: post-deploy verification failed"
+          else
+            npx wrangler rollback --yes -c wrangler.local.jsonc --message "Auto-rollback: post-deploy verification failed"
+          fi
+
+      - name: Cleanup transient wrangler.local.jsonc
+        if: always()
+        run: rm -f wrangler.local.jsonc

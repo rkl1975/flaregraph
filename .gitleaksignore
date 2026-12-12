@@ -1,2 +1,5 @@
 # Synthetic test fixture in tests/security/auth-matrix.test.ts (false positive)
 2bdd6602abc8a8d71d8bad01aab14ce28fe6ba85:tests/security/auth-matrix.test.ts:generic-api-key:1840
+# Synthetic test fixture in scripts/test_smoke_test.py (false positive on historical PR commit)
+3b577279bafdde9ca7fa82bbc7cd0ebbe6de1d7c:scripts/test_smoke_test.py:generic-api-key:121
+3b577279bafdde9ca7fa82bbc7cd0ebbe6de1d7c:scripts/test_smoke_test.py:generic-api-key:141

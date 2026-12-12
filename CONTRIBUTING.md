@@ -10,19 +10,19 @@ Requires **Node.js 22+** and **Python 3**.
 
 ```bash
 npm ci
-npm run types        # Regenerate worker-configuration.d.ts from wrangler.jsonc
-npm run types:check  # Verify worker-configuration.d.ts is up to date
-npm test             # Offline Vitest + Miniflare suite (zero network calls)
-npm run typecheck    # Strict TypeScript check
-npm run lint         # Biome lint & format check
-npm run invariants   # Deterministic repository invariants (< 1s)
+npm run verify:fast      # Fast gate: typecheck, lint, types:check, invariants, invariants:test
+npm run verify           # Full CI-parity verification (+ check:licenses + npm test)
+npm run types            # Regenerate worker-configuration.d.ts from wrangler.jsonc
+npm run types:check      # Verify worker-configuration.d.ts is up to date
+npm run invariants:test  # Stdlib Python unit tests for invariant and CI scripts
+npm run check:licenses   # Dependency SPDX license allowlist check
 ```
 
 All checks above must pass before opening a pull request.
 
 ## Guidelines
 
-- **Forward-only D1 migrations:** Never edit an existing file in `migrations/`. Always add a new numbered forward migration (e.g., `NNNN_<slug>.sql`).
+- **Forward-only D1 migrations:** Never edit an existing file in `migrations/`. Always add a new numbered forward migration (e.g., `NNNN_<slug>.sql`) and append its raw-byte SHA-256 to `migrations/CHECKSUMS` (`sha256sum migrations/NNNN_<slug>.sql >> migrations/CHECKSUMS`).
 - **Keep `wrangler.jsonc` clean:** Never commit personal domains, Cloudflare `account_id`, D1 `database_id` values, custom `routes`, Access AUDs/team domains, or secrets into tracked `wrangler.jsonc`. Copy it to gitignored `wrangler.local.jsonc` for all real IDs, routes, and Access settings, and run `npm run dev:local` / `npm run deploy:local` (or pass `-c wrangler.local.jsonc`), matching [`docs/runbooks/01-setup.md`](docs/runbooks/01-setup.md) and [`docs/runbooks/03-cloudflare-deploy-and-troubleshooting.md`](docs/runbooks/03-cloudflare-deploy-and-troubleshooting.md).
 - **Tests for behavior changes:** Add or update offline Miniflare unit/integration tests under `tests/` for bug fixes, security rules, and new features.
 - **Architecture decisions:** For significant design changes, propose an ADR under `docs/adr/` using `docs/adr/0000-adr-template.md`.
