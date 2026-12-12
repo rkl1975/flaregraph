@@ -1,10 +1,13 @@
-import { isFeatureFlagEnabled } from "../config/flags";
+import {
+  DEFAULT_SCHEDULED_COMMUNITIES_MAX_GROUPS,
+  MAX_SCHEDULED_COMMUNITIES_GROUPS,
+  readScheduledCommunitiesConfig,
+} from "../config/env";
 import { createLogger, type StructuredLogger } from "../observability/logger";
 import type { AppEnv } from "../types/env";
-import type { BuildCommunitiesParams } from "./build-communities";
+import type { BuildCommunitiesParams } from "../types/workflows";
 
-export const DEFAULT_SCHEDULED_COMMUNITIES_MAX_GROUPS = 5;
-export const MAX_SCHEDULED_COMMUNITIES_GROUPS = 25;
+export { DEFAULT_SCHEDULED_COMMUNITIES_MAX_GROUPS, MAX_SCHEDULED_COMMUNITIES_GROUPS };
 
 export interface ScheduledGroupEntry {
   tenantId: string;
@@ -31,14 +34,6 @@ interface StaleGroupRow {
   group_id: string;
 }
 
-function parseMaxGroups(raw: string | undefined): number {
-  if (!raw || !/^\d+$/.test(raw.trim())) {
-    return DEFAULT_SCHEDULED_COMMUNITIES_MAX_GROUPS;
-  }
-  const parsed = Number.parseInt(raw.trim(), 10);
-  return Math.min(Math.max(1, parsed), MAX_SCHEDULED_COMMUNITIES_GROUPS);
-}
-
 /**
  * Cron handler for optional scheduled community rebuilding.
  * Complete no-op (0 D1 queries, 0 Workflow calls) unless FEATURE_SCHEDULED_COMMUNITIES === "true".
@@ -49,7 +44,8 @@ export async function runScheduledCommunities(
   env: AppEnv,
   deps?: ScheduledCommunitiesDeps,
 ): Promise<ScheduledCommunitiesResult> {
-  if (!isFeatureFlagEnabled(env.FEATURE_SCHEDULED_COMMUNITIES)) {
+  const config = readScheduledCommunitiesConfig(env);
+  if (!config.enabled) {
     return { enabled: false, checked: 0, enqueued: 0, failed: 0, groups: [] };
   }
 
@@ -64,7 +60,7 @@ export async function runScheduledCommunities(
     return { enabled: true, checked: 0, enqueued: 0, failed: 0, groups: [] };
   }
 
-  const maxGroups = parseMaxGroups(env.SCHEDULED_COMMUNITIES_MAX_GROUPS);
+  const maxGroups = config.maxGroups;
   const res = await db
     .prepare(
       `WITH stale AS (

@@ -1,7 +1,7 @@
 import { sha256Hex } from "../auth/keys";
 import { createLogger, type StructuredLogger } from "../observability/logger";
 import type { AppEnv } from "../types/env";
-import type { AddEpisodeParams } from "./add-episode";
+import type { AddEpisodeParams } from "../types/workflows";
 
 export const QUEUE_RETRY_BASE_DELAY_SECONDS = 10;
 export const QUEUE_RETRY_MAX_DELAY_SECONDS = 300;
@@ -57,9 +57,7 @@ export async function handleIngestQueueBatch(
 ): Promise<QueueBatchSummary> {
   const logger = options?.logger ?? createLogger({ component: "ingest-queue" });
   const jitterFn = options?.jitterFn ?? Math.random;
-  const workflowBinding = env.ADD_EPISODE_WORKFLOW as unknown as
-    | Workflow<AddEpisodeParams>
-    | undefined;
+  const workflowBinding = env.ADD_EPISODE_WORKFLOW;
 
   let acked = 0;
   let deduplicated = 0;

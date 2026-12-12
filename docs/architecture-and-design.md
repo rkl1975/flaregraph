@@ -51,7 +51,7 @@ flowchart TB
 
 ### Runtime & Control Plane
 - **Entrypoint (`src/index.ts`):** Exports the Hono HTTP `fetch` handler, the Cloudflare Queue `queue` consumer, the `scheduled` Cron handler, and the three Cloudflare Workflow classes (`AddEpisodeWorkflow`, `BuildCommunitiesWorkflow`, `ReembedGraphWorkflow`).
-- **Dual Interface:** Both the REST control plane (`/v1/*`) and the Stateless Streamable HTTP MCP server (`POST /mcp`, 15 tools) delegate to the same domain services (`src/services/graphiti.ts`) so validation, tenant scoping, and security guardrails are identical across transports.
+- **Dual Interface:** Both the REST control plane (`/v1/*`) and the Stateless Streamable HTTP MCP server (`POST /mcp`, 15 tools) delegate to the same acyclic domain services (`src/services/*`, re-exported via `src/services/graphiti.ts`) so validation, error redaction, tenant scoping, and security guardrails are identical across transports.
 - **Stateless MCP:** `GET /mcp` and `DELETE /mcp` return `405 Method Not Allowed` with `Allow: POST`. Every `POST /mcp` call is authenticated independently without Durable Object session affinity.
 
 ---
@@ -146,7 +146,7 @@ Output token caps are enforced by default (`4096` extraction, `1024` text summar
 
 ## 7. Security & Multi-Tenancy
 
-- **Layered Authentication (`src/middleware/auth.ts`, `src/auth/keys.ts`):**
+- **Layered Authentication (`src/middleware/auth.ts`, `src/auth/keys.ts`, `src/auth/scopes.ts`):**
   1. Optional **Cloudflare Access** edge gate (`CF_ACCESS_ENABLED: "false"` in tracked `wrangler.jsonc`; set `"true"` in `wrangler.local.jsonc`) verifying RS256 JWTs against team JWKS (`CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`), with `/health` configured as a public bypass app.
   2. **Scoped API Keys (`fg_<key_id>_<secret>`):** Stored as keyed `HMAC-SHA256` digests using `API_KEY_PEPPER` and verified with `timingSafeEqual`. Keys carry `tenant_id`, `label`, `scopes` (`read`, `write`, `admin`), and optional `allowed_group_ids`.
   3. **Bootstrap Admin Separation:** `BOOTSTRAP_ADMIN_TOKEN` is restricted exclusively to tenant creation (`POST /v1/admin/tenants`) and initial key minting (`POST /v1/admin/keys`).
@@ -173,16 +173,16 @@ Output token caps are enforced by default (`4096` extraction, `1024` text summar
 | Directory | Responsibility |
 | :--- | :--- |
 | `src/index.ts` | Worker entrypoint (`fetch`, `queue`, `scheduled`, Workflow exports) |
-| `src/routes/` | Hono REST route handlers (`core.ts`, `synthesis.ts`, `admin.ts`) |
+| `src/routes/` | Hono REST route handlers (`core.ts`, `synthesis.ts`, `admin.ts`) and shared route helpers (`_shared.ts`) |
 | `src/mcp/` | Stateless Streamable HTTP MCP server (`server.ts`) and 15 tool bindings (`tools.ts`) |
-| `src/services/` | Shared domain logic (`graphiti.ts`) used by both REST and MCP |
+| `src/services/` | Acyclic shared domain services (`errors.ts`, `runtime.ts`, `groups.ts`, `episodes.ts`, `search.ts`, `synthesis.ts`, `admin.ts`, `clear.ts`, `import.ts`) and thin barrel re-export (`graphiti.ts`) used by both REST and MCP |
 | `src/schemas/` | Shared Zod request/input validation schemas and payload/identifier bounds (`graphiti.ts`) |
-| `src/types/` | Worker environment bindings (`AppEnv`, extending generated `Cloudflare.Env` with runtime secrets in `env.ts`) |
-| `src/config/` | Feature-flag parsing helpers (`flags.ts`) |
+| `src/types/` | Worker environment bindings (`env.ts`: `AppEnv` extending generated `Cloudflare.Env`) and shared workflow payload/step types (`workflows.ts`) |
+| `src/config/` | Feature-flag parsing (`flags.ts`) and typed runtime environment config parsers (`env.ts`) |
 | `src/observability/` | Structured JSON logger and deterministic secret redaction (`logger.ts`) |
 | `src/workflows/` | Cloudflare Workflows (`add-episode.ts`, `build-communities.ts`, `reembed-graph.ts`), queue consumer (`ingest-queue.ts`), cron scheduler (`scheduled-communities.ts`) |
 | `src/graph/` | Entity resolution, bi-temporal edge invalidation, triplets, and sagas |
 | `src/search/` | Hybrid RRF search (`hybrid.ts`), FTS5 sanitizer (`fts.ts`), recursive CTE traversal (`traversal.ts`), BGE/MMR reranking (`rerank.ts`) |
-| `src/ai/` | 3-slot AI provider adapters (`extraction.ts`, `embeddings.ts`, `decisions.ts`, `provider.ts`, `ssrf.ts`) |
-| `src/auth/`, `src/middleware/`, `src/security/` | HMAC API key auth, CF Access JWKS, structured logging, `confirm_token`, ingest secret hygiene |
-| `src/db/`, `src/vector/` | Tenant/DLQ D1 repositories and 768-dim Vectorize client + offline `MockVectorize` |
+| `src/ai/` | 3-slot AI provider adapters (`errors.ts`, `extraction.ts`, `embeddings.ts`, `decisions.ts`, `provider.ts`, `ssrf.ts`) |
+| `src/auth/`, `src/middleware/`, `src/security/` | HMAC API key auth (`keys.ts`), transport-agnostic scope guards (`scopes.ts`), CF Access JWKS (`auth.ts`), structured logging (`logging.ts`), `confirm_token`, ingest secret hygiene |
+| `src/db/`, `src/vector/` | Canonical D1 row types (`types.ts`), D1 batch helpers (`batch.ts`), tenant/DLQ repositories (`tenants.ts`, `dlq.ts`), and 768-dim vector constants (`constants.ts`), Vectorize client (`client.ts`), and offline `MockVectorize` (`mock.ts`) |

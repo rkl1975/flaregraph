@@ -3,8 +3,9 @@ import { createMcpRoutes } from "./mcp/server";
 import { authMiddleware, type HonoAppEnv, securityHeadersMiddleware } from "./middleware/auth";
 import { requestLoggingMiddleware } from "./middleware/logging";
 import { createLogger } from "./observability/logger";
+import { handleRouteError, safeGetLoggerFromDepsFactory } from "./routes/_shared";
 import { createAdminRoutes } from "./routes/admin";
-import { createCoreRoutes, handleRouteError } from "./routes/core";
+import { createCoreRoutes } from "./routes/core";
 import { createSynthesisRoutes } from "./routes/synthesis";
 import type { ResolveServiceDepsOverrides, ServiceRuntimeDeps } from "./services/graphiti";
 import type { AppEnv } from "./types/env";
@@ -26,7 +27,7 @@ export function createApp(options?: CreateAppOptions): Hono<HonoAppEnv> {
   const app = new Hono<HonoAppEnv>();
 
   app.onError((err, c) => {
-    const logger = options?.depsFactory?.(c.env)?.logger;
+    const logger = safeGetLoggerFromDepsFactory(options?.depsFactory, c.env);
     return handleRouteError(c, err, logger);
   });
 
@@ -75,7 +76,7 @@ export default {
   async queue(batch: MessageBatch<unknown>, env: AppEnv): Promise<void> {
     const logger = createLogger({ component: "ingest-queue" });
     await handleIngestQueueBatch(
-      batch as MessageBatch<import("./workflows/add-episode").AddEpisodeParams>,
+      batch as MessageBatch<import("./types/workflows").AddEpisodeParams>,
       env,
       { logger },
     );

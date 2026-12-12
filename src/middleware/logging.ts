@@ -14,6 +14,7 @@ function resolveRequestId(incoming: string | undefined): string {
 export function requestLoggingMiddleware(customLogger?: StructuredLogger) {
   return createMiddleware<HonoAppEnv>(async (c, next) => {
     const requestId = resolveRequestId(c.req.header("X-Request-Id"));
+    c.set("requestId", requestId);
     const startedAt = Date.now();
 
     try {

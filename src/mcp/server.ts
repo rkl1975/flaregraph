@@ -6,19 +6,22 @@ import type {
   jsonSchemaValidator,
 } from "@modelcontextprotocol/sdk/validation";
 import { Hono } from "hono";
-import type { AuthContext } from "../auth/keys";
+import type { AuthContext } from "../auth/scopes";
 import type { HonoAppEnv } from "../middleware/auth";
-import { BODY_LIMIT_64KB, createJsonBodyLimit, handleRouteError } from "../routes/core";
 import {
-  type ResolveServiceDepsOverrides,
-  resolveServiceDeps,
-  type ServiceRuntimeDeps,
-} from "../services/graphiti";
-import type { AppEnv } from "../types/env";
-import { registerGraphitiTools } from "./tools";
+  BODY_LIMIT_64KB,
+  createJsonBodyLimit,
+  type DepsFactory,
+  getAuthContext,
+  getContextRequestId,
+  handleRouteError,
+  safeGetLoggerFromDepsFactory,
+} from "../routes/_shared";
+import { resolveServiceDeps, type ServiceRuntimeDeps } from "../services/graphiti";
+import { type RegisterGraphitiToolsOptions, registerGraphitiTools } from "./tools";
 
 export interface McpRoutesOptions {
-  depsFactory?: (env: AppEnv) => Partial<ServiceRuntimeDeps> | ResolveServiceDepsOverrides;
+  depsFactory?: DepsFactory;
 }
 
 /**
@@ -37,7 +40,11 @@ const workerSafeJsonSchemaValidator: jsonSchemaValidator = {
   },
 };
 
-export function createMcpServer(deps: ServiceRuntimeDeps, auth: AuthContext): McpServer {
+export function createMcpServer(
+  deps: ServiceRuntimeDeps,
+  auth: AuthContext,
+  options?: RegisterGraphitiToolsOptions,
+): McpServer {
   const server = new McpServer(
     {
       name: "flaregraph",
@@ -47,7 +54,7 @@ export function createMcpServer(deps: ServiceRuntimeDeps, auth: AuthContext): Mc
       jsonSchemaValidator: workerSafeJsonSchemaValidator,
     },
   );
-  registerGraphitiTools(server, deps, auth);
+  registerGraphitiTools(server, deps, auth, options);
   return server;
 }
 
@@ -56,22 +63,20 @@ export function createMcpRoutes(options?: McpRoutesOptions): Hono<HonoAppEnv> {
   const mcpBodyLimit = createJsonBodyLimit(BODY_LIMIT_64KB);
 
   router.onError((err, c) => {
-    const logger = options?.depsFactory?.(c.env)?.logger;
+    const logger = safeGetLoggerFromDepsFactory(options?.depsFactory, c.env);
     return handleRouteError(c, err, logger);
   });
 
   router.post("/mcp", mcpBodyLimit, async (c) => {
     let deps: ServiceRuntimeDeps | undefined;
     try {
-      const auth = c.get("auth");
-      if (!auth) {
-        return c.json({ error: "unauthorized", message: "Missing authentication context" }, 401);
-      }
+      const auth = getAuthContext(c);
 
       const overrides = options?.depsFactory?.(c.env);
       deps = resolveServiceDeps(c.env, overrides);
 
-      const server = createMcpServer(deps, auth);
+      const requestId = getContextRequestId(c);
+      const server = createMcpServer(deps, auth, { requestId });
       const transport = new WebStandardStreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableJsonResponse: true,
