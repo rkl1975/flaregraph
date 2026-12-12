@@ -21,18 +21,15 @@ import {
   type Scope,
 } from "../auth/scopes";
 import { isFeatureFlagEnabled } from "../config/flags";
+import { chunkArray, D1_MAX_IN_PARAMS, runD1Batches } from "../db/batch";
 import {
   claimDlqEntryForReplay,
   getIngestionDlqById,
-  type IngestionDlqRecord,
   listIngestionDlq,
   releaseDlqEntryClaim,
 } from "../db/dlq";
 import {
-  type ApiKeyRecord,
   createTenant,
-  type EdgeRecord,
-  type EpisodeRecord,
   getApiKeyById,
   getEdgeWithGroupCheck,
   getEpisodeWithGroupCheck,
@@ -40,8 +37,17 @@ import {
   insertApiKey,
   resolveTargetTenantId,
   revokeApiKey,
-  type TenantRecord,
 } from "../db/tenants";
+import type {
+  ApiKeyRecord,
+  CommunityRecord,
+  EdgeRecord,
+  EntityRecord,
+  EpisodeRecord,
+  GroupRecord,
+  IngestionDlqRecord,
+  TenantRecord,
+} from "../db/types";
 import { normalizeEntityName } from "../graph/entity-resolution";
 import { type SummarizeSagaResult, summarizeSaga } from "../graph/sagas";
 import { type AddTripletResult, addTriplet } from "../graph/triplets";
@@ -96,7 +102,6 @@ import {
   SummarizeSagaSchema,
   type SummarizeSagaSchemaInput,
 } from "../schemas/graphiti";
-import type { EntityRecord } from "../search/fts";
 import { type ScoredFact, type ScoredNode, searchMemoryFacts, searchNodes } from "../search/hybrid";
 import type { RerankerBinding } from "../search/rerank";
 import {
@@ -118,6 +123,7 @@ import { deriveIngestWorkflowId } from "../workflows/ingest-queue";
 import type { ReembedGraphParams } from "../workflows/reembed-graph";
 import { InputValidationError, parseInput, ServiceError, type ServiceErrorStatus } from "./errors";
 
+export type { CommunityRecord, GroupRecord } from "../db/types";
 export { InputValidationError, parseInput, ServiceError, type ServiceErrorStatus };
 
 export const FREE_TIER_VECTOR_LIMIT = 6510;
@@ -125,9 +131,6 @@ export const VECTOR_CAPACITY_WARNING_RATIO = 0.8;
 export const VECTOR_CAPACITY_WARNING_THRESHOLD = Math.ceil(
   FREE_TIER_VECTOR_LIMIT * VECTOR_CAPACITY_WARNING_RATIO,
 ); // 5208
-
-const D1_MAX_IN_PARAMS = 90;
-const D1_BATCH_STATEMENT_LIMIT = 50;
 
 export interface ServiceRuntimeDeps {
   db: D1Database;
@@ -241,23 +244,6 @@ async function resolveServiceTenantId(
   return resolveTargetTenantId(db, auth, effectiveRequestedTenantId);
 }
 
-function chunkArray<T>(items: readonly T[], chunkSize: number): T[][] {
-  const chunks: T[][] = [];
-  for (let i = 0; i < items.length; i += chunkSize) {
-    chunks.push(items.slice(i, i + chunkSize));
-  }
-  return chunks;
-}
-
-async function runD1Batches(db: D1Database, statements: D1PreparedStatement[]): Promise<void> {
-  if (statements.length === 0) {
-    return;
-  }
-  for (const batch of chunkArray(statements, D1_BATCH_STATEMENT_LIMIT)) {
-    await db.batch(batch);
-  }
-}
-
 function parseJsonStringArray(raw: string): string[] {
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -293,13 +279,6 @@ export interface GetStatusResult {
   providers: StatusProviderSummary;
   vector_capacity_warning: boolean;
   vector_count?: number;
-}
-
-export interface GroupRecord {
-  tenant_id: string;
-  group_id: string;
-  description: string | null;
-  created_at: string;
 }
 
 export interface RegisterGroupResult {
@@ -1348,18 +1327,6 @@ export async function buildCommunitiesService(
     group_id: parsed.group_id,
     status: "queued",
   };
-}
-
-export interface CommunityRecord {
-  tenant_id: string;
-  uuid: string;
-  group_id: string;
-  name: string;
-  summary: string;
-  member_entity_uuids: string;
-  text_sha256: string;
-  created_at: string;
-  updated_at: string;
 }
 
 export interface ListCommunitiesResult {

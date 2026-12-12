@@ -1,21 +1,11 @@
 import { AuthError, assertUtf8MaxBytes, MAX_IDENTIFIER_BYTES } from "../auth/keys";
 import { redactObject, redactText } from "../observability/logger";
+import type { IngestionDlqRecord } from "./types";
+
+export type { IngestionDlqRecord } from "./types";
 
 const DEFAULT_DLQ_LIST_LIMIT = 50;
 const MAX_DLQ_LIST_LIMIT = 200;
-
-export interface IngestionDlqRecord {
-  id: string;
-  tenant_id: string;
-  group_id: string;
-  workflow_id: string;
-  episode_uuid: string | null;
-  step_name: string;
-  error_message: string;
-  payload: string;
-  created_at: number;
-  replayed_at: number | null;
-}
 
 export interface RecordIngestionDlqInput {
   id?: string;
