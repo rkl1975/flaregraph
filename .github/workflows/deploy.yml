@@ -34,7 +34,10 @@ jobs:
   deploy:
     name: Deploy to ${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.event.workflow_run.head_branch == 'main' && 'production' || 'staging') }}
     if: >-
-      github.event_name == 'workflow_dispatch' || (
+      (
+        github.event_name == 'workflow_dispatch' &&
+        (inputs.environment != 'production' || github.ref == 'refs/heads/main')
+      ) || (
         github.event_name == 'workflow_run' &&
         github.event.workflow_run.event == 'push' &&
         github.event.workflow_run.head_repository.full_name == github.repository &&
@@ -45,7 +48,6 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.event.workflow_run.head_branch == 'main' && 'production' || 'staging') }}
-      url: ${{ steps.target.outputs.worker_url }}
     steps:
       - name: Checkout target commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -201,7 +203,7 @@ jobs:
               exit 1
             fi
           fi
-          bash scripts/smoke-test.sh --url "$WORKER_URL" --api-key "$SMOKE_TEST_API_KEY"
+          API_KEY="$SMOKE_TEST_API_KEY" bash scripts/smoke-test.sh --url "$WORKER_URL"
 
       - name: Rollback Worker on verification failure
         if: failure() && steps.deploy.outcome == 'success'

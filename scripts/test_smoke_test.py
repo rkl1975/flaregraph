@@ -20,8 +20,20 @@ TEST_SMOKE_KEY = "fg_" + "a" * 16 + "_smoke"
 
 
 class SmokeStubServer:
-    def __init__(self, *, require_access: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        require_access: bool = False,
+        clear_status: int = 403,
+        mcp_allow: str | None = "POST",
+        mcp_tools: list[dict[str, str]] | None = None,
+        mcp_mode: str = "json",
+    ) -> None:
         self.require_access = require_access
+        self.clear_status = clear_status
+        self.mcp_allow = mcp_allow
+        self.mcp_tools = [{"name": "get_status"}] if mcp_tools is None else mcp_tools
+        self.mcp_mode = mcp_mode
         self.requests_seen: list[tuple[str, str, dict[str, str]]] = []
         parent = self
 
@@ -42,13 +54,26 @@ class SmokeStubServer:
                     and hdrs.get("cf-access-client-secret") == "csec-456"
                 )
 
-            def _send(self, code: int, body: dict[str, object], extra_headers: dict[str, str] | None = None) -> None:
+            def _send(
+                self,
+                code: int,
+                body: dict[str, object],
+                extra_headers: dict[str, str] | None = None,
+            ) -> None:
                 raw = json.dumps(body).encode("utf-8")
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(raw)))
                 for k, v in (extra_headers or {}).items():
                     self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _send_raw(self, code: int, content_type: str, text: str) -> None:
+                raw = text.encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
                 self.wfile.write(raw)
 
@@ -67,7 +92,8 @@ class SmokeStubServer:
                         self._send(401, {"error": "unauthorized"})
                     return
                 if self.path == "/mcp":
-                    self._send(405, {"error": "method_not_allowed"}, {"Allow": "POST"})
+                    extra = {"Allow": parent.mcp_allow} if parent.mcp_allow is not None else None
+                    self._send(405, {"error": "method_not_allowed"}, extra)
                     return
                 self._send(404, {"error": "not_found"})
 
@@ -80,14 +106,28 @@ class SmokeStubServer:
                     self._send(403, {"error": "access_denied"})
                     return
                 if self.path.startswith("/v1/graph/clear"):
-                    self._send(403, {"error": "insufficient_scope"})
+                    self._send(parent.clear_status, {"error": "insufficient_scope"})
                     return
                 if self.path == "/mcp":
                     accept = hdrs.get("accept", "")
                     if "application/json" not in accept or "text/event-stream" not in accept:
                         self._send(406, {"error": "not_acceptable"})
                         return
-                    self._send(200, {"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": "get_status"}]}})
+                    payload = {"jsonrpc": "2.0", "id": 1, "result": {"tools": parent.mcp_tools}}
+                    if parent.mcp_mode == "sse":
+                        self._send_raw(
+                            200,
+                            "text/event-stream",
+                            f"event: message\ndata: {json.dumps(payload)}\n\n",
+                        )
+                    elif parent.mcp_mode == "sse_multi":
+                        body = (
+                            "event: endpoint\ndata: /mcp\n\n"
+                            f"event: message\ndata: {json.dumps(payload)}\n\n"
+                        )
+                        self._send_raw(200, "text/event-stream", body)
+                    else:
+                        self._send(200, payload)
                     return
                 self._send(404, {"error": "not_found"})
 
@@ -120,17 +160,18 @@ class SmokeTestAndDeployWorkflowTests(unittest.TestCase):
         env = {
             k: v
             for k, v in os.environ.items()
-            if k not in proxy_keys and "ACCESS_CLIENT" not in k
+            if k not in proxy_keys and "ACCESS_CLIENT" not in k and k != "API_KEY"
         }
         env["NO_PROXY"] = "127.0.0.1,localhost"
         env["no_proxy"] = "127.0.0.1,localhost"
         return env
 
-    def test_passes_all_six_probes_without_access_headers(self) -> None:
+    def test_passes_all_six_probes_without_access_headers_and_via_env_api_key(self) -> None:
         env = self._clean_env()
+        env["API_KEY"] = TEST_SMOKE_KEY
         with SmokeStubServer(require_access=False) as stub:
             res = subprocess.run(
-                ["bash", str(SMOKE_SCRIPT), "--url", stub.url, "--api-key", TEST_SMOKE_KEY],
+                ["bash", str(SMOKE_SCRIPT), "--url", stub.url],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -143,6 +184,57 @@ class SmokeTestAndDeployWorkflowTests(unittest.TestCase):
             self.assertEqual(len(mcp_posts), 1)
             self.assertIn("application/json", mcp_posts[0].get("accept", ""))
             self.assertIn("text/event-stream", mcp_posts[0].get("accept", ""))
+
+    def test_passes_with_sse_and_multi_event_sse_mcp_responses(self) -> None:
+        for mode in ("sse", "sse_multi"):
+            with self.subTest(mode=mode):
+                env = self._clean_env()
+                env["API_KEY"] = TEST_SMOKE_KEY
+                with SmokeStubServer(mcp_mode=mode) as stub:
+                    res = subprocess.run(
+                        ["bash", str(SMOKE_SCRIPT), "--url", stub.url],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(res.returncode, 0, f"mode={mode}\nstdout={res.stdout}\nstderr={res.stderr}")
+                    self.assertIn("6/6 checks", res.stdout)
+
+    def test_negative_probes_fail_closed(self) -> None:
+        # 1. Clear returning 200 fails read-only proof
+        env = self._clean_env()
+        env["API_KEY"] = TEST_SMOKE_KEY
+        with SmokeStubServer(clear_status=200) as stub:
+            res = subprocess.run(["bash", str(SMOKE_SCRIPT), "--url", stub.url], env=env, capture_output=True, text=True, check=False)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("FAIL [4/6]", res.stderr)
+
+        # 2. Missing Allow: POST on GET /mcp fails
+        with SmokeStubServer(mcp_allow=None) as stub:
+            res = subprocess.run(["bash", str(SMOKE_SCRIPT), "--url", stub.url], env=env, capture_output=True, text=True, check=False)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("FAIL [5/6]", res.stderr)
+
+        # 3. Empty tools list from POST /mcp fails
+        with SmokeStubServer(mcp_tools=[]) as stub:
+            res = subprocess.run(["bash", str(SMOKE_SCRIPT), "--url", stub.url], env=env, capture_output=True, text=True, check=False)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("FAIL [6/6]", res.stderr)
+
+        # 4. Half-set Access env vars fail before sending probes
+        half_env = self._clean_env()
+        half_env["API_KEY"] = TEST_SMOKE_KEY
+        half_env["SMOKE_CF_ACCESS_CLIENT_ID"] = "cid-only"
+        res_half = subprocess.run(
+            ["bash", str(SMOKE_SCRIPT), "--url", "http://127.0.0.1:9"],
+            env=half_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(res_half.returncode, 0)
+        self.assertIn("CF_ACCESS_CLIENT_ID", res_half.stderr)
 
     def test_forwards_access_headers_on_non_health_probes(self) -> None:
         env = self._clean_env()
@@ -165,8 +257,17 @@ class SmokeTestAndDeployWorkflowTests(unittest.TestCase):
 
     def test_deploy_yml_static_security_invariants(self) -> None:
         content = DEPLOY_YML.read_text(encoding="utf-8")
-        # Never resolve concurrency/environment using github.ref under workflow_run
-        self.assertNotIn("github.ref == 'refs/heads/main'", content)
+        # Never resolve concurrency/environment/job-name using github.ref under workflow_run
+        for line in content.splitlines():
+            if any(line.strip().startswith(p) for p in ("group:", "name:")):
+                self.assertNotIn("github.ref", line)
+        # Early workflow_dispatch production main-branch guard in jobs.deploy.if
+        self.assertIn("inputs.environment != 'production' || github.ref == 'refs/heads/main'", content)
+        # Do not set environment.url alongside ::add-mask:: (avoids secret-skip warning)
+        self.assertNotIn("url: ${{ steps.target.outputs.worker_url }}", content)
+        # Pass smoke API key via env var rather than CLI argv
+        self.assertIn('API_KEY="$SMOKE_TEST_API_KEY" bash scripts/smoke-test.sh', content)
+        self.assertNotIn('--api-key "$SMOKE_TEST_API_KEY"', content)
         self.assertIn("SRC_BRANCH:", content)
         self.assertIn("github.event.workflow_run.head_branch", content)
         self.assertIn("github.event.workflow_run.path == '.github/workflows/ci.yml'", content)

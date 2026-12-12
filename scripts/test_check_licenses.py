@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -66,6 +68,57 @@ class CheckLicensesTests(unittest.TestCase):
                     "node_modules/@img/sharp-runtime",
                 },
             )
+
+    def test_spdx_malformed_expressions_and_sharp_dev_non_optional_fail_closed(self) -> None:
+        for bad_expr in ("MIT ORMIT", "MIT OR", "MIT OR (GPL-3.0-only", "(MIT))", "OR MIT", "()"):
+            with self.subTest(expr=bad_expr):
+                self.assertFalse(LIC.eval_spdx(bad_expr, LIC.ALLOWED_LICENSES))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # node_modules/<pkg>/package.json fallback + sharp dev=True, optional=False violation
+            fallback_dir = root / "node_modules" / "fallback-pkg"
+            fallback_dir.mkdir(parents=True)
+            (fallback_dir / "package.json").write_text(json.dumps({"license": "ISC"}), encoding="utf-8")
+            lock = {
+                "packages": {
+                    "": {"name": "flaregraph"},
+                    "node_modules/fallback-pkg": {},
+                    "node_modules/@img/sharp-dev-required": {
+                        "license": "LGPL-3.0-or-later",
+                        "dev": True,
+                        "optional": False,
+                    },
+                }
+            }
+            (root / "package-lock.json").write_text(json.dumps(lock), encoding="utf-8")
+            checked, violations = LIC.check_licenses(root)
+            self.assertEqual(checked, 2)
+            self.assertEqual(violations, [("node_modules/@img/sharp-dev-required", "LGPL-3.0-or-later")])
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(LIC.main(["--root", str(root)]), 1)
+
+    def test_empty_or_missing_packages_and_cli_exit_codes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # Missing lockfile -> exit 1
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(LIC.main(["--root", str(root)]), 1)
+
+            # Empty packages -> ValueError / exit 1
+            (root / "package-lock.json").write_text(json.dumps({"packages": {"": {"name": "root"}}}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                LIC.check_licenses(root)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(LIC.main(["--root", str(root)]), 1)
+
+            # Valid lockfile -> exit 0
+            (root / "package-lock.json").write_text(
+                json.dumps({"packages": {"": {"name": "root"}, "node_modules/hono": {"license": "MIT"}}}),
+                encoding="utf-8",
+            )
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(LIC.main(["--root", str(root)]), 0)
 
 
 if __name__ == "__main__":

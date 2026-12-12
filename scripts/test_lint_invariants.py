@@ -177,7 +177,8 @@ def scaffold_minimal_repo(root: Path, *, with_git: bool = False) -> None:
         "# API\n- `get_status`\n", encoding="utf-8"
     )
     (root / "AGENTS.md").write_text(
-        "# Agents\nRun `npm run typecheck`.\n", encoding="utf-8"
+        "# Agents\nRun `npm run typecheck`.\n```bash\nnpm run invariants\n```\n",
+        encoding="utf-8",
     )
     (root / "package.json").write_text(
         json.dumps({"scripts": {"typecheck": "tsc --noEmit", "invariants": "python3 scripts/lint-invariants.py"}}),
@@ -195,6 +196,7 @@ def scaffold_minimal_repo(root: Path, *, with_git: bool = False) -> None:
         make_valid_deploy_yml(), encoding="utf-8"
     )
     (root / "scripts").mkdir(parents=True, exist_ok=True)
+    (root / "scripts" / "ok.sh").write_text("#!/usr/bin/env bash\necho ok\n", encoding="utf-8")
     (root / "scripts" / "tenant-global-allowlist.txt").write_text("# empty\n", encoding="utf-8")
 
     if with_git:
@@ -237,10 +239,15 @@ class LintInvariantsTests(unittest.TestCase):
             self.assertTrue(any("SHA-256 mismatch" in e for e in errs), errs)
             self.assertTrue(any("WITHOUT ROWID" in e for e in errs), errs)
 
-            # Non-sequential migration missing checksum
+            # Non-sequential migration missing checksum + malformed filename
             (root / "migrations" / "0003_skip.sql").write_text("SELECT 1;\n", encoding="utf-8")
+            (root / "migrations" / "0002-bad.sql").write_text("SELECT 1;\n", encoding="utf-8")
             errs2 = LINT.check_migration_immutability(root)
-            self.assertTrue(any("Expected migration sequence 0002" in e for e in errs2), errs2)
+            self.assertTrue(any("Expected migration sequence" in e for e in errs2), errs2)
+            self.assertTrue(
+                any("[migration-naming]" in e and "0002-bad.sql" in e for e in errs2),
+                errs2,
+            )
             self.assertTrue(any("Missing migrations/CHECKSUMS entry" in e for e in errs2), errs2)
 
     def test_checksums_append_only_and_require_diff_base(self) -> None:
@@ -267,6 +274,29 @@ class LintInvariantsTests(unittest.TestCase):
 
                 os.environ["FG_DIFF_BASE"] = base_sha
                 self.assertEqual(LINT.check_migration_immutability(root), [])
+
+                # Committed modification to CHECKSUMS and migration M/D caught via FG_DIFF_BASE
+                cs.write_text("0" * 64 + "  migrations/0001_initial.sql\n", encoding="utf-8")
+                (root / "migrations" / "0001_initial.sql").write_text(
+                    "CREATE TABLE episodes (tenant_id TEXT, uuid TEXT, extra TEXT);\n",
+                    encoding="utf-8",
+                )
+                commit_all(root, "tamper committed migration and checksums")
+                errs_committed = LINT.check_migration_immutability(root)
+                self.assertTrue(any("append-only" in e for e in errs_committed), errs_committed)
+                self.assertTrue(
+                    any("[migration-immutability]" in e and "M " in e for e in errs_committed),
+                    errs_committed,
+                )
+
+                # Committed deletion of existing migration caught via FG_DIFF_BASE
+                (root / "migrations" / "0001_initial.sql").unlink()
+                commit_all(root, "delete committed migration")
+                errs_deleted = LINT.check_migration_immutability(root)
+                self.assertTrue(
+                    any("[migration-immutability]" in e and "D " in e for e in errs_deleted),
+                    errs_deleted,
+                )
             finally:
                 if old_base is None:
                     os.environ.pop("FG_DIFF_BASE", None)
@@ -287,6 +317,7 @@ class LintInvariantsTests(unittest.TestCase):
             cfg["d1_databases"][0]["database_id"] = PROD_UUID
             cfg["env"]["staging"]["d1_databases"][0]["database_name"] = "flaregraph-db"
             cfg["env"]["staging"]["queues"]["consumers"][0]["max_retries"] = 99
+            cfg["env"]["staging"]["triggers"]["crons"] = ["0 4 * * *"]
             (root / "wrangler.jsonc").write_text(json.dumps(cfg), encoding="utf-8")
             errs = LINT.check_wrangler_config(root)
             self.assertTrue(any("Forbidden key 'account_id'" in e for e in errs), errs)
@@ -294,6 +325,7 @@ class LintInvariantsTests(unittest.TestCase):
             self.assertTrue(any("<REPLACE_WITH_*>" in e for e in errs), errs)
             self.assertTrue(any("flaregraph-db-staging" in e for e in errs), errs)
             self.assertTrue(any("max_retries" in e for e in errs), errs)
+            self.assertTrue(any("triggers.crons" in e for e in errs), errs)
 
     def test_wrangler_local_parity_allowed_extras_and_zero_secret_leak(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -433,39 +465,104 @@ class LintInvariantsTests(unittest.TestCase):
             self.assertIn("Forbidden direct 'push:'", errs4)
             self.assertIn("Missing top-level 'permissions:'", errs4)
 
+            # Block sequence `on:\n  - push`, multi-line flow `on: [\n  push\n]`, missing jobs.deploy.if, unguarded second job, and `>+` scalar
+            block_seq_bad = (
+                "name: Deploy\n"
+                "on:\n"
+                "  - push\n"
+                "  - workflow_run\n"
+                "permissions:\n"
+                "  contents: read\n"
+                "jobs:\n"
+                "  deploy:\n"
+                "    runs-on: ubuntu-latest\n"
+            )
+            (root / ".github" / "workflows" / "deploy.yml").write_text(block_seq_bad, encoding="utf-8")
+            errs5 = "\n".join(LINT.check_github_actions(root))
+            self.assertIn("Forbidden direct 'push'", errs5)
+            self.assertIn("Missing jobs.deploy.if", errs5)
+
+            multiline_flow_bad = (
+                "name: Deploy\n"
+                "on: [\n"
+                "  push,\n"
+                "  workflow_run\n"
+                "]\n"
+                "permissions:\n"
+                "  contents: read\n"
+                "jobs:\n"
+                "  deploy:\n"
+                "    if: >+\n"
+                "      github.event.workflow_run.event == 'push' &&\n"
+                "      github.event.workflow_run.head_repository.full_name == github.repository &&\n"
+                "      github.event.workflow_run.path == '.github/workflows/ci.yml'\n"
+                "    runs-on: ubuntu-latest\n"
+                "  second_job:\n"
+                "    runs-on: ubuntu-latest\n"
+            )
+            (root / ".github" / "workflows" / "deploy.yml").write_text(multiline_flow_bad, encoding="utf-8")
+            errs6 = "\n".join(LINT.check_github_actions(root))
+            self.assertIn("Forbidden direct 'push'", errs6)
+            self.assertNotIn("jobs.deploy.if", errs6)
+            self.assertIn("Missing jobs.second_job.if", errs6)
+
     def test_static_tenant_sql_parser_and_hash_only_allowlist(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             scaffold_minimal_repo(root)
 
-            # 1. Passing scoped query + IN (${placeholders})
+            # 1. Passing scoped queries, conditions builder, parenthesized OR + AND tenant_id, IN (${placeholders})
             (root / "src" / "good.ts").write_text(
                 "db.prepare(`SELECT uuid FROM episodes WHERE tenant_id = ? AND uuid IN (${placeholders})`);\n"
                 "db.prepare(`DELETE FROM entities WHERE ${scope.clause}`);\n"
+                "db.prepare('SELECT uuid FROM episodes WHERE (group_id = ? OR group_id IS NULL) AND tenant_id = ?');\n"
+                "const conditions = ['tenant_id = ?', 'group_id = ?'];\n"
+                "db.prepare(`SELECT uuid FROM episodes WHERE ${conditions.join(' AND ')}`);\n"
                 "const rx = /abc/g; rx.exec(str);\n",
                 encoding="utf-8",
             )
             self.assertEqual(LINT.check_static_tenant_scoping(root), [])
 
-            # 2. Bad queries: projection-only, comment-only, scalar subquery, ungrouped OR, parenthesized OR, NOT(...), LEFT JOIN ON, tautology, FTS5, .exec(), INSERT..SELECT, non-literal
-            (root / "src" / "bad.ts").write_text(
-                "db.prepare('SELECT tenant_id FROM episodes WHERE uuid = ?');\n"
-                "db.prepare('DELETE FROM episodes /* tenant_id = ? */ WHERE uuid = ?');\n"
-                "db.prepare('SELECT (SELECT COUNT(*) FROM edges) AS c FROM episodes WHERE tenant_id = ?');\n"
-                "db.prepare('SELECT uuid FROM episodes WHERE tenant_id = ? OR uuid = ?');\n"
-                "db.prepare('SELECT uuid FROM episodes WHERE (tenant_id = ? OR uuid = ?)');\n"
-                "db.prepare('SELECT uuid FROM episodes WHERE active = 1 AND (tenant_id = ? OR uuid = ?)');\n"
-                "db.prepare('SELECT uuid FROM episodes WHERE NOT (tenant_id = ?)');\n"
-                "db.prepare('SELECT * FROM episodes e LEFT JOIN entities n ON n.tenant_id = ? WHERE e.uuid = ?');\n"
-                "db.prepare('SELECT uuid FROM episodes WHERE tenant_id = tenant_id');\n"
-                "db.prepare('SELECT rowid FROM entities_fts WHERE entities_fts MATCH ?');\n"
-                "db.exec('DELETE FROM episodes WHERE uuid = ?');\n"
-                "db.prepare('INSERT INTO episodes SELECT * FROM edges');\n"
-                "db.prepare(dynamicSqlVar);\n",
-                encoding="utf-8",
-            )
+            # 2. Bad queries: assert every single line is caught individually
+            bad_lines = [
+                "db.prepare('SELECT tenant_id FROM episodes WHERE uuid = ?');",
+                "db.prepare('DELETE FROM episodes /* tenant_id = ? */ WHERE uuid = ?');",
+                "db.prepare('SELECT (SELECT COUNT(*) FROM edges) AS c FROM episodes WHERE tenant_id = ?');",
+                "db.prepare('SELECT uuid FROM episodes WHERE tenant_id = ? OR uuid = ?');",
+                "db.prepare('SELECT uuid FROM episodes WHERE (tenant_id = ? OR uuid = ?)');",
+                "db.prepare('SELECT uuid FROM episodes WHERE active = 1 AND (tenant_id = ? OR uuid = ?)');",
+                "db.prepare('SELECT uuid FROM episodes WHERE NOT (tenant_id = ?)');",
+                "db.prepare('SELECT * FROM episodes e LEFT JOIN entities n ON n.tenant_id = ? WHERE e.uuid = ?');",
+                "db.prepare('SELECT uuid FROM episodes WHERE tenant_id = tenant_id');",
+                "db.prepare('SELECT uuid FROM episodes WHERE (tenant_id = tenant_id) AND tenant_id = ?');",
+                "db.prepare('SELECT rowid FROM entities_fts WHERE entities_fts MATCH ?');",
+                "db.exec('DELETE FROM episodes WHERE uuid = ?');",
+                "db.prepare('INSERT INTO episodes SELECT * FROM edges');",
+                "db.prepare(dynamicSqlVar);",
+                "db.prepare(`SELECT uuid FROM ${tbl} WHERE tenant_id = ?`);",
+                "db.prepare('WITH c AS (SELECT uuid FROM episodes) SELECT uuid FROM c WHERE tenant_id = ?');",
+                "db.prepare('SELECT uuid FROM episodes WHERE tenant_id = ? UNION SELECT uuid FROM edges');",
+                "db.prepare('SELECT uuid FROM episodes WHERE tenant_id = ? EXCEPT SELECT uuid FROM edges');",
+                "db.prepare('SELECT uuid FROM episodes WHERE tenant_id = ? INTERSECT SELECT uuid FROM edges');",
+                "db.exec('SELECT uuid FROM episodes WHERE tenant_id = ? LIMIT 1; DELETE FROM episodes');",
+                "db.prepare('SELECT t.id FROM tenants t, episodes e WHERE t.id = ?');",
+                "db.prepare('SELECT uuid FROM \"episodes\" WHERE uuid = ?');",
+                "db.prepare('SELECT uuid FROM main.episodes WHERE uuid = ?');",
+                "db.prepare('SELECT uuid FROM episodes WHERE tenant_id IN (tenant_id)');",
+                "db.prepare(`SELECT uuid FROM episodes WHERE tenant_id = ${rawExpr}`);",
+                "db.prepare('SELECT uuid FROM episodes WHERE tenant_id = ?' + evil + '');",
+                "const badExec = 'DELETE FROM episodes'; d1.exec(badExec);",
+                "const okConds = ['tenant_id = ?']; const otherConds = ['uuid = ?']; db.prepare(`SELECT uuid FROM episodes WHERE ${okConds.join(' OR ')}`);",
+                "const ok2 = ['tenant_id = ?']; db.prepare(`WITH c AS (SELECT uuid FROM edges) SELECT uuid FROM episodes WHERE ${ok2.join(' AND ')}`);",
+                "const commentConds = ['/* tenant_id = ? */ uuid = ?']; db.prepare(`SELECT uuid FROM episodes WHERE ${commentConds.join(' AND ')}`);",
+            ]
+            (root / "src" / "bad.ts").write_text("\n".join(bad_lines) + "\n", encoding="utf-8")
             errs = LINT.check_static_tenant_scoping(root)
-            self.assertGreaterEqual(len(errs), 13, errs)
+            for idx in range(1, len(bad_lines) + 1):
+                self.assertTrue(
+                    any(f"src/bad.ts:{idx}:" in e or f"src/bad.ts:{idx} " in e for e in errs),
+                    f"Missing error for src/bad.ts:{idx} ({bad_lines[idx - 1]}). All errs: {errs}",
+                )
 
             # 3. Hash-only allowlist survives file move & detects stale entries
             (root / "src" / "bad.ts").unlink()
@@ -554,14 +651,16 @@ class LintInvariantsTests(unittest.TestCase):
             self.assertTrue(any("wrangler.local.jsonc" in e for e in gi_errs), gi_errs)
             self.assertTrue(any("*spec*.md" in e for e in gi_errs), gi_errs)
 
-            # Forbidden datetime('now') and INSERT OR REPLACE in src/
+            # Forbidden datetime('now'), INSERT OR REPLACE, and WITHOUT ROWID in src/
             (root / "src" / "bad_sql.ts").write_text(
-                "const a = \"INSERT OR REPLACE INTO entities VALUES (datetime('now'))\";\n",
+                "const a = \"INSERT OR REPLACE INTO entities VALUES (datetime('now'))\";\n"
+                "const b = 'CREATE TABLE t (id TEXT) WITHOUT ROWID';\n",
                 encoding="utf-8",
             )
             sql_errs = LINT.check_sql_and_src_patterns(root)
             self.assertTrue(any("no-datetime-now" in e for e in sql_errs), sql_errs)
             self.assertTrue(any("no-insert-or-replace" in e for e in sql_errs), sql_errs)
+            self.assertTrue(any("no-without-rowid" in e for e in sql_errs), sql_errs)
 
             # Missing MCP tool in docs, missing literal registerTool, & missing migration in architecture doc
             (root / "src" / "mcp" / "tools.ts").write_text(
@@ -584,22 +683,65 @@ class LintInvariantsTests(unittest.TestCase):
             (root / "scripts" / "broken.sh").write_text("if [ 1 -eq 1 ; then\n", encoding="utf-8")
             self.assertTrue(any("shell-syntax" in e for e in LINT.check_shell_syntax(root)))
 
-            # Local host path & forbidden Node DB driver in src/
+            # Local host path, forbidden Node DB driver in src/, & forbidden runtime dependency in package.json
             leaked_path = "/" + "Users/" + "alice/secret"
             (root / "src" / "leak.ts").write_text(
                 f"import neo4j from 'neo4j-driver';\nconst p = '{leaked_path}';\n",
                 encoding="utf-8",
             )
+            (root / "package.json").write_text(
+                json.dumps(
+                    {
+                        "scripts": {"typecheck": "tsc --noEmit"},
+                        "dependencies": {"ioredis": "^6.0.0"},
+                        "devDependencies": {"neo4j-driver": "^6.0.0"},
+                    }
+                ),
+                encoding="utf-8",
+            )
             lp_errs = "\n".join(LINT.check_local_paths_and_src_imports(root))
             self.assertIn("no-local-paths", lp_errs)
             self.assertIn("no-node-db-drivers", lp_errs)
+            self.assertIn("package.json dependencies", lp_errs)
+            self.assertNotIn("devDependencies", lp_errs.replace("(allowed only in devDependencies/scripts)", ""))
 
-            # Tracked SPEC.md & wrangler.local.jsonc forbidden
-            (root / "SPEC.md").write_text("# forbidden\n", encoding="utf-8")
-            (root / "wrangler.local.jsonc").write_text("{}\n", encoding="utf-8")
-            gi_errs = "\n".join(LINT.check_gitignore_and_specs(root))
-            self.assertIn("SPEC.md", gi_errs)
-            self.assertIn("Tracked wrangler.local.jsonc", gi_errs)
+            # Tracked SPEC.md & wrangler.local.jsonc forbidden (with_git=True gitignored vs git add -f)
+            with tempfile.TemporaryDirectory() as td_git:
+                groot = Path(td_git)
+                scaffold_minimal_repo(groot, with_git=True)
+                # Gitignored wrangler.local.jsonc must NOT fail check_gitignore_and_specs
+                (groot / "wrangler.local.jsonc").write_text("{}\n", encoding="utf-8")
+                self.assertEqual(LINT.check_gitignore_and_specs(groot), [])
+
+                # Force-tracked wrangler.local.jsonc and SPEC.md MUST fail
+                (groot / "SPEC.md").write_text("# forbidden\n", encoding="utf-8")
+                subprocess.run(
+                    ["git", "-C", str(groot), "add", "-f", "wrangler.local.jsonc", "SPEC.md"],
+                    check=True,
+                    capture_output=True,
+                )
+                gi_errs = "\n".join(LINT.check_gitignore_and_specs(groot))
+                self.assertIn("SPEC.md", gi_errs)
+                self.assertIn("Tracked wrangler.local.jsonc", gi_errs)
+
+    def test_strip_jsonc_handles_comments_urls_and_trailing_commas(self) -> None:
+        raw = """
+        {
+          // single-line comment
+          "url": "https://example.com/a//b/*not-a-comment*/",
+          /* multi-line
+             block comment */
+          "items": [1, 2,],
+        }
+        """
+        parsed = json.loads(LINT.strip_jsonc(raw))
+        self.assertEqual(parsed["url"], "https://example.com/a//b/*not-a-comment*/")
+        self.assertEqual(parsed["items"], [1, 2])
+
+        # Unterminated block comment raises ValueError cleanly
+        unterminated = '{"a": 1 /* unterminated'
+        with self.assertRaises(ValueError):
+            LINT.strip_jsonc(unterminated)
 
     def test_em_dash_diff_requires_base_when_configured(self) -> None:
         with tempfile.TemporaryDirectory() as td:

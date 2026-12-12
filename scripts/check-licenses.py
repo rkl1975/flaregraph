@@ -31,7 +31,11 @@ ALLOWED_LICENSES = {
 # Wrangler's optional sharp dependency pulls prebuilt libvips binaries (dev + optional only).
 SHARP_DEV_OPTIONAL_LICENSES = ALLOWED_LICENSES | {"LGPL-3.0-or-later"}
 
-TOKEN_RE = re.compile(r"\(|\)|AND|OR|[^\s()]+")
+TOKEN_RE = re.compile(r"\(|\)|[^\s()]+")
+
+
+class _SpdxParseError(ValueError):
+    """Raised on malformed SPDX license expressions so evaluation fails closed."""
 
 
 def eval_spdx(expr: str, allowed: set[str]) -> bool:
@@ -61,19 +65,24 @@ def eval_spdx(expr: str, allowed: set[str]) -> bool:
     def parse_atom() -> bool:
         nonlocal pos
         if pos >= len(tokens):
-            return False
+            raise _SpdxParseError("Unexpected end of SPDX expression")
         tok = tokens[pos]
+        if tok in {"AND", "OR", ")"}:
+            raise _SpdxParseError(f"Unexpected token {tok!r} in SPDX expression")
         if tok == "(":
             pos += 1
             val = parse_or()
-            if pos < len(tokens) and tokens[pos] == ")":
-                pos += 1
-                return val
-            return False
+            if pos >= len(tokens) or tokens[pos] != ")":
+                raise _SpdxParseError("Unclosed '(' in SPDX expression")
+            pos += 1
+            return val
         pos += 1
         return tok in allowed
 
-    result = parse_or()
+    try:
+        result = parse_or()
+    except _SpdxParseError:
+        return False
     return result and pos == len(tokens)
 
 
@@ -102,7 +111,11 @@ def check_licenses(root: Path) -> tuple[int, list[tuple[str, str]]]:
         raise FileNotFoundError(f"package-lock.json is required for license audit ({lock_path})")
 
     lock_data = json.loads(lock_path.read_text(encoding="utf-8"))
-    packages = lock_data.get("packages", {})
+    if not isinstance(lock_data, dict):
+        raise ValueError(f"Invalid package-lock.json structure ({lock_path})")
+    packages = lock_data.get("packages")
+    if not isinstance(packages, dict):
+        raise ValueError(f"package-lock.json missing valid 'packages' map ({lock_path})")
     violations: list[tuple[str, str]] = []
     checked = 0
 
@@ -132,6 +145,9 @@ def check_licenses(root: Path) -> tuple[int, list[tuple[str, str]]]:
         if lic_expr is None or not eval_spdx(lic_expr, allowed):
             violations.append((pkg_path, lic_expr or "<MISSING>"))
 
+    if checked == 0:
+        raise ValueError(f"package-lock.json contains zero locked packages to audit ({lock_path})")
+
     return (checked, violations)
 
 
@@ -147,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         checked, violations = check_licenses(args.root.resolve())
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

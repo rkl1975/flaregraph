@@ -203,16 +203,29 @@ check_mcp_tools_json() {
 import json
 import sys
 
-raw = open(sys.argv[1], "r", encoding="utf-8").read().strip()
-payload = raw
+raw = open(sys.argv[1], "r", encoding="utf-8").read().replace("\r\n", "\n").strip()
+candidates = []
 if raw.startswith("event:") or "\ndata:" in raw or raw.startswith("data:"):
-    data_lines = [line[5:].strip() for line in raw.splitlines() if line.startswith("data:")]
-    payload = "\n".join(data_lines).strip()
+    for block in raw.split("\n\n"):
+        data_lines = [line[5:].strip() for line in block.splitlines() if line.startswith("data:")]
+        if data_lines:
+            candidates.append("\n".join(data_lines).strip())
+            candidates.extend([dl for dl in data_lines if dl])
+else:
+    candidates.append(raw)
 
-data = json.loads(payload)
-tools = data.get("result", {}).get("tools") if isinstance(data, dict) else None
-if not isinstance(tools, list) or len(tools) == 0:
-    sys.exit(1)
+for payload in candidates:
+    if not payload:
+        continue
+    try:
+        data = json.loads(payload)
+    except json.JSONDecodeError:
+        continue
+    tools = data.get("result", {}).get("tools") if isinstance(data, dict) else None
+    if isinstance(tools, list) and len(tools) > 0:
+        sys.exit(0)
+
+sys.exit(1)
 PY
   else
     grep -Fq '"tools"' "$body_file"
