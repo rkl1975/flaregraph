@@ -2,25 +2,28 @@
 
 Thanks for your interest in contributing to FlareGraph!
 
+For a concise cold-start overview of commands, directory layout, deterministic invariants, and REST/MCP parity rules (for both humans and AI coding agents), read [`AGENTS.md`](AGENTS.md).
+
 ## Local Setup & Verification
 
 Requires **Node.js 22+** and **Python 3**.
 
 ```bash
 npm ci
-npm run types       # Regenerate worker-configuration.d.ts from wrangler.jsonc
-npm test            # Offline Vitest + Miniflare suite (zero network calls)
-npm run typecheck   # Strict TypeScript check
-npm run lint        # Biome lint & format check
-npm run invariants  # Deterministic repository invariants (< 1s)
+npm run types        # Regenerate worker-configuration.d.ts from wrangler.jsonc
+npm run types:check  # Verify worker-configuration.d.ts is up to date
+npm test             # Offline Vitest + Miniflare suite (zero network calls)
+npm run typecheck    # Strict TypeScript check
+npm run lint         # Biome lint & format check
+npm run invariants   # Deterministic repository invariants (< 1s)
 ```
 
 All checks above must pass before opening a pull request.
 
 ## Guidelines
 
-- **Forward-only D1 migrations:** Never edit an existing file in `migrations/`. Always add a new numbered forward migration (e.g., `0004_<slug>.sql`).
-- **Keep `wrangler.jsonc` clean:** Never commit personal domains, Cloudflare account/D1 IDs, Access AUDs, or secrets into `wrangler.jsonc`. Use a gitignored `wrangler.local.jsonc` for personal production deploys (`npx wrangler deploy -c wrangler.local.jsonc`).
+- **Forward-only D1 migrations:** Never edit an existing file in `migrations/`. Always add a new numbered forward migration (e.g., `NNNN_<slug>.sql`).
+- **Keep `wrangler.jsonc` clean:** Never commit personal domains, Cloudflare `account_id`, D1 `database_id` values, custom `routes`, Access AUDs/team domains, or secrets into tracked `wrangler.jsonc`. Copy it to gitignored `wrangler.local.jsonc` for all real IDs, routes, and Access settings, and run `npm run dev:local` / `npm run deploy:local` (or pass `-c wrangler.local.jsonc`), matching [`docs/runbooks/01-setup.md`](docs/runbooks/01-setup.md) and [`docs/runbooks/03-cloudflare-deploy-and-troubleshooting.md`](docs/runbooks/03-cloudflare-deploy-and-troubleshooting.md).
 - **Tests for behavior changes:** Add or update offline Miniflare unit/integration tests under `tests/` for bug fixes, security rules, and new features.
 - **Architecture decisions:** For significant design changes, propose an ADR under `docs/adr/` using `docs/adr/0000-adr-template.md`.
 

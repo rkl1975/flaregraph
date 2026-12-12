@@ -64,8 +64,8 @@ Live Cloudflare Workers Observability telemetry shows warm REST calls averaging 
 | :--- | :--- | :--- | :--- |
 | **API & MCP Runtime** | Workers (`src/index.ts`, Hono) | 10M req/mo, 30M CPU-ms/mo, up to 30s CPU/req | Measured ~9.5 ms avg CPU on `fetch`, ~26 ms avg CPU on `AddEpisodeWorkflow` |
 | **Graph & Search DB** | D1 (`DB`, `migrations/`) | 25B row reads/mo, 50M row writes/mo, 5 GB storage | Authoritative bi-temporal SQLite + FTS5 + recursive CTE store |
-| **Semantic Vectors** | Vectorize (`VECTORIZE`, 768-dim cosine) | 10M queried dimensions/mo included | `/v1/status` emits `vector_capacity_warning` at 5,208 vectors (80% of the 6,510-vector free threshold) |
-| **Durable Ingestion** | Queues (`INGEST_QUEUE` + DLQ) + Workflows | 1M queue ops/mo + 10M workflow steps/mo | Buffers 250+ message bursts, exponential backoff retries, D1 `ingestion_dlq` |
+| **Semantic Vectors** | Vectorize (`VECTORIZE`, 768-dim cosine) | 50M queried + 10M stored dimensions/mo | `/v1/status` emits `vector_capacity_warning` at 5,208 vectors (80% of the 6,510-vector free threshold) |
+| **Durable Ingestion** | Queues (`INGEST_QUEUE` + DLQ) + Workflows | 1M queue ops/mo; Workflows: 500,000 steps/mo + 1 GB-month | Buffers 250+ message bursts, exponential backoff retries, D1 `ingestion_dlq` |
 | **AI & Embeddings** | Gemini (`gemini-3.5-flash-lite`, `gemini-embedding-001`, `gemini-decision-1`) + Workers AI (`AI`) | 10,000 Neurons/day free on Workers AI; Gemini billed via Google API | Set all `DEFAULT_*_PROVIDER` vars to `"workers-ai"` for 100% Cloudflare-hosted inference |
 
 ---
@@ -74,9 +74,10 @@ Live Cloudflare Workers Observability telemetry shows warm REST calls averaging 
 
 All graph state lives in Cloudflare D1 with forward-only SQL migrations in `migrations/`:
 
-1. **`0001_initial.sql`**: Core multi-tenant bi-temporal graph schema, FTS5 virtual tables (`entities_fts`, `edges_fts`, `episodes_fts`), `communities`, `sagas`, `tenants`, `api_keys`, `confirm_tokens`, and `ingestion_dlq`.
+1. **`0001_initial.sql`**: Core multi-tenant bi-temporal graph schema, FTS5 virtual tables (`entities_fts`, `edges_fts`), `communities`, `sagas`, `tenants`, `api_keys`, `confirm_tokens`, and `ingestion_dlq`.
 2. **`0002_groups_registry.sql`**: Per-tenant `groups` registry table (`tenant_id`, `group_id`, `description`, `created_at`) enforcing canonical project namespaces.
 3. **`0003_agent_attribution.sql`**: Multi-agent audit columns (`api_keys.label`, `episodes.created_by_key_id`, `episodes.agent_id`).
+4. **`0004_query_indexes.sql`**: Composite query and partial indexes for hot `episodes`, `ingestion_dlq`, `communities`, and `episode_entities` access patterns, dropping redundant single-prefix indexes.
 
 ### Bi-Temporal Semantics
 Every fact edge tracks two independent timelines:
@@ -99,7 +100,8 @@ To handle high-volume concurrent agent writes (250+ messages in burst) without h
 1. **Ingress & Ingest Hygiene (`src/security/ingest-hygiene.ts`):**
    - Validates `group_id` slug format and optional `groups` registry membership.
    - Enforces strict `source` enum (`text | json | message`), validates JSON payloads, and normalizes whitespace before computing `content_sha256`.
-   - Scans content deterministically for leaked credentials (API keys, bearer tokens, private keys, `fg_`/`gcf_` tokens) and rejects with `400 secret_detected` before any persistence or AI call.
+   - Scans content deterministically for leaked credentials (API keys, bearer tokens, private keys, `fg_` tokens) and rejects with `400 secret_detected` before any persistence or AI call.
+   - Note: `gcf_` (and `gcfct_`) is the legacy `graphiti-cf` key prefix retained strictly for secret detection and log redaction; newly minted keys use `fg_` and confirm tokens use `fgct_`. <!-- legacy-name-ok -->
    - Returns `202 Accepted` with `episode_uuid` immediately.
 2. **Queue Buffer (`src/workflows/ingest-queue.ts`, `FEATURE_INGEST_QUEUE: "true"`):**
    - `POST /v1/episodes`, `POST /v1/episodes/batch` (up to 100 episodes/request), and MCP `add_memory` enqueue payloads to `flaregraph-ingest`.
@@ -136,7 +138,7 @@ AI capabilities are split into three independent slots (`src/ai/provider.ts`), c
 | :--- | :--- | :--- | :--- |
 | **Extraction** (`DEFAULT_EXTRACTION_PROVIDER`) | `gemini` | `gemini-3.5-flash-lite` | `gemini` (`GEMINI_EXTRACTION_MODEL`), `workers-ai` (`CLOUDFLARE_AI_EXTRACTION_MODEL` = `@cf/meta/llama-3.3-70b-instruct-fp8-fast`), `openai` (`OPENAI_EXTRACTION_MODEL` = `gpt-5-mini`), `openai-compat` (`OPENAI_COMPAT_BASE_URL` + `ALLOWED_AI_HOSTS` SSRF allowlist) |
 | **Embeddings** (`DEFAULT_EMBEDDING_PROVIDER`) | `gemini` | `gemini-embedding-001` | Strictly **768-dim**, `<= 512` tokens, `<= 100`/batch: `gemini` (`GEMINI_EMBEDDING_MODEL`), `workers-ai` (`CLOUDFLARE_AI_EMBEDDING_MODEL` = `@cf/baai/bge-base-en-v1.5`), `openai` (`OPENAI_EMBEDDING_MODEL` = `text-embedding-3-small`) |
-| **Decisions** (`DEFAULT_DECISION_PROVIDER`) | `gemini` | `gemini-decision-1` | Calibrated yes/no & choice: `gemini` (`GEMINI_DECISION_MODEL`, 0 output tokens), `workers-ai` (`CLOUDFLARE_AI_DECISION_MODEL` = `@cf/meta/llama-4-scout-17b-16e-instruct` + `CLOUDFLARE_AI_RERANKER_MODEL` = `@cf/baai/bge-reranker-base`), `jev` (`JEV_DECISION_MODEL`), `openai` (`OPENAI_DECISION_MODEL` = `gpt-5-mini`) |
+| **Decisions** (`DEFAULT_DECISION_PROVIDER`) | `gemini` | `gemini-decision-1` | Calibrated yes/no & choice: `gemini` (`GEMINI_DECISION_MODEL`, 0 output tokens), `workers-ai` (`CLOUDFLARE_AI_DECISION_MODEL` = `@cf/meta/llama-4-scout-17b-16e-instruct` + `CLOUDFLARE_AI_RERANKER_MODEL` = `@cf/baai/bge-reranker-base`), `jev` (`JEV_DECISION_MODEL`, powered by `@typesafe-ai/sdk` via `TYPESAFE_API_KEY`), `openai` (`OPENAI_DECISION_MODEL` = `gpt-5-mini`) |
 
 Output token caps are enforced by default (`4096` extraction, `1024` text summaries, `256` decisions) to bound latency and cost.
 
@@ -145,7 +147,7 @@ Output token caps are enforced by default (`4096` extraction, `1024` text summar
 ## 7. Security & Multi-Tenancy
 
 - **Layered Authentication (`src/middleware/auth.ts`, `src/auth/keys.ts`):**
-  1. Optional **Cloudflare Access** edge gate (`CF_ACCESS_ENABLED: "true"`) verifying RS256 JWTs against team JWKS (`CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`), with `/health` configured as a public bypass app.
+  1. Optional **Cloudflare Access** edge gate (`CF_ACCESS_ENABLED: "false"` in tracked `wrangler.jsonc`; set `"true"` in `wrangler.local.jsonc`) verifying RS256 JWTs against team JWKS (`CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`), with `/health` configured as a public bypass app.
   2. **Scoped API Keys (`fg_<key_id>_<secret>`):** Stored as keyed `HMAC-SHA256` digests using `API_KEY_PEPPER` and verified with `timingSafeEqual`. Keys carry `tenant_id`, `label`, `scopes` (`read`, `write`, `admin`), and optional `allowed_group_ids`.
   3. **Bootstrap Admin Separation:** `BOOTSTRAP_ADMIN_TOKEN` is restricted exclusively to tenant creation (`POST /v1/admin/tenants`) and initial key minting (`POST /v1/admin/keys`).
 - **Two-Phase Destructive Guardrails (`src/security/confirm-token.ts`):** `delete_episode`, `delete_entity_edge`, `clear_graph`, and `POST /v1/admin/reembed` require an initial `dry_run: true` call that mints a single-use `fgct_...` `confirm_token` (10-minute Unix ms TTL). Execution deletes Vectorize IDs before removing D1 rows so orphaned vectors cannot leak.
@@ -162,7 +164,7 @@ Output token caps are enforced by default (`4096` extraction, `1024` text summar
 | `FEATURE_SEARCH_RERANK` | `"false"` | Enables per-request `rerank` (BGE cross-encoder) and `mmr` diversity reranking on search endpoints. |
 | `FEATURE_SCHEDULED_COMMUNITIES` | `"false"` | Enables daily Cron (`0 3 * * *`) to run `BuildCommunitiesWorkflow` on stale groups (capped by `SCHEDULED_COMMUNITIES_MAX_GROUPS`, default `5`). |
 | `FEATURE_BULK_REEMBED` | `"false"` | Enables two-phase `POST /v1/admin/reembed` and `ReembedGraphWorkflow` (keyset-paginated `<= 50`/step). |
-| `CF_ACCESS_ENABLED` | `"true"` (prod) / `"false"` (staging & tests) | Requires valid Cloudflare Access JWT headers on all non-`/health` routes. |
+| `CF_ACCESS_ENABLED` | `"false"` in tracked `wrangler.jsonc` (set `"true"` in `wrangler.local.jsonc`) | Requires valid Cloudflare Access JWT headers on all non-`/health` routes (requires `workers_dev: false`). |
 
 ---
 
@@ -174,6 +176,10 @@ Output token caps are enforced by default (`4096` extraction, `1024` text summar
 | `src/routes/` | Hono REST route handlers (`core.ts`, `synthesis.ts`, `admin.ts`) |
 | `src/mcp/` | Stateless Streamable HTTP MCP server (`server.ts`) and 15 tool bindings (`tools.ts`) |
 | `src/services/` | Shared domain logic (`graphiti.ts`) used by both REST and MCP |
+| `src/schemas/` | Shared Zod request/input validation schemas and payload/identifier bounds (`graphiti.ts`) |
+| `src/types/` | Worker environment bindings (`AppEnv`, extending generated `Cloudflare.Env` with runtime secrets in `env.ts`) |
+| `src/config/` | Feature-flag parsing helpers (`flags.ts`) |
+| `src/observability/` | Structured JSON logger and deterministic secret redaction (`logger.ts`) |
 | `src/workflows/` | Cloudflare Workflows (`add-episode.ts`, `build-communities.ts`, `reembed-graph.ts`), queue consumer (`ingest-queue.ts`), cron scheduler (`scheduled-communities.ts`) |
 | `src/graph/` | Entity resolution, bi-temporal edge invalidation, triplets, and sagas |
 | `src/search/` | Hybrid RRF search (`hybrid.ts`), FTS5 sanitizer (`fts.ts`), recursive CTE traversal (`traversal.ts`), BGE/MMR reranking (`rerank.ts`) |
