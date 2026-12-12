@@ -35,11 +35,11 @@ This reference documents the live Cloudflare D1 (SQLite + FTS5) schema across fo
 | `confirm_tokens` | `expires_at`, `used_at` | `INTEGER` | Unix epoch milliseconds (`nowMs + 600_000` 10-min TTL; `used_at` nullable) |
 | `ingestion_dlq` | `created_at`, `replayed_at` | `INTEGER` | Unix epoch milliseconds (`Date.now()`; `replayed_at` nullable) |
 
-### Mandatory SQL Invariants (Enforced by `npm run invariants`)
+### Mandatory SQL Invariants (Enforced by `npm run invariants` & `tests/schema.test.ts`)
 
-1. **Never use SQLite `datetime('now')`:** SQLite's `datetime('now')` returns `YYYY-MM-DD HH:MM:SS` (space separator, no milliseconds, no `Z`), which breaks lexicographical sorting and comparisons against ISO-8601 `YYYY-MM-DDTHH:MM:SS.sssZ` strings. Always bind UTC ISO strings (`new Date().toISOString()`) for `TEXT` timestamps and integer epoch ms (`Date.now()`) for `INTEGER` timestamps.
-2. **Never use `INSERT OR REPLACE`:** SQLite implements `INSERT OR REPLACE` as `DELETE` + `INSERT`, which changes implicit `rowid` values (desyncing external-content FTS5 tables) and triggers `ON DELETE CASCADE` foreign keys. Always use `INSERT INTO ... ON CONFLICT(...) DO UPDATE SET ...`.
-3. **Preserve implicit `rowid` on all FTS-backed tables:** Never declare `WITHOUT ROWID` on `entities` or `edges`; `entities_fts` and `edges_fts` join via `content_rowid='rowid'`.
+1. **Never use SQLite `datetime('now')` (`scripts/lint-invariants.py`):** SQLite's `datetime('now')` returns `YYYY-MM-DD HH:MM:SS` (space separator, no milliseconds, no `Z`), which breaks lexicographical sorting and comparisons against ISO-8601 `YYYY-MM-DDTHH:MM:SS.sssZ` strings. Always bind UTC ISO strings (`new Date().toISOString()`) for `TEXT` timestamps and integer epoch ms (`Date.now()`) for `INTEGER` timestamps.
+2. **Never use `INSERT OR REPLACE` (`scripts/lint-invariants.py`):** SQLite implements `INSERT OR REPLACE` as `DELETE` + `INSERT`, which changes implicit `rowid` values (desyncing external-content FTS5 tables) and triggers `ON DELETE CASCADE` foreign keys. Always use `INSERT INTO ... ON CONFLICT(...) DO UPDATE SET ...`.
+3. **Preserve implicit `rowid` on all FTS-backed tables (`tests/schema.test.ts`; static `scripts/lint-invariants.py` check planned for M10):** Never declare `WITHOUT ROWID` on `entities` or `edges`; `entities_fts` and `edges_fts` join via `content_rowid='rowid'`.
 
 ---
 

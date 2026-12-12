@@ -53,6 +53,8 @@ Run `npm run invariants` before every commit. The ratchet enforces:
 - **Cloudflare Access lock**: Setting `CF_ACCESS_ENABLED: "true"` (top-level or any `env.*`) requires `workers_dev: false`.
 - **GitHub Actions & shell safety**: All `uses:` references in `.github/workflows/*.yml` must be 40-hex SHA-pinned, every workflow needs explicit top-level `permissions:` (no `write-all`), `run-gemini-cli` is forbidden, and all `.sh` files under `scripts/` and `.github/` must pass `bash -n`.
 - **No local host paths or tracked specs**: Never write machine user-home paths or `file://` URIs into repo files, keep required `.gitignore` entries intact, and never commit `*spec*.md` or `SPEC.md`.
+
+Additional repository hygiene rule (not yet enforced statically by `scripts/lint-invariants.py`; static check planned for M10 per `ADR-0009`):
 - **`wrangler.local.jsonc` hygiene**: Keep tracked `wrangler.jsonc` clean (placeholder `<REPLACE_WITH_*>` D1 IDs, `CF_ACCESS_ENABLED: "false"`, empty Access AUD/domain, no `account_id` or `routes`). Put all real IDs, custom routes, and Access settings in gitignored `wrangler.local.jsonc`.
 
 ## Architecture & Testing Rules
