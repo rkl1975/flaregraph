@@ -1,0 +1,29 @@
+[factory]
+schema_version = 1
+default_base_branch = "main"
+
+[commands]
+verify_fast = "npm run typecheck"
+verify_full = "npm test"
+lint_cmd = "npm run invariants"
+
+[limits]
+max_waves = 12
+max_parallel_stories = 4
+max_retries_per_story = 2
+max_fix_attempts = 2
+max_review_rounds = 2
+agent_timeout_minutes = 20
+max_wall_clock_minutes = 90
+command_timeout_seconds = 900
+
+[guardrails]
+extra_protected_paths = []
+
+[holdouts]
+enabled = false
+
+[models]
+story_worker = "inherit"
+fixer = "inherit"
+reviewer = "inherit"
