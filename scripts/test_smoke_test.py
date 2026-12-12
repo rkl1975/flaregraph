@@ -16,6 +16,7 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 SMOKE_SCRIPT = ROOT / "scripts" / "smoke-test.sh"
 DEPLOY_YML = ROOT / ".github" / "workflows" / "deploy.yml"
+TEST_SMOKE_KEY = "fg_" + "a" * 16 + "_smoke"
 
 
 class SmokeStubServer:
@@ -60,7 +61,7 @@ class SmokeStubServer:
                     self._send(403, {"error": "access_denied"})
                     return
                 if self.path.startswith("/v1/status"):
-                    if hdrs.get("authorization") == "Bearer fg_0123456789abcdef_smoke":
+                    if hdrs.get("authorization") == f"Bearer {TEST_SMOKE_KEY}":
                         self._send(200, {"status": "ok", "counts": {}})
                     else:
                         self._send(401, {"error": "unauthorized"})
@@ -129,7 +130,7 @@ class SmokeTestAndDeployWorkflowTests(unittest.TestCase):
         env = self._clean_env()
         with SmokeStubServer(require_access=False) as stub:
             res = subprocess.run(
-                ["bash", str(SMOKE_SCRIPT), "--url", stub.url, "--api-key", "fg_0123456789abcdef_smoke"],
+                ["bash", str(SMOKE_SCRIPT), "--url", stub.url, "--api-key", TEST_SMOKE_KEY],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -149,7 +150,7 @@ class SmokeTestAndDeployWorkflowTests(unittest.TestCase):
         env["SMOKE_CF_ACCESS_CLIENT_SECRET"] = "csec-456"
         with SmokeStubServer(require_access=True) as stub:
             res = subprocess.run(
-                ["bash", str(SMOKE_SCRIPT), "--url", stub.url, "--api-key", "fg_0123456789abcdef_smoke"],
+                ["bash", str(SMOKE_SCRIPT), "--url", stub.url, "--api-key", TEST_SMOKE_KEY],
                 env=env,
                 capture_output=True,
                 text=True,
