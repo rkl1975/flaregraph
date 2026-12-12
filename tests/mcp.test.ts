@@ -960,9 +960,19 @@ describe("Stateless Streamable HTTP MCP Server (/mcp)", () => {
     const leakyJson = (await leakyRes.json()) as JsonRpcSuccess<McpToolResponsePayload>;
     expect(leakyJson.result.isError).toBe(true);
     const errText = leakyJson.result.content[0]?.text ?? "";
-    expect(errText).toContain("provider_request_failed");
+    const errPayload = JSON.parse(errText) as {
+      error: string;
+      provider: string;
+      message: string;
+      status: number;
+    };
+    expect(errPayload).toEqual({
+      error: "provider_request_failed",
+      provider: "openai",
+      message: "Upstream AI provider request failed",
+      status: 502,
+    });
     expect(errText).not.toContain("sk-secret-12345");
     expect(errText).not.toContain("fg_0123456789abcdef_");
-    expect(errText).toContain("[REDACTED]");
   });
 });

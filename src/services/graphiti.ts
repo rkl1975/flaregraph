@@ -116,6 +116,9 @@ import type { AddEpisodeParams } from "../workflows/add-episode";
 import type { BuildCommunitiesParams } from "../workflows/build-communities";
 import { deriveIngestWorkflowId } from "../workflows/ingest-queue";
 import type { ReembedGraphParams } from "../workflows/reembed-graph";
+import { InputValidationError, parseInput, ServiceError, type ServiceErrorStatus } from "./errors";
+
+export { InputValidationError, parseInput, ServiceError, type ServiceErrorStatus };
 
 export const FREE_TIER_VECTOR_LIMIT = 6510;
 export const VECTOR_CAPACITY_WARNING_RATIO = 0.8;
@@ -125,20 +128,6 @@ export const VECTOR_CAPACITY_WARNING_THRESHOLD = Math.ceil(
 
 const D1_MAX_IN_PARAMS = 90;
 const D1_BATCH_STATEMENT_LIMIT = 50;
-
-export type ServiceErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 500 | 502 | 503;
-
-export class ServiceError extends Error {
-  readonly status: ServiceErrorStatus;
-  readonly code: string;
-
-  constructor(status: ServiceErrorStatus, code: string, message: string) {
-    super(message);
-    this.name = "ServiceError";
-    this.status = status;
-    this.code = code;
-  }
-}
 
 export interface ServiceRuntimeDeps {
   db: D1Database;
@@ -373,6 +362,7 @@ async function assertGroupRegisteredIfStrict(
     400,
     "unknown_group",
     `Unregistered group_id '${groupId}'. Use one of the registered groups [${validList}] or register the new project with register_group first.`,
+    { valid_groups: visible },
   );
 }
 
@@ -382,7 +372,7 @@ export async function registerGroupService(
   input: RegisterGroupInput,
 ): Promise<RegisterGroupResult> {
   requireScope(auth, "write");
-  const parsed = RegisterGroupSchema.parse(input);
+  const parsed = parseInput(RegisterGroupSchema, input);
   assertGroupAllowed(auth, parsed.group_id);
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
 
@@ -426,7 +416,7 @@ export async function listGroupsService(
   input?: ListGroupsInput,
 ): Promise<ListGroupsResult> {
   requireScope(auth, "read");
-  const parsed = ListGroupsSchema.parse(input ?? {});
+  const parsed = parseInput(ListGroupsSchema, input ?? {});
   const allowedGroups = resolveReadableGroupIds(auth);
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
 
@@ -457,7 +447,7 @@ export async function getStatusService(
   input?: GetStatusInput,
 ): Promise<GetStatusResult> {
   requireScope(auth, "read");
-  const parsed = GetStatusSchema.parse(input ?? {});
+  const parsed = parseInput(GetStatusSchema, input ?? {});
   const allowedGroups = resolveReadableGroupIds(auth);
 
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
@@ -565,7 +555,7 @@ async function prepareEpisodeParams(
   auth: AuthContext,
   input: AddMemoryInput,
 ): Promise<AddEpisodeParams> {
-  const parsed = AddMemorySchema.parse(input);
+  const parsed = parseInput(AddMemorySchema, input);
   const groupId = parsed.group_id;
   assertGroupAllowed(auth, groupId);
 
@@ -698,7 +688,7 @@ export async function addMemoryBatchService(
   input: AddMemoryBatchInput,
 ): Promise<AddMemoryBatchResult> {
   requireScope(auth, "write");
-  const parsed = AddMemoryBatchSchema.parse(input);
+  const parsed = parseInput(AddMemoryBatchSchema, input);
 
   const prepared: AddEpisodeParams[] = [];
   for (const episode of parsed.episodes) {
@@ -790,7 +780,7 @@ export async function getEpisodesService(
   input?: GetEpisodesInput,
 ): Promise<GetEpisodesResult> {
   requireScope(auth, "read");
-  const parsed = GetEpisodesSchema.parse(input ?? {});
+  const parsed = parseInput(GetEpisodesSchema, input ?? {});
   const allowedGroups = resolveReadableGroupIds(
     auth,
     parsed.group_id !== undefined ? [parsed.group_id] : undefined,
@@ -842,8 +832,8 @@ export async function getEpisodeEntitiesService(
   requireScope(auth, "read");
   const parsed =
     typeof uuidOrInput === "string"
-      ? GetEpisodeEntitiesSchema.parse({ uuid: uuidOrInput })
-      : GetEpisodeEntitiesSchema.parse(uuidOrInput);
+      ? parseInput(GetEpisodeEntitiesSchema, { uuid: uuidOrInput })
+      : parseInput(GetEpisodeEntitiesSchema, uuidOrInput);
 
   const episode = await getEpisodeWithGroupCheck(deps.db, auth, parsed.uuid, parsed.tenant_id);
   if (!episode) {
@@ -903,11 +893,11 @@ export async function deleteEpisodeService(
   input: DeleteEpisodeServiceInput,
 ): Promise<IssueConfirmTokenResult | DeleteEpisodeResult> {
   requireScopes(auth, "write", "admin");
-  const parsed: DeleteEpisodeInput = DeleteEpisodeSchema.parse({
-    uuid: input.uuid,
-    tenant_id: input.tenant_id ?? input.tenantId,
-    dry_run: input.dry_run ?? input.dryRun,
-    confirm_token: input.confirm_token ?? input.confirmToken,
+  const parsed: DeleteEpisodeInput = parseInput(DeleteEpisodeSchema, {
+    uuid: input?.uuid,
+    tenant_id: input?.tenant_id ?? input?.tenantId,
+    dry_run: input?.dry_run ?? input?.dryRun,
+    confirm_token: input?.confirm_token ?? input?.confirmToken,
   });
 
   const episode = await getEpisodeWithGroupCheck(deps.db, auth, parsed.uuid, parsed.tenant_id);
@@ -1085,7 +1075,7 @@ export async function addTripletService(
   input: AddTripletSchemaInput,
 ): Promise<AddTripletResult> {
   requireScope(auth, "write");
-  const parsed = AddTripletSchema.parse(input);
+  const parsed = parseInput(AddTripletSchema, input);
   assertGroupAllowed(auth, parsed.group_id);
 
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
@@ -1122,7 +1112,7 @@ export async function searchFactsService(
   input: SearchFactsInput,
 ): Promise<SearchFactsResult> {
   requireScope(auth, "read");
-  const parsed = SearchFactsSchema.parse(input);
+  const parsed = parseInput(SearchFactsSchema, input);
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
   const tenant = await getTenantById(deps.db, tenantId);
   const tenantAi = resolveAiForTenant(deps, tenant);
@@ -1180,7 +1170,7 @@ export async function searchNodesService(
   input: SearchNodesInput,
 ): Promise<SearchNodesResult> {
   requireScope(auth, "read");
-  const parsed = SearchNodesSchema.parse(input);
+  const parsed = parseInput(SearchNodesSchema, input);
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
   const tenant = await getTenantById(deps.db, tenantId);
   const tenantAi = resolveAiForTenant(deps, tenant);
@@ -1232,8 +1222,8 @@ export async function getEdgeService(
   requireScope(auth, "read");
   const parsed =
     typeof uuidOrInput === "string"
-      ? GetEdgeSchema.parse({ uuid: uuidOrInput })
-      : GetEdgeSchema.parse(uuidOrInput);
+      ? parseInput(GetEdgeSchema, { uuid: uuidOrInput })
+      : parseInput(GetEdgeSchema, uuidOrInput);
 
   const edge = await getEdgeWithGroupCheck(deps.db, auth, parsed.uuid, parsed.tenant_id);
   if (!edge) {
@@ -1265,11 +1255,11 @@ export async function deleteEdgeService(
   input: DeleteEdgeServiceInput,
 ): Promise<IssueConfirmTokenResult | DeleteEdgeResult> {
   requireScopes(auth, "write", "admin");
-  const parsed: DeleteEdgeInput = DeleteEdgeSchema.parse({
-    uuid: input.uuid,
-    tenant_id: input.tenant_id ?? input.tenantId,
-    dry_run: input.dry_run ?? input.dryRun,
-    confirm_token: input.confirm_token ?? input.confirmToken,
+  const parsed: DeleteEdgeInput = parseInput(DeleteEdgeSchema, {
+    uuid: input?.uuid,
+    tenant_id: input?.tenant_id ?? input?.tenantId,
+    dry_run: input?.dry_run ?? input?.dryRun,
+    confirm_token: input?.confirm_token ?? input?.confirmToken,
   });
 
   const edge = await getEdgeWithGroupCheck(deps.db, auth, parsed.uuid, parsed.tenant_id);
@@ -1333,7 +1323,7 @@ export async function buildCommunitiesService(
   input?: BuildCommunitiesInput,
 ): Promise<BuildCommunitiesResult> {
   requireScope(auth, "write");
-  const parsed = BuildCommunitiesSchema.parse(input ?? {});
+  const parsed = parseInput(BuildCommunitiesSchema, input ?? {});
   assertGroupAllowed(auth, parsed.group_id);
 
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
@@ -1384,7 +1374,7 @@ export async function listCommunitiesService(
   input?: ListCommunitiesInput,
 ): Promise<ListCommunitiesResult> {
   requireScope(auth, "read");
-  const parsed = ListCommunitiesSchema.parse(input ?? {});
+  const parsed = parseInput(ListCommunitiesSchema, input ?? {});
   const allowedGroups = resolveReadableGroupIds(
     auth,
     parsed.group_id !== undefined ? [parsed.group_id] : undefined,
@@ -1428,7 +1418,7 @@ export async function summarizeSagaService(
   input: SummarizeSagaSchemaInput,
 ): Promise<SummarizeSagaResult> {
   requireScope(auth, "write");
-  const parsed = SummarizeSagaSchema.parse(input);
+  const parsed = parseInput(SummarizeSagaSchema, input);
   assertGroupAllowed(auth, parsed.group_id);
 
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
@@ -1485,7 +1475,7 @@ export async function clearGraphService(
   input?: ClearGraphServiceInput,
 ): Promise<IssueConfirmTokenResult | ClearGraphResult> {
   requireScope(auth, "admin");
-  const parsed: ClearGraphInput = ClearGraphSchema.parse({
+  const parsed: ClearGraphInput = parseInput(ClearGraphSchema, {
     tenant_id: input?.tenant_id ?? input?.tenantId,
     group_id: input?.group_id ?? input?.groupId,
     group_ids: input?.group_ids ?? input?.groupIds,
@@ -1627,7 +1617,7 @@ export async function createTenantService(
   input: CreateTenantSchemaInput,
 ): Promise<{ tenant: TenantRecord }> {
   requireBootstrapAdmin(auth);
-  const parsed = CreateTenantSchema.parse(input);
+  const parsed = parseInput(CreateTenantSchema, input);
   assertUtf8MaxBytes(parsed.id, "tenant_id", MAX_IDENTIFIER_BYTES);
 
   const existing = await getTenantById(deps.db, parsed.id);
@@ -1659,7 +1649,7 @@ export async function createKeyService(
   input: CreateKeySchemaInput,
 ): Promise<CreateKeyResult> {
   requireScope(auth, "admin");
-  const parsed = CreateKeySchema.parse(input);
+  const parsed = parseInput(CreateKeySchema, input);
   const targetTenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
   const requestedAllowedGroupIds = parsed.allowed_group_ids ?? null;
   (
@@ -1740,11 +1730,11 @@ export async function revokeKeyService(
   input: RevokeKeyServiceInput,
 ): Promise<IssueConfirmTokenResult | RevokeKeyResult> {
   requireScope(auth, "admin");
-  const parsed: RevokeKeySchemaInput = RevokeKeySchema.parse({
-    id: input.id,
-    tenant_id: input.tenant_id ?? input.tenantId,
-    dry_run: input.dry_run ?? input.dryRun,
-    confirm_token: input.confirm_token ?? input.confirmToken,
+  const parsed: RevokeKeySchemaInput = parseInput(RevokeKeySchema, {
+    id: input?.id,
+    tenant_id: input?.tenant_id ?? input?.tenantId,
+    dry_run: input?.dry_run ?? input?.dryRun,
+    confirm_token: input?.confirm_token ?? input?.confirmToken,
   });
   if (!parsed.id) {
     throw new AuthError(400, "invalid_input", "key id is required");
@@ -1847,7 +1837,7 @@ export async function listDlqService(
   input?: ListDlqInput,
 ): Promise<ListDlqResult> {
   requireScope(auth, "admin");
-  const parsed = ListDlqSchema.parse(input ?? {});
+  const parsed = parseInput(ListDlqSchema, input ?? {});
   const allowedGroups = resolveReadableGroupIds(
     auth,
     parsed.group_id !== undefined ? [parsed.group_id] : undefined,
@@ -1946,7 +1936,7 @@ export async function replayDlqService(
   input: ReplayDlqInput,
 ): Promise<ReplayDlqResult> {
   requireScope(auth, "admin");
-  const parsed = ReplayDlqSchema.parse(input);
+  const parsed = parseInput(ReplayDlqSchema, input);
 
   const workflowBinding = deps.env.ADD_EPISODE_WORKFLOW as unknown as
     | Workflow<AddEpisodeParams>
@@ -2088,7 +2078,7 @@ export async function importRecordsService(
   input: ImportRecordsInput,
 ): Promise<ImportRecordsResult> {
   requireScope(auth, "admin");
-  const parsed = ImportRecordsSchema.parse(input);
+  const parsed = parseInput(ImportRecordsSchema, input);
   resolveReadableGroupIds(auth);
 
   const targetTenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
@@ -2544,7 +2534,7 @@ export async function reembedGraphService(
   if (!isFeatureFlagEnabled(deps.env.FEATURE_BULK_REEMBED)) {
     throw new AuthError(403, "feature_disabled", "Bulk re-embedding is disabled");
   }
-  const parsed = ReembedGraphSchema.parse(input);
+  const parsed = parseInput(ReembedGraphSchema, input);
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
   assertGroupAllowed(auth, parsed.group_id);
 
