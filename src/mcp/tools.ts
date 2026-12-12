@@ -1,9 +1,11 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
-import { ZodError } from "zod";
-import { AIProviderError } from "../ai/provider";
-import { type AuthContext, AuthError } from "../auth/keys";
-import { redactText, type StructuredLogger } from "../observability/logger";
+import {
+  CallToolRequestSchema,
+  type CallToolResult,
+  type ToolAnnotations,
+} from "@modelcontextprotocol/sdk/types.js";
+import type { AuthContext } from "../auth/scopes";
+import type { StructuredLogger } from "../observability/logger";
 import {
   AddMemorySchema,
   AddTripletSchema,
@@ -21,6 +23,7 @@ import {
   SearchNodesSchema,
   SummarizeSagaSchema,
 } from "../schemas/graphiti";
+import { ServiceError, toErrorEnvelope } from "../services/errors";
 import {
   addMemoryService,
   addTripletService,
@@ -34,7 +37,6 @@ import {
   getStatusService,
   listGroupsService,
   registerGroupService,
-  ServiceError,
   type ServiceRuntimeDeps,
   searchFactsService,
   searchNodesService,
@@ -60,6 +62,10 @@ export const GRAPHITI_MCP_TOOL_NAMES = [
 ] as const;
 
 export type GraphitiMcpToolName = (typeof GRAPHITI_MCP_TOOL_NAMES)[number];
+
+export interface RegisterGraphitiToolsOptions {
+  requestId?: string;
+}
 
 const READ_ANNOTATIONS: ToolAnnotations = {
   readOnlyHint: true,
@@ -93,79 +99,15 @@ function toolSuccessResult(payload: unknown): CallToolResult {
   };
 }
 
-function toolErrorResult(err: unknown, logger?: StructuredLogger): CallToolResult {
-  if (err instanceof AuthError) {
-    const payload: Record<string, unknown> = {
-      error: err.code,
-      message: redactText(err.message),
-      status: err.status,
-    };
-    if (err.code === "confirm_token_required") {
-      payload.hint = "Call with dry_run=true first";
-    }
-    return {
-      isError: true,
-      content: [{ type: "text", text: JSON.stringify(payload) }],
-    };
-  }
-
-  if (err instanceof ServiceError) {
-    return {
-      isError: true,
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify({
-            error: err.code,
-            message: redactText(err.message),
-            status: err.status,
-          }),
-        },
-      ],
-    };
-  }
-
-  if (err instanceof AIProviderError) {
-    return {
-      isError: true,
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify({
-            error: err.code,
-            provider: err.provider,
-            message: redactText(err.message),
-          }),
-        },
-      ],
-    };
-  }
-
-  if (err instanceof ZodError) {
-    return {
-      isError: true,
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify({
-            error: "validation_error",
-            message: "Request validation failed",
-            issues: err.issues.map((issue) => ({
-              path: issue.path.join("."),
-              message: redactText(issue.message),
-              code: issue.code,
-            })),
-          }),
-        },
-      ],
-    };
-  }
-
-  logger?.error("Unhandled MCP tool error", { error: err });
-  const message =
-    err instanceof Error && err.message.trim().length > 0
-      ? redactText(err.message)
-      : "Internal server error";
+function toolErrorResult(
+  err: unknown,
+  logger?: StructuredLogger,
+  options?: RegisterGraphitiToolsOptions,
+): CallToolResult {
+  const { status, body } = toErrorEnvelope(err, {
+    logger,
+    requestId: options?.requestId,
+  });
 
   return {
     isError: true,
@@ -173,8 +115,8 @@ function toolErrorResult(err: unknown, logger?: StructuredLogger): CallToolResul
       {
         type: "text",
         text: JSON.stringify({
-          error: "internal_error",
-          message,
+          ...body,
+          status,
         }),
       },
     ],
@@ -184,12 +126,13 @@ function toolErrorResult(err: unknown, logger?: StructuredLogger): CallToolResul
 async function runTool(
   logger: StructuredLogger,
   fn: () => Promise<unknown>,
+  options?: RegisterGraphitiToolsOptions,
 ): Promise<CallToolResult> {
   try {
     const result = await fn();
     return toolSuccessResult(result);
   } catch (err) {
-    return toolErrorResult(err, logger);
+    return toolErrorResult(err, logger, options);
   }
 }
 
@@ -197,7 +140,18 @@ export function registerGraphitiTools(
   server: McpServer,
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
+  options?: RegisterGraphitiToolsOptions,
 ): void {
+  const toolHandlers = new Map<string, (args: unknown) => Promise<CallToolResult>>();
+  const wrapTool = <TArgs>(
+    name: GraphitiMcpToolName,
+    fn: (args: TArgs) => Promise<unknown>,
+  ): ((args: TArgs) => Promise<CallToolResult>) => {
+    const handler = (args: TArgs) => runTool(deps.logger, () => fn(args), options);
+    toolHandlers.set(name, (rawArgs) => handler(rawArgs as TArgs));
+    return handler;
+  };
+
   server.registerTool(
     "add_memory",
     {
@@ -206,7 +160,7 @@ export function registerGraphitiTools(
       inputSchema: AddMemorySchema,
       annotations: WRITE_ANNOTATIONS,
     },
-    (args) => runTool(deps.logger, () => addMemoryService(deps, auth, args)),
+    wrapTool("add_memory", (args) => addMemoryService(deps, auth, args)),
   );
 
   server.registerTool(
@@ -217,7 +171,7 @@ export function registerGraphitiTools(
       inputSchema: SearchFactsSchema,
       annotations: READ_ANNOTATIONS,
     },
-    (args) => runTool(deps.logger, () => searchFactsService(deps, auth, args)),
+    wrapTool("search_memory_facts", (args) => searchFactsService(deps, auth, args)),
   );
 
   server.registerTool(
@@ -228,7 +182,7 @@ export function registerGraphitiTools(
       inputSchema: SearchNodesSchema,
       annotations: READ_ANNOTATIONS,
     },
-    (args) => runTool(deps.logger, () => searchNodesService(deps, auth, args)),
+    wrapTool("search_nodes", (args) => searchNodesService(deps, auth, args)),
   );
 
   server.registerTool(
@@ -239,7 +193,7 @@ export function registerGraphitiTools(
       inputSchema: AddTripletSchema,
       annotations: WRITE_ANNOTATIONS,
     },
-    (args) => runTool(deps.logger, () => addTripletService(deps, auth, args)),
+    wrapTool("add_triplet", (args) => addTripletService(deps, auth, args)),
   );
 
   server.registerTool(
@@ -250,7 +204,7 @@ export function registerGraphitiTools(
       inputSchema: GetEpisodesSchema,
       annotations: READ_ANNOTATIONS,
     },
-    (args) => runTool(deps.logger, () => getEpisodesService(deps, auth, args)),
+    wrapTool("get_episodes", (args) => getEpisodesService(deps, auth, args)),
   );
 
   server.registerTool(
@@ -261,7 +215,7 @@ export function registerGraphitiTools(
       inputSchema: DeleteEpisodeSchema,
       annotations: DESTRUCTIVE_ANNOTATIONS,
     },
-    (args) => runTool(deps.logger, () => deleteEpisodeService(deps, auth, args)),
+    wrapTool("delete_episode", (args) => deleteEpisodeService(deps, auth, args)),
   );
 
   server.registerTool(
@@ -271,7 +225,7 @@ export function registerGraphitiTools(
       inputSchema: GetEdgeSchema,
       annotations: READ_ANNOTATIONS,
     },
-    (args) => runTool(deps.logger, () => getEdgeService(deps, auth, args)),
+    wrapTool("get_entity_edge", (args) => getEdgeService(deps, auth, args)),
   );
 
   server.registerTool(
@@ -282,7 +236,7 @@ export function registerGraphitiTools(
       inputSchema: DeleteEdgeSchema,
       annotations: DESTRUCTIVE_ANNOTATIONS,
     },
-    (args) => runTool(deps.logger, () => deleteEdgeService(deps, auth, args)),
+    wrapTool("delete_entity_edge", (args) => deleteEdgeService(deps, auth, args)),
   );
 
   server.registerTool(
@@ -293,7 +247,7 @@ export function registerGraphitiTools(
       inputSchema: GetEpisodeEntitiesSchema,
       annotations: READ_ANNOTATIONS,
     },
-    (args) => runTool(deps.logger, () => getEpisodeEntitiesService(deps, auth, args)),
+    wrapTool("get_episode_entities", (args) => getEpisodeEntitiesService(deps, auth, args)),
   );
 
   server.registerTool(
@@ -304,7 +258,7 @@ export function registerGraphitiTools(
       inputSchema: BuildCommunitiesSchema,
       annotations: WRITE_ANNOTATIONS,
     },
-    (args) => runTool(deps.logger, () => buildCommunitiesService(deps, auth, args)),
+    wrapTool("build_communities", (args) => buildCommunitiesService(deps, auth, args)),
   );
 
   server.registerTool(
@@ -314,7 +268,7 @@ export function registerGraphitiTools(
       inputSchema: SummarizeSagaSchema,
       annotations: WRITE_ANNOTATIONS,
     },
-    (args) => runTool(deps.logger, () => summarizeSagaService(deps, auth, args)),
+    wrapTool("summarize_saga", (args) => summarizeSagaService(deps, auth, args)),
   );
 
   server.registerTool(
@@ -325,7 +279,7 @@ export function registerGraphitiTools(
       inputSchema: ClearGraphSchema,
       annotations: DESTRUCTIVE_ANNOTATIONS,
     },
-    (args) => runTool(deps.logger, () => clearGraphService(deps, auth, args)),
+    wrapTool("clear_graph", (args) => clearGraphService(deps, auth, args)),
   );
 
   server.registerTool(
@@ -336,7 +290,7 @@ export function registerGraphitiTools(
       inputSchema: GetStatusSchema,
       annotations: READ_ANNOTATIONS,
     },
-    (args) => runTool(deps.logger, () => getStatusService(deps, auth, args)),
+    wrapTool("get_status", (args) => getStatusService(deps, auth, args)),
   );
 
   server.registerTool(
@@ -347,7 +301,7 @@ export function registerGraphitiTools(
       inputSchema: RegisterGroupSchema,
       annotations: WRITE_ANNOTATIONS,
     },
-    (args) => runTool(deps.logger, () => registerGroupService(deps, auth, args)),
+    wrapTool("register_group", (args) => registerGroupService(deps, auth, args)),
   );
 
   server.registerTool(
@@ -357,6 +311,18 @@ export function registerGraphitiTools(
       inputSchema: ListGroupsSchema,
       annotations: READ_ANNOTATIONS,
     },
-    (args) => runTool(deps.logger, () => listGroupsService(deps, auth, args)),
+    wrapTool("list_groups", (args) => listGroupsService(deps, auth, args)),
   );
+
+  server.server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const handler = toolHandlers.get(request.params.name);
+    if (!handler) {
+      return toolErrorResult(
+        new ServiceError(404, "tool_not_found", `Tool '${request.params.name}' not found`),
+        deps.logger,
+        options,
+      );
+    }
+    return handler(request.params.arguments ?? {});
+  });
 }

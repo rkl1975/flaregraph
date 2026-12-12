@@ -14,6 +14,7 @@ export {
 
 export interface HonoVariables {
   auth: AuthContext;
+  requestId?: string;
 }
 
 export type HonoAppEnv = {
