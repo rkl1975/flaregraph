@@ -120,7 +120,7 @@ Point any Streamable HTTP MCP client at `POST /mcp` with a scoped `fg_...` key:
 }
 ```
 
-For full local and cloud configuration (`AGENTS.md` / `CLAUDE.md`, `flaregraph-memory.md` rules, automatic `PostToolUse`/`Stop` milestone checkpoint hooks, `/remember` skill, and multi-agent `agent_id` attribution), see [`docs/local-agent-setup.md`](docs/local-agent-setup.md). For step-by-step **GitHub Actions** setup (repo-scoped keys, secrets, and auto-recording merged PRs), see [`docs/local-agent-setup.md#7-github-actions--cloud-agents`](docs/local-agent-setup.md#7-github-actions--cloud-agents).
+For full local and cloud configuration (global `AGENTS.md` / `CLAUDE.md` memory prompts, `flaregraph-memory.md` rules, automatic `PostToolUse`/`Stop` milestone checkpoint hooks, `/remember` skill, and multi-agent `agent_id` attribution), see [`docs/client-integration.md`](docs/client-integration.md). For step-by-step **GitHub Actions** setup (repo-scoped keys, secrets, and auto-recording merged PRs), see [`docs/client-integration.md#7-github-actions--cloud-agents`](docs/client-integration.md#7-github-actions--cloud-agents).
 
 ---
 
@@ -128,10 +128,12 @@ For full local and cloud configuration (`AGENTS.md` / `CLAUDE.md`, `flaregraph-m
 
 | Document | Contents |
 | :--- | :--- |
+| [`AGENTS.md`](AGENTS.md) | Contributor & AI coding agent cold-start guide: commands, directory map, deterministic invariants, REST/MCP parity, and test overrides |
 | [`docs/architecture-and-design.md`](docs/architecture-and-design.md) | System topology, Workers Paid ($5/mo) sizing, D1 bi-temporal model, queue/workflow ingestion, hybrid search, AI slots, security, and feature flags |
-| [`docs/local-agent-setup.md`](docs/local-agent-setup.md) | Local MCP client setup, multi-agent `agent_id` attribution, `AGENTS.md`, memory rules, automatic checkpoint hooks, and `/remember` skill |
+| [`docs/client-integration.md`](docs/client-integration.md) | Connecting client AI agents & GitHub Actions to FlareGraph: MCP setup, `agent_id` attribution, memory rules, checkpoint hooks, and `/remember` skill |
 | [`docs/reference/api-and-mcp.md`](docs/reference/api-and-mcp.md) | Complete REST (`/v1/*`, `/health`) and MCP (`/mcp`, 15 tools) schemas, headers, and status codes |
+| [`docs/reference/schema.md`](docs/reference/schema.md) | Live D1 SQLite schema (`0001`-`0004`), timestamp representations, composite `(tenant_id, ...)` keys, FTS5 rowid triggers, and active/dropped indexes |
 | [`docs/runbooks/01-setup.md`](docs/runbooks/01-setup.md) | Step-by-step Cloudflare D1, Vectorize, Queues, secrets, and tenant/key provisioning |
 | [`docs/runbooks/02-orbstack-migration.md`](docs/runbooks/02-orbstack-migration.md) | Migrating existing graphs from local OrbStack (Neo4j / FalkorDB) with `--dry-run` and `--resume` |
 | [`docs/runbooks/03-cloudflare-deploy-and-troubleshooting.md`](docs/runbooks/03-cloudflare-deploy-and-troubleshooting.md) | Account pinning, Vectorize metadata indexes, Zero Trust Access `/health` bypass, log correlation, and `wrangler tail` |
-| [`docs/adr/README.md`](docs/adr/README.md) | Architecture Decision Records (`ADR-0001` through `ADR-0007`) |
+| [`docs/adr/README.md`](docs/adr/README.md) | Architecture Decision Records (`ADR-0001` through `ADR-0009`) |

@@ -14,6 +14,7 @@ import {
   type Scope,
   sha256Hex,
 } from "../auth/keys";
+import { isFeatureFlagEnabled } from "../config/flags";
 import {
   claimDlqEntryForReplay,
   getIngestionDlqById,
@@ -97,7 +98,7 @@ import {
 } from "../schemas/graphiti";
 import type { EntityRecord } from "../search/fts";
 import { type ScoredFact, type ScoredNode, searchMemoryFacts, searchNodes } from "../search/hybrid";
-import { isFeatureFlagEnabled, type RerankerBinding } from "../search/rerank";
+import type { RerankerBinding } from "../search/rerank";
 import {
   consumeConfirmToken,
   type IssueConfirmTokenResult,

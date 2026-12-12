@@ -1,4 +1,6 @@
-# Local Agent Configuration Guide
+# Connecting Client AI Agents & GitHub Actions to FlareGraph
+
+> **Contributing to the FlareGraph repository?** Read [`AGENTS.md`](../AGENTS.md) (and [`CONTRIBUTING.md`](../CONTRIBUTING.md)) for codebase orientation, verification commands, and deterministic invariants. This guide is for connecting external MCP clients and GitHub Actions workflows to a deployed FlareGraph instance.
 
 This guide shows how to connect local AI coding agents (Antigravity, Claude Code, Cursor, or any Streamable HTTP MCP client) to FlareGraph and automate persistent cross-session memory using:
 
