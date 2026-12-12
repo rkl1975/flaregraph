@@ -5,17 +5,19 @@ import { assertUtf8MaxBytes, MAX_IDENTIFIER_BYTES, sha256Hex } from "../auth/key
 import { getTenantById } from "../db/tenants";
 import { createLogger } from "../observability/logger";
 import type { AppEnv } from "../types/env";
+import type { ReembedGraphParams, WorkflowStepLike } from "../types/workflows";
 import { TenantVectorizeClient, type VectorUpsertRecord } from "../vector/client";
 import { getSharedMockVectorize, resolveVectorizeBinding } from "../vector/mock";
+
+export type {
+  ReembedGraphParams,
+  WorkflowStepLike,
+  WorkflowStepLike as WorkflowStepRunner,
+} from "../types/workflows";
 
 export const REEMBED_BATCH_SIZE = 50;
 const D1_BATCH_STATEMENT_LIMIT = 50;
 const MAX_REEMBED_BATCHES_PER_KIND = 500;
-
-export type ReembedGraphParams = {
-  tenantId: string;
-  groupId: string;
-};
 
 export type ReembedGraphResult = {
   tenantId: string;
@@ -26,15 +28,11 @@ export type ReembedGraphResult = {
   totalVectors: number;
 };
 
-export interface WorkflowStepRunner {
-  do<T extends Rpc.Serializable<T>>(name: string, callback: () => Promise<T>): Promise<T>;
-}
-
 export interface ReembedGraphPipelineDeps {
   db: D1Database;
   vectorize: TenantVectorizeClient;
   embedding: EmbeddingProvider;
-  step: WorkflowStepRunner;
+  step: WorkflowStepLike;
 }
 
 interface EntityReembedRow {

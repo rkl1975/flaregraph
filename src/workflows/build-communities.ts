@@ -7,8 +7,15 @@ import { assertUtf8MaxBytes, MAX_IDENTIFIER_BYTES, sha256Hex } from "../auth/key
 import { getTenantById } from "../db/tenants";
 import { createLogger } from "../observability/logger";
 import type { AppEnv } from "../types/env";
+import type { BuildCommunitiesParams, WorkflowStepLike } from "../types/workflows";
 import { TenantVectorizeClient } from "../vector/client";
 import { getSharedMockVectorize, resolveVectorizeBinding } from "../vector/mock";
+
+export type {
+  BuildCommunitiesParams,
+  WorkflowStepLike,
+  WorkflowStepLike as WorkflowStepRunner,
+} from "../types/workflows";
 
 export const COMMUNITY_SUMMARIZE_BATCH_SIZE = 5;
 export const LABEL_PROPAGATION_MAX_ITERATIONS = 20;
@@ -16,11 +23,6 @@ const D1_MAX_IN_PARAMS = 90;
 const D1_BATCH_STATEMENT_LIMIT = 50;
 const MAX_PROMPT_ENTITIES = 50;
 const MAX_PROMPT_FACTS = 80;
-
-export type BuildCommunitiesParams = {
-  tenantId: string;
-  groupId: string;
-};
 
 export type ClusterGraphResult = {
   communityUuids: string[];
@@ -39,16 +41,12 @@ export type BuildCommunitiesResult = {
   summarizedCount: number;
 };
 
-export interface WorkflowStepRunner {
-  do<T extends Rpc.Serializable<T>>(name: string, callback: () => Promise<T>): Promise<T>;
-}
-
 export interface BuildCommunitiesPipelineDeps {
   db: D1Database;
   vectorize: TenantVectorizeClient;
   extraction: ExtractionProvider;
   embedding: EmbeddingProvider;
-  step: WorkflowStepRunner;
+  step: WorkflowStepLike;
   now?: () => Date;
 }
 

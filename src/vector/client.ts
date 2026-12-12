@@ -11,7 +11,7 @@ import {
   MAX_VECTOR_ID_BYTES,
   MAX_VECTORIZE_BATCH_SIZE,
   VECTOR_DIMENSIONS,
-} from "./mock";
+} from "./constants";
 
 export { MAX_VECTOR_ID_BYTES, MAX_VECTORIZE_BATCH_SIZE, VECTOR_DIMENSIONS };
 

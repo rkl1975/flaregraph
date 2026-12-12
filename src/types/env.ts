@@ -1,4 +1,4 @@
-import type { AddEpisodeParams } from "../workflows/add-episode";
+import type { AddEpisodeParams, BuildCommunitiesParams, ReembedGraphParams } from "./workflows";
 
 type WidenStrings<T> = {
   [K in keyof T]: T[K] extends string ? string : T[K];
@@ -17,9 +17,23 @@ export interface RuntimeSecrets {
   OPENAI_API_KEY?: string;
   OPENAI_COMPAT_API_KEY?: string;
   TYPESAFE_API_KEY?: string;
-  FEATURE_INGEST_QUEUE?: string;
-  INGEST_QUEUE?: Queue<AddEpisodeParams>;
+}
+
+export interface TestEnvBindings {
   TEST_MIGRATIONS?: TestD1Migration[];
 }
 
-export type AppEnv = WidenStrings<Cloudflare.Env> & RuntimeSecrets;
+export interface TypedWorkflowAndQueueBindings {
+  INGEST_QUEUE?: Queue<AddEpisodeParams>;
+  ADD_EPISODE_WORKFLOW?: Workflow<AddEpisodeParams>;
+  BUILD_COMMUNITIES_WORKFLOW?: Workflow<BuildCommunitiesParams>;
+  REEMBED_GRAPH_WORKFLOW?: Workflow<ReembedGraphParams>;
+}
+
+export type AppEnv = Omit<
+  WidenStrings<Cloudflare.Env>,
+  "INGEST_QUEUE" | "ADD_EPISODE_WORKFLOW" | "BUILD_COMMUNITIES_WORKFLOW" | "REEMBED_GRAPH_WORKFLOW"
+> &
+  TypedWorkflowAndQueueBindings &
+  RuntimeSecrets &
+  TestEnvBindings;
