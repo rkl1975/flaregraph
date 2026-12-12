@@ -1,0 +1,8 @@
+# Require repository owner review on CI, invariants, migrations, and governance files
+/.github/ @rkl1975
+/scripts/ @rkl1975
+/migrations/ @rkl1975
+/wrangler.jsonc @rkl1975
+/.factory.toml @rkl1975
+/.gitleaksignore @rkl1975
+/docs/adr/ @rkl1975
