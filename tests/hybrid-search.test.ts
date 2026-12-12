@@ -5,7 +5,7 @@ import type { EmbeddingProvider } from "../src/ai/embeddings";
 import { type AuthContext, AuthError } from "../src/auth/keys";
 import {
   computeRrfScore,
-  type SearchFactsInput,
+  type HybridSearchFactsParams,
   searchMemoryFacts,
   searchNodes,
 } from "../src/search/hybrid";
@@ -745,7 +745,7 @@ describe("M3 S3.4 RRF hybrid search (searchMemoryFacts & searchNodes)", () => {
       expect(defaultFacts).toHaveLength(10);
 
       // Requested 100 is hard-capped at 50 (with topK=30 + limit=30, unique union <= 60, capped at 50)
-      const cappedFactsInput: SearchFactsInput = { query: "capprobe", maxFacts: 100 };
+      const cappedFactsInput: HybridSearchFactsParams = { query: "capprobe", maxFacts: 100 };
       const cappedFacts = await searchMemoryFacts(
         { db: testEnv.DB, vectorize, embedding },
         authCap,
