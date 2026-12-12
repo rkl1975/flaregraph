@@ -23,22 +23,22 @@ npm run deploy:local    # Deploy Worker using gitignored wrangler.local.jsonc
 
 ### `src/`
 - `src/index.ts`: Worker entrypoint (`fetch`, `queue`, `scheduled`, Workflow class exports, unauthenticated `GET /health`).
-- `src/routes/`: Hono REST route handlers (`core.ts`, `synthesis.ts`, `admin.ts`).
+- `src/routes/`: Hono REST route handlers (`core.ts`, `synthesis.ts`, `admin.ts`) and shared route helpers (`_shared.ts`).
 - `src/mcp/`: Stateless Streamable HTTP MCP server (`server.ts`) and 15 tool bindings (`tools.ts`).
-- `src/services/`: Shared domain services (`graphiti.ts`) invoked by both REST and MCP.
+- `src/services/`: Acyclic shared domain services invoked by both REST and MCP (`errors.ts` <- `runtime.ts` <- `groups.ts` <- `episodes.ts`, `search.ts`, `synthesis.ts`, `admin.ts`, `clear.ts`, `import.ts` <- `graphiti.ts` thin barrel re-export).
 - `src/schemas/`: Zod input/request validation schemas and identifier/payload bounds (`graphiti.ts`).
-- `src/types/`: `AppEnv` extending generated `Cloudflare.Env` with runtime secrets (`env.ts`).
-- `src/config/`: Feature-flag parser (`flags.ts`: `isFeatureFlagEnabled`).
+- `src/types/`: Worker environment bindings (`env.ts`: `AppEnv` extending generated `Cloudflare.Env`) and shared workflow payload/step types (`workflows.ts`).
+- `src/config/`: Feature-flag parser (`flags.ts`: `isFeatureFlagEnabled`) and typed environment/numeric config parsers (`env.ts`).
 - `src/observability/`: Structured JSON logger and deterministic secret redaction (`logger.ts`).
 - `src/workflows/`: Durable Workflows (`add-episode.ts`, `build-communities.ts`, `reembed-graph.ts`), queue consumer (`ingest-queue.ts`), and cron scheduler (`scheduled-communities.ts`).
 - `src/graph/`: Entity resolution, bi-temporal edge invalidation, triplets, and sagas.
 - `src/search/`: Hybrid RRF search (`hybrid.ts`), FTS5 sanitizer (`fts.ts`), cycle-safe recursive CTE traversal (`traversal.ts`), and BGE/MMR reranking (`rerank.ts`).
-- `src/ai/`: 3-slot pluggable AI adapters (`provider.ts`, `extraction.ts`, `embeddings.ts`, `decisions.ts`, `ssrf.ts`; embeddings are strictly 768-dim).
-- `src/auth/`: Keyed `HMAC-SHA256` `fg_` API key hashing and verification (`keys.ts`).
+- `src/ai/`: 3-slot pluggable AI adapters (`errors.ts`, `provider.ts`, `extraction.ts`, `embeddings.ts`, `decisions.ts`, `ssrf.ts`; embeddings are strictly 768-dim).
+- `src/auth/`: Keyed `HMAC-SHA256` `fg_` API key hashing and verification (`keys.ts`) and transport-agnostic scope/auth guards (`scopes.ts`).
 - `src/middleware/`: Auth/Cloudflare Access JWKS verification (`auth.ts`) and structured request logging (`logging.ts`).
 - `src/security/`: Two-phase `confirm_token` (`fgct_`, `confirm-token.ts`) and ingest secret/group hygiene (`ingest-hygiene.ts`).
-- `src/db/`: D1 repositories for tenants (`tenants.ts`) and `ingestion_dlq` (`dlq.ts`).
-- `src/vector/`: 768-dim Vectorize client (`client.ts`) and offline `MockVectorize` (`mock.ts`).
+- `src/db/`: Canonical D1 row interfaces (`types.ts`), D1 chunking/batch helpers (`batch.ts`), and D1 repositories for tenants (`tenants.ts`) and `ingestion_dlq` (`dlq.ts`).
+- `src/vector/`: Shared 768-dim vector constants (`constants.ts`), Vectorize client (`client.ts`), and offline `MockVectorize` (`mock.ts`).
 
 ### `tests/`, `migrations/`, `scripts/`, `docs/`
 - `tests/`: Offline Miniflare Vitest suite (`*.test.ts`, `workflows/`, `security/`, `e2e/mcp-rest-parity.test.ts`, `helpers/`).
@@ -59,9 +59,9 @@ Run `npm run verify:fast` (or `npm run invariants`) before every commit. The rat
 
 ## Architecture & Testing Rules
 
-- **Shared Domain Services**: Both REST routes (`src/routes/*`) and MCP tools (`src/mcp/tools.ts`) delegate to `src/services/graphiti.ts` so auth, tenant/group isolation, secret hygiene, and two-phase `confirm_token` guardrails stay identical across transports.
+- **Shared Domain Services**: Both REST routes (`src/routes/*`) and MCP tools (`src/mcp/tools.ts`) delegate to `src/services/*` (re-exported via `src/services/graphiti.ts`, with unified error mapping in `src/services/errors.ts`) so auth, tenant/group isolation, secret hygiene, and two-phase `confirm_token` guardrails stay identical across transports.
 - **REST-Only vs MCP Parity Surface**: FlareGraph exposes 24 `/v1/*` routes + `GET /health`. Fifteen routes have 1:1 MCP tool parity; 9 routes are intentionally REST-only: `POST /v1/episodes/batch`, `GET /v1/communities`, and the 7 `/v1/admin/*` operational routes (`tenants`, `keys`, `keys/:id/revoke`, `dlq`, `dlq/:id/replay`, `import`, `reembed`).
-- **Adding an MCP Tool**: Implement or reuse the domain service in `src/services/graphiti.ts`, add the tool name to `GRAPHITI_MCP_TOOL_NAMES` and register its schema/handler in `src/mcp/tools.ts`, update `tests/mcp.test.ts` and `tests/e2e/mcp-rest-parity.test.ts`, and document it in `docs/reference/api-and-mcp.md`.
+- **Adding an MCP Tool**: Implement or reuse the domain service in the appropriate `src/services/*.ts` module and re-export it from `src/services/graphiti.ts`, add the tool name to `GRAPHITI_MCP_TOOL_NAMES` and register its schema/handler in `src/mcp/tools.ts`, update `tests/mcp.test.ts` and `tests/e2e/mcp-rest-parity.test.ts`, and document it in `docs/reference/api-and-mcp.md`.
 - **Test Harness Overrides (`vitest.config.ts`)**: Vitest runs offline in Miniflare (`remoteBindings: false`) and overrides `FEATURE_INGEST_QUEUE: "false"` (using direct workflow dispatch instead of queue buffering unless a test opts in) plus `CF_ACCESS_ENABLED: "false"`, `TEST_MIGRATIONS`, and synthetic test secrets.
 
 ## Do Not Read (Token Budget)

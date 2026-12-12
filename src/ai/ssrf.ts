@@ -1,5 +1,5 @@
 import type { AppEnv } from "../types/env";
-import { AIProviderError } from "./provider";
+import { AIProviderError } from "./errors";
 
 export const DEFAULT_ALLOWED_AI_HOSTS = [
   "generativelanguage.googleapis.com",
