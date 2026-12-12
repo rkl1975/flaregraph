@@ -1,10 +1,12 @@
 # `flaregraph` Setup & Deployment Runbook
 
-This 3-pass runbook provisions, deploys, and bootstraps `flaregraph` on Cloudflare Workers, D1, Vectorize, Workflows, and Workers AI.
+This 3-pass runbook provisions, deploys, and bootstraps `flaregraph` on Cloudflare Workers Paid, D1, Vectorize, Queues, Workflows, and Workers AI / Gemini.
+
+For Day-2 operations (account pinning, token blast radius, Vectorize metadata checks, Zero Trust `/health` bypass, WAF, token rotation, live tail, and DLQ replay), see [`docs/runbooks/03-cloudflare-deploy-and-troubleshooting.md`](03-cloudflare-deploy-and-troubleshooting.md).
 
 ---
 
-## Pass 1: Prerequisites & Secrets Preparation
+## Pass 1: Prerequisites, Local Config & Secrets Preparation
 
 ### 1. Local Toolchain & Dependencies
 
@@ -12,7 +14,7 @@ Ensure you have:
 - **Node.js 22+** and **npm**
 - **Python 3** (for `scripts/lint-invariants.py`)
 - **OpenSSL** (`openssl rand`) for generating cryptographically random secrets
-- A **Cloudflare account** authenticated with Wrangler (`npx wrangler login`)
+- A **Cloudflare Workers Paid ($5/month)** account authenticated with Wrangler (`npx wrangler login`)
 
 Install dependencies and run the offline verification suite before touching cloud resources:
 
@@ -24,7 +26,25 @@ npm run invariants
 npm test
 ```
 
-### 2. Generate Required Platform Secrets
+### 2. Create Gitignored `wrangler.local.jsonc`
+
+Tracked `wrangler.jsonc` is a public open-source template: it keeps `<REPLACE_WITH_D1_ID>` / `<REPLACE_WITH_STAGING_D1_ID>` placeholders, `CF_ACCESS_ENABLED: "false"`, empty `CF_ACCESS_AUD` / `CF_ACCESS_TEAM_DOMAIN`, and zero `account_id` or `routes` entries.
+
+Copy the template once to a gitignored local config before provisioning:
+
+```bash
+cp wrangler.jsonc wrangler.local.jsonc
+```
+
+Paste **all** environment-specific values exclusively into `wrangler.local.jsonc` (never into tracked `wrangler.jsonc`):
+- Top-level `"account_id"` (and optionally `env.staging.account_id` if staging lives in a separate Cloudflare account)
+- Real D1 `database_id` values (`d1_databases[0].database_id` and `env.staging.d1_databases[0].database_id`)
+- Custom domain `"routes"` entries (`custom_domain: true`)
+- Cloudflare Access `"CF_ACCESS_ENABLED"`, `"CF_ACCESS_TEAM_DOMAIN"`, and `"CF_ACCESS_AUD"`
+
+Every provisioning, migration, secret, local dev, and deploy command below targets `-c wrangler.local.jsonc` (or the `npm run dev:local` / `npm run deploy:local` convenience scripts).
+
+### 3. Generate Required Platform Secrets
 
 `flaregraph` requires three platform secrets at runtime. All three fail closed (`503 server_misconfigured`) if unset:
 
@@ -40,14 +60,14 @@ openssl rand -base64 32   # API_KEY_PEPPER
 openssl rand -base64 32   # CONFIRM_TOKEN_SECRET
 ```
 
-### 3. Optional AI Provider Secrets
+### 4. Optional AI Provider Secrets
 
 `wrangler.jsonc` defaults to:
 - `DEFAULT_EXTRACTION_PROVIDER`: `"gemini"` (`gemini-3.5-flash-lite`)
 - `DEFAULT_DECISION_PROVIDER`: `"gemini"` (`gemini-decision-1`)
 - `DEFAULT_EMBEDDING_PROVIDER`: `"gemini"` (`gemini-embedding-001`, truncated to 768 dims)
 
-Depending on which providers you enable globally in `wrangler.jsonc` or per tenant (`llm_provider`, `embedding_provider`, `decision_provider`), prepare the corresponding API keys:
+Depending on which providers you enable globally in `wrangler.local.jsonc` or per tenant (`llm_provider`, `embedding_provider`, `decision_provider`), prepare the corresponding API keys:
 
 | Secret Name | Used When Provider Is | Notes |
 | :--- | :--- | :--- |
@@ -56,7 +76,7 @@ Depending on which providers you enable globally in `wrangler.jsonc` or per tena
 | `TYPESAFE_API_KEY` | `jev` (decision provider via `@typesafe-ai/sdk`) | Uses `JEV_DECISION_MODEL` |
 | `OPENAI_COMPAT_API_KEY` | `openai-compat` (extraction provider) | Requires `OPENAI_COMPAT_BASE_URL`, `OPENAI_COMPAT_MODEL`, and host listed in `ALLOWED_AI_HOSTS` |
 
-> **100% Free-Tier Workers AI Mode ($0 AI spend):** To run without any external AI API key, set `"DEFAULT_EXTRACTION_PROVIDER": "workers-ai"`, `"DEFAULT_DECISION_PROVIDER": "workers-ai"`, and `"DEFAULT_EMBEDDING_PROVIDER": "workers-ai"` in `wrangler.jsonc` `vars` (and `env.staging.vars` to preserve staging parity). Extraction will use `CLOUDFLARE_AI_EXTRACTION_MODEL` (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`), decisions will use `CLOUDFLARE_AI_DECISION_MODEL` (`@cf/meta/llama-4-scout-17b-16e-instruct`), and embeddings will use `CLOUDFLARE_AI_EMBEDDING_MODEL` (`@cf/baai/bge-base-en-v1.5`).
+> **Cloudflare-hosted Workers AI mode (10,000 Neurons/day free allowance, then billed per Neuron):** To run without any external AI API key, set `"DEFAULT_EXTRACTION_PROVIDER": "workers-ai"`, `"DEFAULT_DECISION_PROVIDER": "workers-ai"`, and `"DEFAULT_EMBEDDING_PROVIDER": "workers-ai"` in `wrangler.local.jsonc` `vars` (and `env.staging.vars` to preserve staging parity). Extraction will use `CLOUDFLARE_AI_EXTRACTION_MODEL` (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`), decisions will use `CLOUDFLARE_AI_DECISION_MODEL` (`@cf/meta/llama-4-scout-17b-16e-instruct`), and embeddings will use `CLOUDFLARE_AI_EMBEDDING_MODEL` (`@cf/baai/bge-base-en-v1.5`).
 
 ---
 
@@ -67,34 +87,45 @@ Depending on which providers you enable globally in `wrangler.jsonc` or per tena
 #### 1.1 Create D1 Database
 
 ```bash
-npx wrangler d1 create flaregraph-db
+npx wrangler d1 create flaregraph-db -c wrangler.local.jsonc
 ```
 
-Copy the returned `database_id` into `wrangler.jsonc` under `d1_databases[0].database_id`, replacing `<REPLACE_WITH_D1_ID>`.
+Copy the returned `database_id` into gitignored `wrangler.local.jsonc` under `d1_databases[0].database_id`, replacing `<REPLACE_WITH_D1_ID>`. Also configure your custom production domain route in `wrangler.local.jsonc` (production sets `"workers_dev": false` and `"preview_urls": false`):
+
+```jsonc
+"account_id": "<YOUR_CLOUDFLARE_ACCOUNT_ID>",
+"workers_dev": false,
+"preview_urls": false,
+"routes": [
+  { "pattern": "flaregraph.yourdomain.com", "custom_domain": true }
+]
+```
 
 #### 1.2 Create 768-Dim Cosine Vectorize Index & Metadata Indexes
 
-`flaregraph` standardizes on 768-dimension cosine embeddings across `workers-ai`, `gemini`, and `openai`. Create the index and all three metadata indexes required for scoped queries (`tenant_id`, `group_id`, `kind`):
+`flaregraph` standardizes on 768-dimension cosine embeddings across `workers-ai`, `gemini`, and `openai`. Create the index and all three metadata indexes **before** ingesting any vectors so scoped queries (`tenant_id`, `group_id`, `kind`) work immediately:
 
 ```bash
-npx wrangler vectorize create flaregraph-vec --dimensions=768 --metric=cosine
-npx wrangler vectorize create-metadata-index flaregraph-vec --property-name=tenant_id --type=string
-npx wrangler vectorize create-metadata-index flaregraph-vec --property-name=group_id --type=string
-npx wrangler vectorize create-metadata-index flaregraph-vec --property-name=kind --type=string
+npx wrangler vectorize create flaregraph-vec --dimensions=768 --metric=cosine -c wrangler.local.jsonc
+npx wrangler vectorize create-metadata-index flaregraph-vec --property-name=tenant_id --type=string -c wrangler.local.jsonc
+npx wrangler vectorize create-metadata-index flaregraph-vec --property-name=group_id --type=string -c wrangler.local.jsonc
+npx wrangler vectorize create-metadata-index flaregraph-vec --property-name=kind --type=string -c wrangler.local.jsonc
 ```
 
 #### 1.2.1 Create Cloudflare Queues (Ingest Buffer + DLQ)
 
 ```bash
-npx wrangler queues create flaregraph-ingest
-npx wrangler queues create flaregraph-ingest-dlq
+npx wrangler queues create flaregraph-ingest -c wrangler.local.jsonc
+npx wrangler queues create flaregraph-ingest-dlq -c wrangler.local.jsonc
 ```
 
-#### 1.3 Regenerate Types & Apply D1 Migrations
+#### 1.3 Refresh Binding Types & Apply D1 Migrations
+
+Always run `npm run types` (which wraps `wrangler types --include-runtime=false`) so you only update binding types without regenerating the 17k-line runtime types file:
 
 ```bash
-npx wrangler types
-npx wrangler d1 migrations apply flaregraph-db --remote
+npm run types
+npx wrangler d1 migrations apply flaregraph-db --remote -c wrangler.local.jsonc
 ```
 
 #### 1.4 Upload Worker Secrets
@@ -102,81 +133,92 @@ npx wrangler d1 migrations apply flaregraph-db --remote
 Upload the three required secrets and any AI provider keys you use:
 
 ```bash
-npx wrangler secret put BOOTSTRAP_ADMIN_TOKEN
-npx wrangler secret put API_KEY_PEPPER
-npx wrangler secret put CONFIRM_TOKEN_SECRET
+npx wrangler secret put BOOTSTRAP_ADMIN_TOKEN -c wrangler.local.jsonc
+npx wrangler secret put API_KEY_PEPPER -c wrangler.local.jsonc
+npx wrangler secret put CONFIRM_TOKEN_SECRET -c wrangler.local.jsonc
 
 # Optional AI provider secrets (upload whichever providers you enable)
-npx wrangler secret put GEMINI_API_KEY
-# npx wrangler secret put OPENAI_API_KEY
-# npx wrangler secret put TYPESAFE_API_KEY
-# npx wrangler secret put OPENAI_COMPAT_API_KEY
+npx wrangler secret put GEMINI_API_KEY -c wrangler.local.jsonc
+# npx wrangler secret put OPENAI_API_KEY -c wrangler.local.jsonc
+# npx wrangler secret put TYPESAFE_API_KEY -c wrangler.local.jsonc
+# npx wrangler secret put OPENAI_COMPAT_API_KEY -c wrangler.local.jsonc
 ```
 
-#### 1.5 Deploy Production Worker
+#### 1.5 Local Dev & Deploy Production Worker
+
+Run locally against `wrangler.local.jsonc`:
 
 ```bash
-npx wrangler deploy
+npm run dev:local
+# Equivalent: npx wrangler dev -c wrangler.local.jsonc
+```
+
+Deploy production:
+
+```bash
+npm run deploy:local
+# Equivalent: npx wrangler deploy -c wrangler.local.jsonc
 ```
 
 ### 2. Staging Environment (`--env staging`)
 
 `wrangler.jsonc` defines an isolated `env.staging` (`name: "flaregraph-staging"`) with matching binding keys (`DB`, `VECTORIZE`, `AI`, `INGEST_QUEUE`, `ADD_EPISODE_WORKFLOW`, `BUILD_COMMUNITIES_WORKFLOW`, `REEMBED_GRAPH_WORKFLOW`) and `-staging` workflow/queue names. Keeping `vars` keys, bindings, queues, and triggers identical between top-level and `env.staging` is enforced by `scripts/lint-invariants.py`.
 
-1. Create the staging D1 database and update `env.staging.d1_databases[0].database_id` (replacing `<REPLACE_WITH_STAGING_D1_ID>`):
+1. Create the staging D1 database and paste the returned `database_id` into `wrangler.local.jsonc` under `env.staging.d1_databases[0].database_id` (replacing `<REPLACE_WITH_STAGING_D1_ID>`):
 
 ```bash
-npx wrangler d1 create flaregraph-db-staging
+npx wrangler d1 create flaregraph-db-staging -c wrangler.local.jsonc
 ```
+
+If staging uses a custom domain with Cloudflare Access, add a custom route under `env.staging.routes` and set `env.staging.workers_dev` to `false` in `wrangler.local.jsonc`.
 
 2. Create the staging 768-dim cosine Vectorize index and metadata indexes:
 
 ```bash
-npx wrangler vectorize create flaregraph-vec-staging --dimensions=768 --metric=cosine
-npx wrangler vectorize create-metadata-index flaregraph-vec-staging --property-name=tenant_id --type=string
-npx wrangler vectorize create-metadata-index flaregraph-vec-staging --property-name=group_id --type=string
-npx wrangler vectorize create-metadata-index flaregraph-vec-staging --property-name=kind --type=string
+npx wrangler vectorize create flaregraph-vec-staging --dimensions=768 --metric=cosine -c wrangler.local.jsonc
+npx wrangler vectorize create-metadata-index flaregraph-vec-staging --property-name=tenant_id --type=string -c wrangler.local.jsonc
+npx wrangler vectorize create-metadata-index flaregraph-vec-staging --property-name=group_id --type=string -c wrangler.local.jsonc
+npx wrangler vectorize create-metadata-index flaregraph-vec-staging --property-name=kind --type=string -c wrangler.local.jsonc
 ```
 
 2.1. Create the staging Cloudflare Queues:
 
 ```bash
-npx wrangler queues create flaregraph-ingest-staging
-npx wrangler queues create flaregraph-ingest-dlq-staging
+npx wrangler queues create flaregraph-ingest-staging -c wrangler.local.jsonc
+npx wrangler queues create flaregraph-ingest-dlq-staging -c wrangler.local.jsonc
 ```
 
 3. Apply migrations, upload staging secrets, and deploy staging:
 
 ```bash
-npx wrangler d1 migrations apply flaregraph-db-staging --env staging --remote
+npx wrangler d1 migrations apply flaregraph-db-staging --env staging --remote -c wrangler.local.jsonc
 
-npx wrangler secret put BOOTSTRAP_ADMIN_TOKEN --env staging
-npx wrangler secret put API_KEY_PEPPER --env staging
-npx wrangler secret put CONFIRM_TOKEN_SECRET --env staging
-npx wrangler secret put GEMINI_API_KEY --env staging
+npx wrangler secret put BOOTSTRAP_ADMIN_TOKEN --env staging -c wrangler.local.jsonc
+npx wrangler secret put API_KEY_PEPPER --env staging -c wrangler.local.jsonc
+npx wrangler secret put CONFIRM_TOKEN_SECRET --env staging -c wrangler.local.jsonc
+npx wrangler secret put GEMINI_API_KEY --env staging -c wrangler.local.jsonc
 
-npx wrangler deploy --env staging
+npx wrangler deploy --env staging -c wrangler.local.jsonc
 ```
 
-4. Run the smoke test script against your deployed Worker:
+4. After bootstrapping your tenant and minting a dedicated least-privilege smoke-test `fg_` key in Pass 3 (step 3.1), run the smoke test script against your deployed Worker (never pass `BOOTSTRAP_ADMIN_TOKEN` to smoke probes):
 
 ```bash
-WORKER_URL="https://flaregraph-staging.<your-subdomain>.workers.dev" \
-  API_KEY="$BOOTSTRAP_ADMIN_TOKEN" \
-  TENANT_ID="personal" \
+WORKER_URL="https://flaregraph-staging.yourdomain.com" \
+  API_KEY="${SMOKE_TEST_API_KEY}" \
   bash scripts/smoke-test.sh
 ```
 
-*(Create the `"personal"` tenant in Pass 3 before running authenticated checks on `/v1/status`.)*
+*(If Cloudflare Access protects the target hostname, also export `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` before invoking `scripts/smoke-test.sh`.)*
 
 ---
 
 ## Pass 3: Bootstrap Tenant, Scoped Keys, Optional Access & MCP Clients
 
-Set your Worker URL and bootstrap token in your shell session:
+Set your custom domain Worker URL and bootstrap token in your shell session:
 
 ```bash
-export WORKER_URL="https://flaregraph.<your-subdomain>.workers.dev"
+export WORKER_URL="https://flaregraph.yourdomain.com"
 export BOOTSTRAP_ADMIN_TOKEN="<your-bootstrap-admin-token>"
 ```
 
@@ -216,6 +258,7 @@ curl -fsS -X POST "${WORKER_URL}/v1/admin/keys" \
   -H "Content-Type: application/json" \
   -d '{
     "tenant_id": "personal",
+    "label": "tenant-admin",
     "scopes": ["read", "write", "admin"],
     "allowed_group_ids": null
   }'
@@ -226,12 +269,29 @@ curl -fsS -X POST "${WORKER_URL}/v1/admin/keys" \
   -H "Content-Type: application/json" \
   -d '{
     "tenant_id": "personal",
+    "label": "mcp-agent-main",
     "scopes": ["read", "write"],
     "allowed_group_ids": ["main"]
   }'
 ```
 
-Verify the minted key against `/v1/status`:
+#### 3.1 Mint Dedicated Least-Privilege Smoke-Test Key
+
+For manual and CI deploy smoke probes (`SMOKE_TEST_API_KEY`), mint a dedicated `fg_` `read`-only key with `allowed_group_ids: []` so a leaked CI smoke key cannot read or write any tenant graph data:
+
+```bash
+curl -fsS -X POST "${WORKER_URL}/v1/admin/keys" \
+  -H "Authorization: Bearer ${BOOTSTRAP_ADMIN_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "tenant_id": "personal",
+    "label": "ci-smoke-probe",
+    "scopes": ["read"],
+    "allowed_group_ids": []
+  }'
+```
+
+Verify your tenant agent key against `/v1/status`:
 
 ```bash
 export FLAREGRAPH_API_KEY="fg_<key_id>_<secret>"
@@ -240,7 +300,9 @@ curl -fsS "${WORKER_URL}/v1/status" \
   -H "Authorization: Bearer ${FLAREGRAPH_API_KEY}"
 ```
 
-### 3.1 Optional: Register Canonical Project `group_id`s
+*(Note: `allowed_group_ids: []` permits authenticated MCP handshake / `tools/list` probes while denying group-scoped data reads with `403 group_forbidden`. If you run a legacy `/v1/status`-only check that expects `200`, scope a dedicated read-only key to an empty synthetic group such as `["smoke"]`.)*
+
+### 3.2 Optional: Register Canonical Project `group_id`s
 
 Registering at least one group in D1 enables strict `group_id` validation for your tenant: any `add_memory` or `add_triplet` targeting an unregistered `group_id` fails with `400 unknown_group` and returns the valid list so agents self-correct without rotating API keys.
 
@@ -258,9 +320,9 @@ You can also register new projects at any time from MCP clients using the `regis
 
 For production deployments exposed on a custom domain, enable Cloudflare Access JWT verification in addition to Bearer API keys:
 
-1. Attach a custom route/domain to your Worker in the Cloudflare dashboard.
-2. Create a **Cloudflare Access Self-Hosted Application** protecting that hostname, plus a **Service Token** (`CF-Access-Client-Id` / `CF-Access-Client-Secret`) for non-browser MCP and CLI clients.
-3. Update `wrangler.jsonc` (top-level and/or `env.staging` while preserving `vars` key parity):
+1. Attach a custom route/domain to your Worker in `wrangler.local.jsonc` and in the Cloudflare dashboard.
+2. Create a **Cloudflare Access Self-Hosted Application** protecting that hostname, plus a **Service Token** (`CF-Access-Client-Id` / `CF-Access-Client-Secret`) for non-browser MCP and CLI clients, and a separate **Bypass** application for `/health` (see [`docs/runbooks/03-cloudflare-deploy-and-troubleshooting.md`](03-cloudflare-deploy-and-troubleshooting.md#3-zero-trust-access-health-bypass--waf-guardrails)).
+3. Update gitignored `wrangler.local.jsonc` (top-level and/or `env.staging` while preserving `vars` key parity):
    - Set `"workers_dev": false` (mandatory whenever `CF_ACCESS_ENABLED` is `"true"`; enforced by `scripts/lint-invariants.py` so the Access policy cannot be bypassed via `*.workers.dev`).
    - Set `"CF_ACCESS_ENABLED": "true"`.
    - Set `"CF_ACCESS_TEAM_DOMAIN": "<your-team>.cloudflareaccess.com"`.
@@ -269,7 +331,8 @@ For production deployments exposed on a custom domain, enable Cloudflare Access 
 
 ```bash
 npm run invariants
-npx wrangler deploy
+npm run deploy:local
+# Equivalent: npx wrangler deploy -c wrangler.local.jsonc
 ```
 
 When enabled, the Worker verifies the `Cf-Access-Jwt-Assertion` RS256 JWT against `https://<CF_ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs` before checking the `Authorization: Bearer` token.
@@ -302,7 +365,7 @@ Example MCP client JSON configuration (for Streamable HTTP-capable clients):
   "mcpServers": {
     "flaregraph": {
       "type": "http",
-      "url": "https://flaregraph.<your-subdomain>.workers.dev/mcp",
+      "url": "https://flaregraph.yourdomain.com/mcp",
       "headers": {
         "Authorization": "Bearer fg_<key_id>_<secret>",
         "Accept": "application/json, text/event-stream"
@@ -313,3 +376,50 @@ Example MCP client JSON configuration (for Streamable HTTP-capable clients):
 ```
 
 If Cloudflare Access is enabled, add `"CF-Access-Client-Id"` and `"CF-Access-Client-Secret"` to `"headers"`.
+
+---
+
+## Pass 4: GitHub Actions CI Deploy Configuration
+
+Automated deployments in `.github/workflows/deploy.yml` use GitHub Environments (`staging` and `production`) to isolate credentials and branch approvals while keeping real Wrangler configuration out of Git.
+
+### 1. Repository-Level Variable
+
+Under **Settings -> Secrets and variables -> Actions -> Variables (Repository)**:
+
+| Variable | Value | Purpose |
+| :--- | :--- | :--- |
+| `vars.CF_DEPLOY_ENABLED` | `"true"` | Master toggle enabling automated deploys (manual `workflow_dispatch` runs remain available when unset or `"false"`). |
+
+### 2. Environment-Scoped Secrets & Variables (`staging` and `production`)
+
+Configure the following **exclusively inside each GitHub Environment** (**Settings -> Environments -> `staging`** and **`production`**). **Delete any repository-level copies** of these secrets so an unapproved branch or workflow run cannot access deployment or smoke-test credentials.
+
+**Environment-scoped Secrets:**
+
+| Secret Name | Purpose |
+| :--- | :--- |
+| `CLOUDFLARE_API_TOKEN` | Scoped Cloudflare API token authorized to deploy the target Worker, apply D1 migrations, and trigger `wrangler rollback`. |
+| `CLOUDFLARE_ACCOUNT_ID` | Target Cloudflare account ID for that environment. |
+| `WRANGLER_LOCAL_JSONC` | Full contents of the environment's `wrangler.local.jsonc` (real D1 IDs, custom routes, Access AUD/team domain) materialized transiently during CI deploy. |
+| `SMOKE_TEST_API_KEY` | Dedicated least-privilege `fg_` `read` key (`scopes: ["read"]`, `allowed_group_ids: []`) minted in Pass 3 step 3.1. Never use `BOOTSTRAP_ADMIN_TOKEN`. |
+| `SMOKE_CF_ACCESS_CLIENT_ID` | Cloudflare Access Service Token client ID for post-deploy probes (when Access is enabled for that environment). |
+| `SMOKE_CF_ACCESS_CLIENT_SECRET` | Cloudflare Access Service Token client secret for post-deploy probes. |
+
+**Environment-scoped Variables:**
+
+| Variable Name | Example / Value | Purpose |
+| :--- | :--- | :--- |
+| `vars.WORKER_URL` | `https://flaregraph.yourdomain.com` (prod) / `https://flaregraph-staging.yourdomain.com` (staging) | Explicit post-deploy smoke/health probe base URL (required when `workers_dev: false` with custom domains). |
+| `vars.SMOKE_ACCESS_REQUIRED` | `"true"` or `"false"` | Signals whether the post-deploy smoke probe must enforce Cloudflare Access headers (`SMOKE_CF_ACCESS_CLIENT_ID` / `SMOKE_CF_ACCESS_CLIENT_SECRET`) and fail closed if missing. |
+
+### 3. GitHub Environment Branch Protection & Reviewers
+
+Configure deployment branch policies in **Settings -> Environments**:
+
+| GitHub Environment | Allowed Branches | Protection Rules |
+| :--- | :--- | :--- |
+| `staging` | `staging`, `main` | Restricted to selected branches (`staging`, `main`). |
+| `production` | `main` | Restricted to `main` only **plus** at least one **Required reviewer** before deployment executes. |
+
+> **Shared-account blast-radius note:** If `staging` and `production` share a single Cloudflare account (`CLOUDFLARE_ACCOUNT_ID`), a Cloudflare API token with account-wide Workers/D1/Vectorize/Queues edit permissions can technically modify both environments. Restrict the `staging` token as tightly as Cloudflare permissions allow, or isolate `staging` and `production` into separate Cloudflare accounts for hard blast-radius separation. See [`docs/runbooks/03-cloudflare-deploy-and-troubleshooting.md`](03-cloudflare-deploy-and-troubleshooting.md#1-account-pinning--shared-account-blast-radius) for details.
