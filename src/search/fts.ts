@@ -1,5 +1,8 @@
 import { type AuthContext, AuthError, resolveReadableGroupIds } from "../auth/keys";
-import { type EdgeRecord, resolveTargetTenantId } from "../db/tenants";
+import { resolveTargetTenantId } from "../db/tenants";
+import type { EdgeRecord, EntityRecord } from "../db/types";
+
+export type { EntityRecord } from "../db/types";
 
 export const DEFAULT_FTS_MAX_TOKENS = 16;
 export const DEFAULT_FTS_LIMIT = 30;
@@ -8,20 +11,6 @@ export const MAX_FTS_LIMIT = 100;
 const FTS5_OPERATOR_KEYWORDS = new Set(["AND", "OR", "NOT", "NEAR"]);
 const TOKEN_PATTERN = /[\p{L}\p{N}_]+/gu;
 const PURE_UNDERSCORE_PATTERN = /^_+$/;
-
-export interface EntityRecord {
-  tenant_id: string;
-  uuid: string;
-  group_id: string;
-  name: string;
-  normalized_name: string;
-  labels: string;
-  summary: string;
-  text_sha256: string;
-  attributes: string | null;
-  created_at: string;
-  updated_at: string;
-}
 
 export interface EntityFtsHit extends EntityRecord {
   bm25_score: number;

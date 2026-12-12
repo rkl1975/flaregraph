@@ -2,6 +2,7 @@ import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloud
 import type { EmbeddingProvider } from "../ai/embeddings";
 import { resolveAIProviders } from "../ai/provider";
 import { assertUtf8MaxBytes, MAX_IDENTIFIER_BYTES, sha256Hex } from "../auth/keys";
+import { runD1Batches } from "../db/batch";
 import { getTenantById } from "../db/tenants";
 import { createLogger } from "../observability/logger";
 import type { AppEnv } from "../types/env";
@@ -16,7 +17,6 @@ export type {
 } from "../types/workflows";
 
 export const REEMBED_BATCH_SIZE = 50;
-const D1_BATCH_STATEMENT_LIMIT = 50;
 const MAX_REEMBED_BATCHES_PER_KIND = 500;
 
 export type ReembedGraphResult = {
@@ -61,23 +61,6 @@ type KeysetBatchResult = {
   lastUuid: string;
   hasMore: boolean;
 };
-
-function chunkArray<T>(items: readonly T[], chunkSize: number): T[][] {
-  const chunks: T[][] = [];
-  for (let i = 0; i < items.length; i += chunkSize) {
-    chunks.push(items.slice(i, i + chunkSize));
-  }
-  return chunks;
-}
-
-async function runD1Batches(db: D1Database, statements: D1PreparedStatement[]): Promise<void> {
-  if (statements.length === 0) {
-    return;
-  }
-  for (const batch of chunkArray(statements, D1_BATCH_STATEMENT_LIMIT)) {
-    await db.batch(batch);
-  }
-}
 
 /**
  * Re-embeds all entities, edges, and communities for (tenantId, groupId) using

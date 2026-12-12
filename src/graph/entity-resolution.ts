@@ -8,6 +8,7 @@ import {
   MAX_IDENTIFIER_BYTES,
   sha256Hex,
 } from "../auth/keys";
+import { chunkArray } from "../db/batch";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
 
 export const ENTITY_AUTO_MERGE_SCORE = 0.9;
@@ -211,14 +212,6 @@ function deduplicateBatchEntities(entities: readonly ExtractedEntity[]): Normali
   }
 
   return Array.from(byNorm.values());
-}
-
-function chunkArray<T>(items: readonly T[], size: number): T[][] {
-  const chunks: T[][] = [];
-  for (let i = 0; i < items.length; i += size) {
-    chunks.push(items.slice(i, i + size));
-  }
-  return chunks;
 }
 
 async function fetchEntitiesByNormalizedNames(

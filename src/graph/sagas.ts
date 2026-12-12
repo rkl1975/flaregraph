@@ -1,8 +1,9 @@
 import type { ExtractionProvider } from "../ai/extraction";
 import { type AuthContext, AuthError, assertGroupAllowed } from "../auth/keys";
+import { chunkArray, D1_MAX_IN_PARAMS } from "../db/batch";
 import { resolveTargetTenantId } from "../db/tenants";
+import type { SagaRecord } from "../db/types";
 
-const D1_MAX_IN_PARAMS = 90;
 const SAGA_SUMMARY_SYSTEM_PROMPT =
   "You synthesize chronological episode sequences into a concise, accurate narrative summary. Preserve temporal progression and key facts without inventing details.";
 
@@ -26,16 +27,6 @@ export interface SummarizeSagaResult {
   updatedAt: string;
 }
 
-interface SagaRow {
-  tenant_id: string;
-  uuid: string;
-  group_id: string;
-  name: string;
-  summary: string | null;
-  episode_uuids: string;
-  updated_at: string;
-}
-
 interface SagaEpisodeRow {
   uuid: string;
   name: string;
@@ -48,14 +39,6 @@ interface SagaEpisodeRow {
 
 function compareLex(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
-}
-
-function chunkArray<T>(items: readonly T[], chunkSize: number): T[][] {
-  const chunks: T[][] = [];
-  for (let i = 0; i < items.length; i += chunkSize) {
-    chunks.push(items.slice(i, i + chunkSize));
-  }
-  return chunks;
 }
 
 function parseEpisodeUuids(raw: string): string[] {
@@ -168,7 +151,7 @@ export async function summarizeSaga(
         LIMIT 1`,
     )
     .bind(tenantId, input.groupId, input.sagaName)
-    .first<SagaRow>();
+    .first<SagaRecord>();
 
   if (!sagaRow) {
     throw new AuthError(

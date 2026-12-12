@@ -7,9 +7,12 @@ import {
   MAX_IDENTIFIER_BYTES,
   sha256Hex,
 } from "../auth/keys";
-import { type EdgeRecord, resolveTargetTenantId } from "../db/tenants";
-import type { EntityRecord } from "../search/fts";
+import { resolveTargetTenantId } from "../db/tenants";
+import type { EdgeRecord, EntityRecord } from "../db/types";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
+import { normalizeEntityName } from "./entity-resolution";
+
+export { normalizeEntityName };
 
 export interface TripletEntityInput {
   uuid?: string;
@@ -93,10 +96,6 @@ interface ResolvedEntityDraft {
   created: boolean;
   needsEmbed: boolean;
   existing: EntityRecord | null;
-}
-
-export function normalizeEntityName(name: string): string {
-  return name.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
 function assertNonEmptyTrimmedString(value: unknown, field: string): string {
