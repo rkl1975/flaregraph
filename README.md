@@ -131,6 +131,7 @@ For full local and cloud configuration (`AGENTS.md` / `CLAUDE.md`, `flaregraph-m
 | [`docs/architecture-and-design.md`](docs/architecture-and-design.md) | System topology, Workers Paid ($5/mo) sizing, D1 bi-temporal model, queue/workflow ingestion, hybrid search, AI slots, security, and feature flags |
 | [`docs/local-agent-setup.md`](docs/local-agent-setup.md) | Local MCP client setup, multi-agent `agent_id` attribution, `AGENTS.md`, memory rules, automatic checkpoint hooks, and `/remember` skill |
 | [`docs/reference/api-and-mcp.md`](docs/reference/api-and-mcp.md) | Complete REST (`/v1/*`, `/health`) and MCP (`/mcp`, 15 tools) schemas, headers, and status codes |
+| [`docs/reference/schema.md`](docs/reference/schema.md) | Live D1 SQLite schema (`0001`-`0004`), timestamp representations, composite `(tenant_id, ...)` keys, FTS5 rowid triggers, and active/dropped indexes |
 | [`docs/runbooks/01-setup.md`](docs/runbooks/01-setup.md) | Step-by-step Cloudflare D1, Vectorize, Queues, secrets, and tenant/key provisioning |
 | [`docs/runbooks/02-orbstack-migration.md`](docs/runbooks/02-orbstack-migration.md) | Migrating existing graphs from local OrbStack (Neo4j / FalkorDB) with `--dry-run` and `--resume` |
 | [`docs/runbooks/03-cloudflare-deploy-and-troubleshooting.md`](docs/runbooks/03-cloudflare-deploy-and-troubleshooting.md) | Account pinning, Vectorize metadata indexes, Zero Trust Access `/health` bypass, log correlation, and `wrangler tail` |
