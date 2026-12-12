@@ -1,8 +1,9 @@
 import type { AppEnv } from "../types/env";
+import { VECTOR_DIMENSIONS } from "../vector/constants";
 import { AIProviderError } from "./provider";
 import { buildAllowedAiHosts, safeFetch } from "./ssrf";
 
-export const EXPECTED_EMBEDDING_DIMENSIONS = 768;
+export const EXPECTED_EMBEDDING_DIMENSIONS = VECTOR_DIMENSIONS;
 export const MAX_EMBEDDING_TOKENS = 512;
 export const MAX_EMBEDDING_CHARS = 1800;
 export const MAX_EMBEDDING_BATCH_SIZE = 100;

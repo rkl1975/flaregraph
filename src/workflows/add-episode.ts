@@ -1,6 +1,7 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 import { type AIProviderBundle, resolveAIProviders } from "../ai/provider";
 import { AuthError, assertUtf8MaxBytes, MAX_IDENTIFIER_BYTES, sha256Hex } from "../auth/keys";
+import { parseEnvBoolean } from "../config/env";
 import { recordIngestionDlq } from "../db/dlq";
 import { getTenantById } from "../db/tenants";
 import {
@@ -15,32 +16,13 @@ import {
 } from "../graph/entity-resolution";
 import { createLogger } from "../observability/logger";
 import type { AppEnv } from "../types/env";
+import type { AddEpisodeParams, WorkflowStepLike } from "../types/workflows";
 import { TenantVectorizeClient } from "../vector/client";
 import { getSharedMockVectorize, resolveVectorizeBinding } from "../vector/mock";
 
+export type { AddEpisodeParams, WorkflowStepLike } from "../types/workflows";
+
 export const ADD_EPISODE_NOISE_CONFIDENCE_THRESHOLD = 0.85;
-
-export interface AddEpisodeParams {
-  tenantId: string;
-  groupId: string;
-  episodeUuid: string;
-  name: string;
-  source: string;
-  sourceDescription?: string;
-  createdByKeyId?: string;
-  agentId?: string;
-  content: string;
-  referenceTime: string;
-  saga?: string;
-  sagaPreviousEpisodeUuid?: string;
-  entityTypes?: Record<string, unknown>;
-  edgeTypes?: Record<string, unknown>;
-  replay?: boolean;
-}
-
-export interface WorkflowStepLike {
-  do<T extends Rpc.Serializable<T>>(name: string, callback: () => Promise<T>): Promise<T>;
-}
 
 export interface AddEpisodeHooks {
   /**
@@ -376,7 +358,7 @@ export async function runAddEpisodePipeline(
     }
 
     // Step 2 (optional): Noise triage using cheap DecisionProvider before generative extraction
-    if (String(env.ENABLE_NOISE_TRIAGE ?? "").toLowerCase() === "true") {
+    if (parseEnvBoolean(env.ENABLE_NOISE_TRIAGE)) {
       currentStep = "triage-noise";
       const triageResult = await step.do<{ isNoise: boolean }>("triage-noise", async () => {
         const ai = await getAi();
