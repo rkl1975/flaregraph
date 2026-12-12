@@ -11,7 +11,6 @@ import {
   assertCanMintKey,
   requireBootstrapAdmin,
   requireScope,
-  type Scope,
 } from "../auth/scopes";
 import {
   claimDlqEntryForReplay,
@@ -217,36 +216,7 @@ export async function createKeyService(
   const parsed = parseInput(CreateKeySchema, input);
   const targetTenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
   const requestedAllowedGroupIds = parsed.allowed_group_ids ?? null;
-  (
-    assertCanMintKey as (
-      auth: AuthContext,
-      targetTenantId: string,
-      requestedScopes: Scope[],
-      requestedAllowedGroupIds?: string[] | null,
-    ) => void
-  )(auth, targetTenantId, parsed.scopes, requestedAllowedGroupIds);
-
-  if (auth.kind !== "bootstrap" && auth.allowedGroupIds !== null) {
-    if (auth.allowedGroupIds.length === 0) {
-      throw new AuthError(403, "group_forbidden", "API key denies all groups");
-    }
-    if (requestedAllowedGroupIds === null) {
-      throw new AuthError(
-        403,
-        "group_forbidden",
-        "Group-restricted admin key cannot mint unrestricted keys",
-      );
-    }
-    for (const gid of requestedAllowedGroupIds) {
-      if (!auth.allowedGroupIds.includes(gid)) {
-        throw new AuthError(
-          403,
-          "group_forbidden",
-          "Group-restricted admin key cannot mint keys for unauthorized groups",
-        );
-      }
-    }
-  }
+  assertCanMintKey(auth, targetTenantId, parsed.scopes, requestedAllowedGroupIds);
 
   const tenant = await getTenantById(deps.db, targetTenantId);
   if (!tenant) {

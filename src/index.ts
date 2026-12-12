@@ -76,7 +76,7 @@ export default {
   async queue(batch: MessageBatch<unknown>, env: AppEnv): Promise<void> {
     const logger = createLogger({ component: "ingest-queue" });
     await handleIngestQueueBatch(
-      batch as MessageBatch<import("./workflows/add-episode").AddEpisodeParams>,
+      batch as MessageBatch<import("./types/workflows").AddEpisodeParams>,
       env,
       { logger },
     );

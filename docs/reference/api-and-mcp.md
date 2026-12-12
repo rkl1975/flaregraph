@@ -110,11 +110,11 @@ Errors return JSON with an `error` code and redacted `message`:
 }
 ```
 
-Common HTTP status codes:
-- `400`: `invalid_json`, `invalid_json_episode`, `invalid_input`, `validation_error`, `constraint_violation`, `tenant_id_required`, `secret_detected`, `unknown_group`
+Common HTTP status codes (allowlisted extra fields such as `issues`, `hint`, `valid_groups`, `provider`, and `request_id` are included when applicable via `toErrorEnvelope`):
+- `400`: `invalid_json`, `invalid_json_episode`, `invalid_input`, `validation_error`, `constraint_violation`, `unsupported_provider`, `tenant_id_required`, `secret_detected`, `unknown_group`
 - `401`: `unauthorized`, `cf_access_unauthorized`
 - `403`: `insufficient_scope`, `bootstrap_required`, `tenant_forbidden`, `group_forbidden`, `feature_disabled`, `confirm_token_required`, `confirm_token_invalid`, `confirm_token_expired`, `confirm_token_rejected`, `ssrf_blocked`, `ssrf_redirect_blocked`
-- `404`: `tenant_not_found`, `episode_not_found`, `edge_not_found`, `key_not_found`, `dlq_not_found`, `saga_not_found`
+- `404`: `tenant_not_found`, `episode_not_found`, `edge_not_found`, `key_not_found`, `dlq_not_found`, `saga_not_found`, `tool_not_found`
 - `405`: `method_not_allowed` (`GET /mcp`, `DELETE /mcp`)
 - `406`: `Not Acceptable` (missing `Accept: application/json, text/event-stream` on `POST /mcp`)
 - `409`: `tenant_exists`, `dlq_already_replayed`

@@ -1,5 +1,5 @@
 import type { ZodError, ZodType } from "zod";
-import { AIProviderError } from "../ai/provider";
+import { AIProviderError } from "../ai/errors";
 import { AuthError } from "../auth/scopes";
 import { redactObject, redactText, type StructuredLogger } from "../observability/logger";
 

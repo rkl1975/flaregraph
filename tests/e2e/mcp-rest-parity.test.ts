@@ -1652,6 +1652,7 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
     const aiCases: Array<{
       code:
         | "provider_request_failed"
+        | "unsupported_provider"
         | "ssrf_blocked"
         | "ssrf_redirect_blocked"
         | "provider_misconfigured"
@@ -1669,6 +1670,13 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
         provider: "openai",
         rawMessage: "Upstream 500 SECRET_SENTINEL failure",
         expectedMessage: "Upstream AI provider request failed",
+      },
+      {
+        code: "unsupported_provider",
+        expectedStatus: 400,
+        provider: "unknown-ai",
+        rawMessage: "Unsupported embedding provider 'unknown-ai'",
+        expectedMessage: "Unsupported embedding provider 'unknown-ai'",
       },
       {
         code: "ssrf_blocked",
@@ -2209,6 +2217,33 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
       error: "internal_error",
       message: "Internal server error",
       request_id: "req-on-error",
+    });
+
+    const mcpOnErrorRes = await throwingFactoryApp.fetch(
+      new Request("https://graphiti.test/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${adminKey}`,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          "X-Request-Id": "req-mcp-on-error",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "get_status", arguments: {} },
+        }),
+      }),
+      harness.env,
+    );
+    expect(mcpOnErrorRes.status).toBe(500);
+    const mcpOnErrorText = await mcpOnErrorRes.text();
+    expect(mcpOnErrorText).not.toContain(SENTINEL);
+    expect(JSON.parse(mcpOnErrorText)).toEqual({
+      error: "internal_error",
+      message: "Internal server error",
+      request_id: "req-mcp-on-error",
     });
   });
 

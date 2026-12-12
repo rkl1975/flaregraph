@@ -72,7 +72,7 @@ function stripCommentsPreserveStrings(source: string): string {
 const FROM_IMPORT_OR_EXPORT_RE =
   /(?:^|[;\r\n])\s*(?:import|export)\s+(?:type\s+)?(?:\*(?:\s+as\s+[A-Za-z0-9_$]+)?|\{[^}]*\}|[A-Za-z0-9_$]+(?:\s*,\s*(?:\{[^}]*\}|\*\s+as\s+[A-Za-z0-9_$]+))?)\s+from\s*["']([^"']+)["']/g;
 const SIDE_EFFECT_IMPORT_RE = /(?:^|[;\r\n])\s*import\s*["']([^"']+)["']/g;
-const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
+const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*(?:["']([^"']+)["']|`([^`${}]+)`)\s*(?:,|\))/g;
 
 function extractRelativeImportSpecifiers(source: string): string[] {
   const cleaned = stripCommentsPreserveStrings(source);
@@ -82,7 +82,7 @@ function extractRelativeImportSpecifiers(source: string): string[] {
     pattern.lastIndex = 0;
     let match: RegExpExecArray | null = pattern.exec(cleaned);
     while (match !== null) {
-      const spec = match[1];
+      const spec = match[1] ?? match[2];
       if (spec?.startsWith(".")) {
         specifiers.add(spec);
       }
@@ -126,7 +126,13 @@ function resolveRelativeModulePath(
     }
   }
 
-  return base.endsWith(".ts") ? base : `${base}.ts`;
+  if (base.endsWith(".ts")) {
+    return base;
+  }
+  if (base.endsWith(".js")) {
+    return `${base.slice(0, -3)}.ts`;
+  }
+  return `${base}.ts`;
 }
 
 type DependencyGraph = Map<string, string[]>;
@@ -254,7 +260,7 @@ function findLayerViolations(graph: DependencyGraph): LayerViolation[] {
       }
 
       // 3. src/db/**, src/auth/**, src/config/**, and src/vector/constants.ts never import
-      //    src/services/**, src/routes/**, or src/mcp/**
+      //    src/services/**, src/routes/**, src/mcp/**, or src/middleware/**
       if (
         (from.startsWith("src/db/") ||
           from.startsWith("src/auth/") ||
@@ -262,7 +268,8 @@ function findLayerViolations(graph: DependencyGraph): LayerViolation[] {
           from === "src/vector/constants.ts") &&
         (to.startsWith("src/services/") ||
           to.startsWith("src/routes/") ||
-          to.startsWith("src/mcp/"))
+          to.startsWith("src/mcp/") ||
+          to.startsWith("src/middleware/"))
       ) {
         violations.push({
           from,
@@ -292,8 +299,11 @@ function findLayerViolations(graph: DependencyGraph): LayerViolation[] {
         });
       }
 
-      // 6. src/vector/client.ts never imports src/vector/mock.ts
-      if (from === "src/vector/client.ts" && to === "src/vector/mock.ts") {
+      // 6. Production vector/embedding modules never import src/vector/mock.ts
+      if (
+        (from === "src/vector/client.ts" || from === "src/ai/embeddings.ts") &&
+        to === "src/vector/mock.ts"
+      ) {
         violations.push({
           from,
           to,
@@ -358,12 +368,16 @@ describe("architecture layers & acyclic import graph", () => {
       export * from "./gamma";
       const msg = "SELECT * FROM './not-an-import'";
       type Dyn = import("./delta").D;
+      const dynWithOpts = import("./epsilon", { with: { type: "json" } });
+      const dynTemplate = import(\`./zeta\`);
     `;
     expect(extractRelativeImportSpecifiers(sample)).toEqual([
       "./alpha",
       "./beta",
       "./delta",
+      "./epsilon",
       "./gamma",
+      "./zeta",
     ]);
   });
 
@@ -384,9 +398,11 @@ describe("architecture layers & acyclic import graph", () => {
       "/src/services/runtime.ts": `import { listGroupsService } from "./groups"; export const y = listGroupsService;`,
       "/src/services/search.ts": `import { addMemoryService } from "./episodes"; export const z = addMemoryService;`,
       "/src/db/tenants.ts": `import { resolveServiceDeps } from "../services/runtime"; export const t = resolveServiceDeps;`,
+      "/src/auth/scopes.ts": `import { authMiddleware } from "../middleware/auth"; export const s = authMiddleware;`,
       "/src/routes/core.ts": `import app from "../index"; export const r = app;`,
       "/src/types/env.ts": `import type { AddEpisodeParams } from "../workflows/add-episode"; export type E = AddEpisodeParams;`,
       "/src/vector/client.ts": `import { MockVectorize } from "./mock"; export const v = MockVectorize;`,
+      "/src/ai/embeddings.ts": `import { VECTOR_DIMENSIONS } from "../vector/mock.js"; export const d = VECTOR_DIMENSIONS;`,
       "/src/middleware/auth.ts": `export const authMiddleware = () => {};`,
       "/src/services/groups.ts": `export const listGroupsService = () => {};`,
       "/src/index.ts": `export default {};`,
@@ -422,8 +438,24 @@ describe("architecture layers & acyclic import graph", () => {
       ),
     ).toBe(true);
     expect(rules.has("foundation-no-upper-layers")).toBe(true);
+    expect(
+      violations.some(
+        (v) =>
+          v.from === "src/auth/scopes.ts" &&
+          v.to === "src/middleware/auth.ts" &&
+          v.rule === "foundation-no-upper-layers",
+      ),
+    ).toBe(true);
     expect(rules.has("transports-no-entrypoint")).toBe(true);
     expect(rules.has("types-no-workflows")).toBe(true);
     expect(rules.has("vector-client-no-mock")).toBe(true);
+    expect(
+      violations.some(
+        (v) =>
+          v.from === "src/ai/embeddings.ts" &&
+          v.to === "src/vector/mock.ts" &&
+          v.rule === "vector-client-no-mock",
+      ),
+    ).toBe(true);
   });
 });

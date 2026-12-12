@@ -1,7 +1,7 @@
 import { sha256Hex } from "../auth/keys";
 import { createLogger, type StructuredLogger } from "../observability/logger";
 import type { AppEnv } from "../types/env";
-import type { AddEpisodeParams } from "./add-episode";
+import type { AddEpisodeParams } from "../types/workflows";
 
 export const QUEUE_RETRY_BASE_DELAY_SECONDS = 10;
 export const QUEUE_RETRY_MAX_DELAY_SECONDS = 300;

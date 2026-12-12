@@ -51,7 +51,7 @@ flowchart TB
 
 ### Runtime & Control Plane
 - **Entrypoint (`src/index.ts`):** Exports the Hono HTTP `fetch` handler, the Cloudflare Queue `queue` consumer, the `scheduled` Cron handler, and the three Cloudflare Workflow classes (`AddEpisodeWorkflow`, `BuildCommunitiesWorkflow`, `ReembedGraphWorkflow`).
-- **Dual Interface:** Both the REST control plane (`/v1/*`) and the Stateless Streamable HTTP MCP server (`POST /mcp`, 15 tools) delegate to the same domain services (`src/services/graphiti.ts`) so validation, tenant scoping, and security guardrails are identical across transports.
+- **Dual Interface:** Both the REST control plane (`/v1/*`) and the Stateless Streamable HTTP MCP server (`POST /mcp`, 15 tools) delegate to the same acyclic domain services (`src/services/*`, re-exported via `src/services/graphiti.ts`) so validation, error redaction, tenant scoping, and security guardrails are identical across transports.
 - **Stateless MCP:** `GET /mcp` and `DELETE /mcp` return `405 Method Not Allowed` with `Allow: POST`. Every `POST /mcp` call is authenticated independently without Durable Object session affinity.
 
 ---
@@ -146,7 +146,7 @@ Output token caps are enforced by default (`4096` extraction, `1024` text summar
 
 ## 7. Security & Multi-Tenancy
 
-- **Layered Authentication (`src/middleware/auth.ts`, `src/auth/keys.ts`):**
+- **Layered Authentication (`src/middleware/auth.ts`, `src/auth/keys.ts`, `src/auth/scopes.ts`):**
   1. Optional **Cloudflare Access** edge gate (`CF_ACCESS_ENABLED: "false"` in tracked `wrangler.jsonc`; set `"true"` in `wrangler.local.jsonc`) verifying RS256 JWTs against team JWKS (`CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`), with `/health` configured as a public bypass app.
   2. **Scoped API Keys (`fg_<key_id>_<secret>`):** Stored as keyed `HMAC-SHA256` digests using `API_KEY_PEPPER` and verified with `timingSafeEqual`. Keys carry `tenant_id`, `label`, `scopes` (`read`, `write`, `admin`), and optional `allowed_group_ids`.
   3. **Bootstrap Admin Separation:** `BOOTSTRAP_ADMIN_TOKEN` is restricted exclusively to tenant creation (`POST /v1/admin/tenants`) and initial key minting (`POST /v1/admin/keys`).

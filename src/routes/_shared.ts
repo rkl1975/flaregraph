@@ -74,11 +74,15 @@ export function handleRouteError(
 }
 
 export async function readJsonBody(c: Context<HonoAppEnv>): Promise<Record<string, unknown>> {
+  const text = await c.req.text();
   let parsed: unknown;
   try {
-    parsed = await c.req.json();
-  } catch {
-    throw new ServiceError(400, "invalid_json", "Request body must be valid JSON");
+    parsed = JSON.parse(text);
+  } catch (err) {
+    if (err instanceof SyntaxError) {
+      throw new ServiceError(400, "invalid_json", "Request body must be valid JSON");
+    }
+    throw err;
   }
 
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {

@@ -7,7 +7,8 @@ import {
   MAX_IDENTIFIER_BYTES,
   sha256Hex,
 } from "../auth/keys";
-import type { EdgeRecord } from "../db/tenants";
+import { chunkArray } from "../db/batch";
+import type { EdgeRecord } from "../db/types";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
 import {
   computeEntityTextSha256,
@@ -78,14 +79,6 @@ interface PreparedFact {
 
 export async function computeEdgeTextSha256(name: string, fact: string): Promise<string> {
   return sha256Hex(`${name}\n${fact}`);
-}
-
-function chunkArray<T>(items: readonly T[], size: number): T[][] {
-  const chunks: T[][] = [];
-  for (let i = 0; i < items.length; i += size) {
-    chunks.push(items.slice(i, i + size));
-  }
-  return chunks;
 }
 
 async function embedInBatches(
