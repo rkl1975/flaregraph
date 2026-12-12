@@ -6,19 +6,20 @@ import type {
   jsonSchemaValidator,
 } from "@modelcontextprotocol/sdk/validation";
 import { Hono } from "hono";
-import type { AuthContext } from "../auth/keys";
+import type { AuthContext } from "../auth/scopes";
 import type { HonoAppEnv } from "../middleware/auth";
-import { BODY_LIMIT_64KB, createJsonBodyLimit, handleRouteError } from "../routes/core";
 import {
-  type ResolveServiceDepsOverrides,
-  resolveServiceDeps,
-  type ServiceRuntimeDeps,
-} from "../services/graphiti";
-import type { AppEnv } from "../types/env";
+  BODY_LIMIT_64KB,
+  createJsonBodyLimit,
+  type DepsFactory,
+  getAuthContext,
+  handleRouteError,
+} from "../routes/_shared";
+import { resolveServiceDeps, type ServiceRuntimeDeps } from "../services/graphiti";
 import { registerGraphitiTools } from "./tools";
 
 export interface McpRoutesOptions {
-  depsFactory?: (env: AppEnv) => Partial<ServiceRuntimeDeps> | ResolveServiceDepsOverrides;
+  depsFactory?: DepsFactory;
 }
 
 /**
@@ -63,10 +64,7 @@ export function createMcpRoutes(options?: McpRoutesOptions): Hono<HonoAppEnv> {
   router.post("/mcp", mcpBodyLimit, async (c) => {
     let deps: ServiceRuntimeDeps | undefined;
     try {
-      const auth = c.get("auth");
-      if (!auth) {
-        return c.json({ error: "unauthorized", message: "Missing authentication context" }, 401);
-      }
+      const auth = getAuthContext(c);
 
       const overrides = options?.depsFactory?.(c.env);
       deps = resolveServiceDeps(c.env, overrides);
