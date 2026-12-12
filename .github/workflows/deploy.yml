@@ -61,6 +61,7 @@ jobs:
           SRC_BRANCH: ${{ github.event.workflow_run.head_branch || github.ref_name }}
           TARGET_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
           CONFIGURED_WORKER_URL: ${{ vars.WORKER_URL }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
 
@@ -98,7 +99,7 @@ jobs:
           echo "::add-mask::${HOST_PART}"
 
           if [ "$EVENT_NAME" = "workflow_run" ]; then
-            REMOTE_SHA="$(git ls-remote origin "refs/heads/${SRC_BRANCH}" | awk '{print $1}')"
+            REMOTE_SHA="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${SRC_BRANCH}" --jq '.object.sha')"
             if [ -z "$REMOTE_SHA" ] || [ "$REMOTE_SHA" != "$TARGET_SHA" ]; then
               echo "ERROR: Refusing out-of-order deploy; branch head moved past ${TARGET_SHA}." >&2
               exit 1

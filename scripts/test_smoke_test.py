@@ -114,8 +114,19 @@ class SmokeTestAndDeployWorkflowTests(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("fg_", res.stderr)
 
+    def _clean_env(self) -> dict[str, str]:
+        proxy_keys = {"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"}
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in proxy_keys and "ACCESS_CLIENT" not in k
+        }
+        env["NO_PROXY"] = "127.0.0.1,localhost"
+        env["no_proxy"] = "127.0.0.1,localhost"
+        return env
+
     def test_passes_all_six_probes_without_access_headers(self) -> None:
-        env = {k: v for k, v in os.environ.items() if "ACCESS_CLIENT" not in k}
+        env = self._clean_env()
         with SmokeStubServer(require_access=False) as stub:
             res = subprocess.run(
                 ["bash", str(SMOKE_SCRIPT), "--url", stub.url, "--api-key", "fg_0123456789abcdef_smoke"],
@@ -133,7 +144,7 @@ class SmokeTestAndDeployWorkflowTests(unittest.TestCase):
             self.assertIn("text/event-stream", mcp_posts[0].get("accept", ""))
 
     def test_forwards_access_headers_on_non_health_probes(self) -> None:
-        env = dict(os.environ)
+        env = self._clean_env()
         env["SMOKE_CF_ACCESS_CLIENT_ID"] = "cid-123"
         env["SMOKE_CF_ACCESS_CLIENT_SECRET"] = "csec-456"
         with SmokeStubServer(require_access=True) as stub:
@@ -162,7 +173,7 @@ class SmokeTestAndDeployWorkflowTests(unittest.TestCase):
         self.assertIn("umask 077", content)
         self.assertIn("base64 -d", content)
         self.assertIn("shell: bash", content)
-        self.assertIn("git ls-remote origin", content)
+        self.assertIn("git/ref/heads/${SRC_BRANCH}", content)
         self.assertIn("::add-mask::", content)
         # Ensure final if: always() cleanup step appears AFTER rollback step
         rollback_idx = content.find("wrangler rollback")

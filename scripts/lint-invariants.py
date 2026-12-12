@@ -456,9 +456,12 @@ def check_deploy_workflow_guards(rel: Path, content: str) -> list[str]:
 
     in_on = False
     on_indent = -1
+    on_child_indent: int | None = None
     in_jobs = False
+    jobs_child_indent: int | None = None
     in_deploy_job = False
     deploy_indent = -1
+    deploy_child_indent: int | None = None
     has_workflow_run = False
     deploy_if_expr: str | None = None
 
@@ -475,16 +478,35 @@ def check_deploy_workflow_guards(rel: Path, content: str) -> list[str]:
         indent = len(raw) - len(raw.lstrip(" "))
 
         if indent == 0:
-            in_on = bool(re.match(r"^on\s*:", stripped))
+            m_on = re.match(r"^on\s*:(.*)$", stripped)
+            in_on = bool(m_on)
             on_indent = indent if in_on else -1
+            on_child_indent = None
+            if m_on:
+                inline_val = m_on.group(1).strip()
+                if inline_val:
+                    if re.search(r"\bpush\b", inline_val):
+                        errors.append(
+                            f"[deploy-guard] Forbidden direct 'push' trigger in {rel}:{idx} "
+                            "(must gate on CI via workflow_run)"
+                        )
+                    if re.search(r"\bpull_request_target\b", inline_val):
+                        errors.append(
+                            f"[deploy-guard] Forbidden 'pull_request_target' trigger in {rel}:{idx}"
+                        )
+                    if re.search(r"\bworkflow_run\b", inline_val):
+                        has_workflow_run = True
             in_jobs = bool(re.match(r"^jobs\s*:", stripped))
+            jobs_child_indent = None
             in_deploy_job = False
             deploy_indent = -1
+            deploy_child_indent = None
             continue
 
         if in_on and indent > on_indent:
-            # Direct triggers under `on:` sit at the first indented level (typically 2 spaces)
-            if indent == on_indent + 2:
+            if on_child_indent is None:
+                on_child_indent = indent
+            if indent == on_child_indent:
                 if re.match(r"^push\s*:", stripped):
                     errors.append(
                         f"[deploy-guard] Forbidden direct 'push:' trigger in {rel}:{idx} "
@@ -498,35 +520,46 @@ def check_deploy_workflow_guards(rel: Path, content: str) -> list[str]:
                     has_workflow_run = True
 
         if in_jobs:
-            if indent == 2 and re.match(r"^deploy\s*:", stripped):
-                in_deploy_job = True
-                deploy_indent = indent
-                continue
-            elif indent <= 2:
+            if jobs_child_indent is None:
+                jobs_child_indent = indent
+            if indent == jobs_child_indent:
+                if re.match(r"^deploy\s*:", stripped):
+                    in_deploy_job = True
+                    deploy_indent = indent
+                    deploy_child_indent = None
+                    continue
                 in_deploy_job = False
                 deploy_indent = -1
+                deploy_child_indent = None
+            elif indent < jobs_child_indent:
+                in_deploy_job = False
+                deploy_indent = -1
+                deploy_child_indent = None
 
-            if in_deploy_job and indent == deploy_indent + 2:
-                m_if = re.match(r"^if\s*:\s*(.*)$", stripped)
-                if m_if:
-                    val = m_if.group(1).strip()
-                    if val in {">", ">-", "|", "|-"} or not val:
-                        parts: list[str] = []
-                        while idx < len(lines):
-                            nxt = lines[idx]
-                            if not nxt.strip():
+            if in_deploy_job and indent > deploy_indent:
+                if deploy_child_indent is None:
+                    deploy_child_indent = indent
+                if indent == deploy_child_indent:
+                    m_if = re.match(r"^if\s*:\s*(.*)$", stripped)
+                    if m_if:
+                        val = m_if.group(1).strip()
+                        if val in {">", ">-", "|", "|-"} or not val:
+                            parts: list[str] = []
+                            while idx < len(lines):
+                                nxt = lines[idx]
+                                if not nxt.strip():
+                                    idx += 1
+                                    continue
+                                nxt_indent = len(nxt) - len(nxt.lstrip(" "))
+                                if nxt_indent <= indent:
+                                    break
+                                nxt_clean = strip_yaml_inline_comment(nxt).strip()
+                                if nxt_clean:
+                                    parts.append(nxt_clean)
                                 idx += 1
-                                continue
-                            nxt_indent = len(nxt) - len(nxt.lstrip(" "))
-                            if nxt_indent <= indent:
-                                break
-                            nxt_clean = strip_yaml_inline_comment(nxt).strip()
-                            if nxt_clean:
-                                parts.append(nxt_clean)
-                            idx += 1
-                        deploy_if_expr = " ".join(parts)
-                    else:
-                        deploy_if_expr = val
+                            deploy_if_expr = " ".join(parts)
+                        else:
+                            deploy_if_expr = val
 
     if has_workflow_run:
         if not deploy_if_expr:
@@ -865,6 +898,64 @@ def check_wrangler_local_parity(root: Path, base_cfg: dict[str, Any]) -> list[st
                         errors.append(
                             f"[wrangler-local-parity] wrangler.local.jsonc env.staging.{section}[{idx}].{name_key} must end with '-staging'"
                         )
+
+        # AI, workflows, and queues parity in wrangler.local.jsonc (key paths only, never raw values)
+        base_ai = base_cfg.get("ai", {}).get("binding") if isinstance(base_cfg.get("ai"), dict) else None
+        local_ai = local_cfg.get("ai", {}).get("binding") if isinstance(local_cfg.get("ai"), dict) else None
+        local_stg_ai = local_staging.get("ai", {}).get("binding") if isinstance(local_staging.get("ai"), dict) else None
+        if base_ai != local_ai:
+            errors.append("[wrangler-local-parity] wrangler.local.jsonc ai.binding differs from wrangler.jsonc")
+        if base_ai != local_stg_ai:
+            errors.append("[wrangler-local-parity] wrangler.local.jsonc env.staging.ai.binding differs from wrangler.jsonc")
+
+        base_wf_bindings = sorted(
+            str(w.get("binding", "")) for w in (base_cfg.get("workflows") or []) if isinstance(w, dict)
+        )
+        local_wf_bindings = sorted(
+            str(w.get("binding", "")) for w in (local_cfg.get("workflows") or []) if isinstance(w, dict)
+        )
+        local_stg_wfs = local_staging.get("workflows") if isinstance(local_staging.get("workflows"), list) else []
+        local_stg_wf_bindings = sorted(
+            str(w.get("binding", "")) for w in local_stg_wfs if isinstance(w, dict)
+        )
+        if base_wf_bindings != local_wf_bindings:
+            errors.append("[wrangler-local-parity] wrangler.local.jsonc workflows bindings differ from wrangler.jsonc")
+        if base_wf_bindings != local_stg_wf_bindings:
+            errors.append("[wrangler-local-parity] wrangler.local.jsonc env.staging.workflows bindings differ from wrangler.jsonc")
+        for idx, wf in enumerate(local_stg_wfs):
+            if isinstance(wf, dict) and not str(wf.get("name", "")).endswith("-staging"):
+                errors.append(
+                    f"[wrangler-local-parity] wrangler.local.jsonc env.staging.workflows[{idx}].name must end with '-staging'"
+                )
+
+        base_q = base_cfg.get("queues") if isinstance(base_cfg.get("queues"), dict) else {}
+        local_q = local_cfg.get("queues") if isinstance(local_cfg.get("queues"), dict) else {}
+        local_stg_q = local_staging.get("queues") if isinstance(local_staging.get("queues"), dict) else {}
+        base_prod_b = sorted(str(p.get("binding", "")) for p in (base_q.get("producers") or []) if isinstance(p, dict))
+        local_prod_b = sorted(str(p.get("binding", "")) for p in (local_q.get("producers") or []) if isinstance(p, dict))
+        local_stg_prods = local_stg_q.get("producers") if isinstance(local_stg_q.get("producers"), list) else []
+        local_stg_prod_b = sorted(str(p.get("binding", "")) for p in local_stg_prods if isinstance(p, dict))
+        if base_prod_b != local_prod_b:
+            errors.append("[wrangler-local-parity] wrangler.local.jsonc queues.producers bindings differ from wrangler.jsonc")
+        if base_prod_b != local_stg_prod_b:
+            errors.append("[wrangler-local-parity] wrangler.local.jsonc env.staging.queues.producers bindings differ from wrangler.jsonc")
+        for idx, prod in enumerate(local_stg_prods):
+            if isinstance(prod, dict) and not str(prod.get("queue", "")).endswith("-staging"):
+                errors.append(
+                    f"[wrangler-local-parity] wrangler.local.jsonc env.staging.queues.producers[{idx}].queue must end with '-staging'"
+                )
+        local_stg_cons = local_stg_q.get("consumers") if isinstance(local_stg_q.get("consumers"), list) else []
+        for idx, cons in enumerate(local_stg_cons):
+            if isinstance(cons, dict):
+                if not str(cons.get("queue", "")).endswith("-staging"):
+                    errors.append(
+                        f"[wrangler-local-parity] wrangler.local.jsonc env.staging.queues.consumers[{idx}].queue must end with '-staging'"
+                    )
+                dlq_name = str(cons.get("dead_letter_queue", ""))
+                if dlq_name and not dlq_name.endswith("-staging"):
+                    errors.append(
+                        f"[wrangler-local-parity] wrangler.local.jsonc env.staging.queues.consumers[{idx}].dead_letter_queue must end with '-staging'"
+                    )
 
         top_d1_by_binding = {
             str(i.get("binding", "")): str(i.get("database_id", ""))
@@ -1378,9 +1469,13 @@ def _has_valid_tenant_predicate(clause: str) -> tuple[bool, str | None]:
 
     and_terms = _split_top_level(clause, "AND")
     for term in and_terms:
-        t = term.strip()
+        orig = term.strip()
+        if re.match(r"^NOT\b", orig, re.IGNORECASE):
+            continue
+
+        t = orig
+        unwrapped = False
         while t.startswith("(") and t.endswith(")"):
-            # Only unwrap matching outer parens
             depth = 0
             wraps_all = True
             for idx, ch in enumerate(t):
@@ -1393,13 +1488,22 @@ def _has_valid_tenant_predicate(clause: str) -> tuple[bool, str | None]:
                         break
             if wraps_all:
                 t = t[1:-1].strip()
+                unwrapped = True
             else:
                 break
 
-        if re.search(r"\$\{\s*scope\.clause\s*\}", t):
+        if unwrapped:
+            ok, reason = _has_valid_tenant_predicate(t)
+            if ok:
+                return (True, None)
+            if reason:
+                return (False, reason)
+            continue
+
+        if re.fullmatch(r"\$\{\s*scope\.clause\s*\}", t):
             return (True, None)
-        if re.search(
-            r"\b(?:[a-z_][a-z0-9_]*\.)?tenant_id\s*(?:=\s*(?:\?|\$\{[^}]+\}|'[^']+')|IN\s*\()",
+        if re.fullmatch(
+            r"(?:[a-z_][a-z0-9_]*\.)?tenant_id\s*(?:=\s*(?:\?(?:\s*\$\{[A-Za-z_][A-Za-z0-9_]*\})?|\$\{[^}]+\}|'[^']+')|IN\s*\([^)]*\))",
             t,
             re.IGNORECASE,
         ):
@@ -1575,58 +1679,30 @@ def _analyze_sql_unit(
     if not tables:
         return errors
 
-    # 9. Extract WHERE / ON predicate text (stop at GROUP BY / ORDER BY / LIMIT / HAVING / ON CONFLICT)
-    pred_chunks: list[str] = []
+    # 9. Extract WHERE predicate text (stop at GROUP BY / ORDER BY / LIMIT / HAVING / ON CONFLICT)
     where_parts = _split_top_level(scan_target, "WHERE")
-    if len(where_parts) >= 2:
-        where_tail = where_parts[1]
-        where_tail = re.split(
-            r"\b(?:GROUP\s+BY|ORDER\s+BY|LIMIT|HAVING|ON\s+CONFLICT)\b",
-            where_tail,
-            maxsplit=1,
-            flags=re.IGNORECASE,
-        )[0].strip()
-        pred_chunks.append(where_tail)
-
-    # Also inspect JOIN ... ON clauses (for scoped JOIN predicates like recursive CTE traversal)
-    for jm in re.finditer(
-        r"\bJOIN\s+[a-zA-Z_][a-zA-Z0-9_]*(?:\s+(?:AS\s+)?[a-zA-Z_][a-zA-Z0-9_]*)?\s+ON\s+(.*?)(?=\b(?:JOIN|LEFT\s+JOIN|INNER\s+JOIN|WHERE|GROUP\s+BY|ORDER\s+BY|LIMIT)\b|$)",
-        scan_target,
-        re.IGNORECASE | re.DOTALL,
-    ):
-        pred_chunks.append(jm.group(1).strip())
-
-    # If local `conditions` builder was proven to start with `tenant_id = ?`, inject it
-    if conditions_has_tenant and re.search(r"\$\{\s*[A-Za-z_][A-Za-z0-9_]*\.join\(", scan_target):
-        pred_chunks.append("tenant_id = ?")
-
-    if not pred_chunks:
+    if len(where_parts) < 2:
         errors.append(f"missing tenant_id predicate for table(s) {', '.join(sorted(set(tables)))}")
         return errors
 
-    # Validate each predicate chunk; require at least one valid top-level tenant predicate,
-    # and reject any chunk with a tautology or ungrouped OR bypass in WHERE.
-    where_ok = False
-    if len(where_parts) >= 2:
-        ok, reason = _has_valid_tenant_predicate(pred_chunks[0])
-        if ok:
-            where_ok = True
-        elif reason:
-            errors.append(reason)
-            return errors
+    where_tail = re.split(
+        r"\b(?:GROUP\s+BY|ORDER\s+BY|LIMIT|HAVING|ON\s+CONFLICT)\b",
+        where_parts[1],
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0].strip()
 
-    if not where_ok:
-        for chunk in pred_chunks[1:]:
-            ok, reason = _has_valid_tenant_predicate(chunk)
-            if ok:
-                where_ok = True
-                break
-            if reason:
-                errors.append(reason)
-                return errors
+    # If local `conditions` builder was proven to start with `tenant_id = ?`, substitute it into WHERE
+    if conditions_has_tenant and re.search(r"\$\{\s*[A-Za-z_][A-Za-z0-9_]*\.join\(", where_tail):
+        where_tail = re.sub(
+            r"\$\{\s*[A-Za-z_][A-Za-z0-9_]*\.join\([^)]*\)\s*\}",
+            "tenant_id = ?",
+            where_tail,
+        )
 
-    if not where_ok:
-        errors.append(f"missing tenant_id predicate for table(s) {', '.join(sorted(set(tables)))}")
+    ok, reason = _has_valid_tenant_predicate(where_tail)
+    if not ok:
+        errors.append(reason or f"missing tenant_id predicate for table(s) {', '.join(sorted(set(tables)))}")
 
     return errors
 
@@ -1849,8 +1925,10 @@ def check_em_dash_diff(root: Path) -> list[str]:
     diff_cmds: list[list[str]] = []
     if git_ref_exists(root, "HEAD"):
         diff_cmds.append(["diff", "--text", "--no-ext-diff", "--no-textconv", "-U0", "HEAD"])
-        diff_base, _ = resolve_diff_base(root)
-        if diff_base:
+        diff_base, base_err = resolve_diff_base(root)
+        if base_err:
+            errors.append(f"[no-em-dash] {base_err}")
+        elif diff_base:
             diff_cmds.append(["diff", "--text", "--no-ext-diff", "--no-textconv", "-U0", diff_base])
     else:
         diff_cmds.append(["diff", "--cached", "--text", "--no-ext-diff", "--no-textconv", "-U0"])

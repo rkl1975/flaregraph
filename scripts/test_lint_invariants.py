@@ -334,6 +334,19 @@ class LintInvariantsTests(unittest.TestCase):
             self.assertTrue(errs_bad_json)
             self.assertNotIn("broken-secret-token-xyz", "\n".join(errs_bad_json))
 
+            # Staging workflows/queues/ai drift in wrangler.local.jsonc fails
+            bad_res = json.loads(json.dumps(local_cfg))
+            bad_res["env"]["staging"]["ai"]["binding"] = "WRONG_AI"
+            bad_res["env"]["staging"]["workflows"][0]["name"] = "add-episode-workflow"
+            bad_res["env"]["staging"]["queues"]["producers"][0]["queue"] = "flaregraph-ingest"
+            bad_res["env"]["staging"]["queues"]["consumers"][0]["dead_letter_queue"] = "flaregraph-ingest-dlq"
+            (root / "wrangler.local.jsonc").write_text(json.dumps(bad_res), encoding="utf-8")
+            errs_res = "\n".join(LINT.check_wrangler_config(root))
+            self.assertIn("env.staging.ai.binding", errs_res)
+            self.assertIn("env.staging.workflows[0].name", errs_res)
+            self.assertIn("env.staging.queues.producers[0].queue", errs_res)
+            self.assertIn("env.staging.queues.consumers[0].dead_letter_queue", errs_res)
+
     def test_workflow_export_parity(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -388,6 +401,38 @@ class LintInvariantsTests(unittest.TestCase):
             self.assertTrue(any("Forbidden direct 'push:'" in e for e in errs2), errs2)
             self.assertTrue(any("Unpinned 'uses:'" in e for e in errs2), errs2)
 
+            # Inline flow-style `on: [push, pull_request_target]`, 4-space indent, run-gemini-cli, write-all, missing permissions
+            flow_bad = (
+                "name: Deploy\n"
+                "on: [push, pull_request_target]\n"
+                "permissions: write-all\n"
+                "jobs:\n"
+                "  deploy:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                f"      - uses: google-github-actions/run-gemini-cli@{VALID_SHA}\n"
+            )
+            (root / ".github" / "workflows" / "deploy.yml").write_text(flow_bad, encoding="utf-8")
+            errs3 = "\n".join(LINT.check_github_actions(root))
+            self.assertIn("Forbidden direct 'push'", errs3)
+            self.assertIn("pull_request_target", errs3)
+            self.assertIn("write-all", errs3)
+            self.assertIn("run-gemini-cli", errs3)
+
+            indent4_bad = (
+                "name: Deploy\n"
+                "on:\n"
+                "    push:\n"
+                "        branches: [main]\n"
+                "jobs:\n"
+                "    deploy:\n"
+                "        runs-on: ubuntu-latest\n"
+            )
+            (root / ".github" / "workflows" / "deploy.yml").write_text(indent4_bad, encoding="utf-8")
+            errs4 = "\n".join(LINT.check_github_actions(root))
+            self.assertIn("Forbidden direct 'push:'", errs4)
+            self.assertIn("Missing top-level 'permissions:'", errs4)
+
     def test_static_tenant_sql_parser_and_hash_only_allowlist(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -402,12 +447,16 @@ class LintInvariantsTests(unittest.TestCase):
             )
             self.assertEqual(LINT.check_static_tenant_scoping(root), [])
 
-            # 2. Bad queries: projection-only, comment-only, scalar subquery, ungrouped OR, tautology, FTS5, .exec(), INSERT..SELECT, non-literal
+            # 2. Bad queries: projection-only, comment-only, scalar subquery, ungrouped OR, parenthesized OR, NOT(...), LEFT JOIN ON, tautology, FTS5, .exec(), INSERT..SELECT, non-literal
             (root / "src" / "bad.ts").write_text(
                 "db.prepare('SELECT tenant_id FROM episodes WHERE uuid = ?');\n"
                 "db.prepare('DELETE FROM episodes /* tenant_id = ? */ WHERE uuid = ?');\n"
                 "db.prepare('SELECT (SELECT COUNT(*) FROM edges) AS c FROM episodes WHERE tenant_id = ?');\n"
                 "db.prepare('SELECT uuid FROM episodes WHERE tenant_id = ? OR uuid = ?');\n"
+                "db.prepare('SELECT uuid FROM episodes WHERE (tenant_id = ? OR uuid = ?)');\n"
+                "db.prepare('SELECT uuid FROM episodes WHERE active = 1 AND (tenant_id = ? OR uuid = ?)');\n"
+                "db.prepare('SELECT uuid FROM episodes WHERE NOT (tenant_id = ?)');\n"
+                "db.prepare('SELECT * FROM episodes e LEFT JOIN entities n ON n.tenant_id = ? WHERE e.uuid = ?');\n"
                 "db.prepare('SELECT uuid FROM episodes WHERE tenant_id = tenant_id');\n"
                 "db.prepare('SELECT rowid FROM entities_fts WHERE entities_fts MATCH ?');\n"
                 "db.exec('DELETE FROM episodes WHERE uuid = ?');\n"
@@ -416,7 +465,7 @@ class LintInvariantsTests(unittest.TestCase):
                 encoding="utf-8",
             )
             errs = LINT.check_static_tenant_scoping(root)
-            self.assertGreaterEqual(len(errs), 9, errs)
+            self.assertGreaterEqual(len(errs), 13, errs)
 
             # 3. Hash-only allowlist survives file move & detects stale entries
             (root / "src" / "bad.ts").unlink()
@@ -514,12 +563,52 @@ class LintInvariantsTests(unittest.TestCase):
             self.assertTrue(any("no-datetime-now" in e for e in sql_errs), sql_errs)
             self.assertTrue(any("no-insert-or-replace" in e for e in sql_errs), sql_errs)
 
-            # Missing MCP tool in docs + missing migration in architecture doc
+            # Missing MCP tool in docs, missing literal registerTool, & missing migration in architecture doc
+            (root / "src" / "mcp" / "tools.ts").write_text(
+                "export const GRAPHITI_MCP_TOOL_NAMES = ['get_status'] as const;\n",
+                encoding="utf-8",
+            )
             (root / "docs" / "reference" / "api-and-mcp.md").write_text("# API\n", encoding="utf-8")
             (root / "docs" / "architecture-and-design.md").write_text("# Arch\n", encoding="utf-8")
-            doc_errs = LINT.check_doc_and_mcp_parity(root)
-            self.assertTrue(any("get_status" in e for e in doc_errs), doc_errs)
-            self.assertTrue(any("0001_initial.sql" in e for e in doc_errs), doc_errs)
+            doc_errs = "\n".join(LINT.check_doc_and_mcp_parity(root))
+            self.assertIn("no literal server.registerTool", doc_errs)
+            self.assertIn("missing from docs/reference/api-and-mcp.md", doc_errs)
+            self.assertIn("0001_initial.sql", doc_errs)
+
+    def test_shell_syntax_local_paths_drivers_and_tracked_forbidden_files(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            scaffold_minimal_repo(root)
+
+            # Invalid shell syntax
+            (root / "scripts" / "broken.sh").write_text("if [ 1 -eq 1 ; then\n", encoding="utf-8")
+            self.assertTrue(any("shell-syntax" in e for e in LINT.check_shell_syntax(root)))
+
+            # Local host path & forbidden Node DB driver in src/
+            leaked_path = "/" + "Users/" + "alice/secret"
+            (root / "src" / "leak.ts").write_text(
+                f"import neo4j from 'neo4j-driver';\nconst p = '{leaked_path}';\n",
+                encoding="utf-8",
+            )
+            lp_errs = "\n".join(LINT.check_local_paths_and_src_imports(root))
+            self.assertIn("no-local-paths", lp_errs)
+            self.assertIn("no-node-db-drivers", lp_errs)
+
+            # Tracked SPEC.md & wrangler.local.jsonc forbidden
+            (root / "SPEC.md").write_text("# forbidden\n", encoding="utf-8")
+            (root / "wrangler.local.jsonc").write_text("{}\n", encoding="utf-8")
+            gi_errs = "\n".join(LINT.check_gitignore_and_specs(root))
+            self.assertIn("SPEC.md", gi_errs)
+            self.assertIn("Tracked wrangler.local.jsonc", gi_errs)
+
+    def test_em_dash_diff_requires_base_when_configured(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            scaffold_minimal_repo(root, with_git=True)
+            os.environ["FG_DIFF_BASE"] = "deadbeef" * 5
+            os.environ["FG_REQUIRE_DIFF_BASE"] = "1"
+            errs = LINT.check_em_dash_diff(root)
+            self.assertTrue(any("[no-em-dash]" in e and "does not exist" in e for e in errs), errs)
 
 
 if __name__ == "__main__":

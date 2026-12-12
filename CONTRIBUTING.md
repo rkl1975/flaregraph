@@ -22,7 +22,7 @@ All checks above must pass before opening a pull request.
 
 ## Guidelines
 
-- **Forward-only D1 migrations:** Never edit an existing file in `migrations/`. Always add a new numbered forward migration (e.g., `NNNN_<slug>.sql`).
+- **Forward-only D1 migrations:** Never edit an existing file in `migrations/`. Always add a new numbered forward migration (e.g., `NNNN_<slug>.sql`) and append its raw-byte SHA-256 to `migrations/CHECKSUMS` (`sha256sum migrations/NNNN_<slug>.sql >> migrations/CHECKSUMS`).
 - **Keep `wrangler.jsonc` clean:** Never commit personal domains, Cloudflare `account_id`, D1 `database_id` values, custom `routes`, Access AUDs/team domains, or secrets into tracked `wrangler.jsonc`. Copy it to gitignored `wrangler.local.jsonc` for all real IDs, routes, and Access settings, and run `npm run dev:local` / `npm run deploy:local` (or pass `-c wrangler.local.jsonc`), matching [`docs/runbooks/01-setup.md`](docs/runbooks/01-setup.md) and [`docs/runbooks/03-cloudflare-deploy-and-troubleshooting.md`](docs/runbooks/03-cloudflare-deploy-and-troubleshooting.md).
 - **Tests for behavior changes:** Add or update offline Miniflare unit/integration tests under `tests/` for bug fixes, security rules, and new features.
 - **Architecture decisions:** For significant design changes, propose an ADR under `docs/adr/` using `docs/adr/0000-adr-template.md`.

@@ -289,7 +289,7 @@ mcp_get_headers="${TMP_DIR}/mcp_get.headers"
 mcp_get_body="${TMP_DIR}/mcp_get.body"
 mcp_get_code=""
 if mcp_get_code="$(curl -sS --max-time 15 -D "$mcp_get_headers" -o "$mcp_get_body" -w "%{http_code}" ${ACCESS_HEADERS[@]+"${ACCESS_HEADERS[@]}"} -H "Authorization: Bearer ${API_KEY}" "${WORKER_URL}/mcp")"; then
-  if [[ "$mcp_get_code" == "405" ]] && grep -iEq '^allow:[[:space:]]*POST([[:space:]]|$|\r)' "$mcp_get_headers"; then
+  if [[ "$mcp_get_code" == "405" ]] && grep -iEq '^allow:[[:space:]]*POST([[:space:]]|$)' "$mcp_get_headers"; then
     echo "PASS [5/${total_checks}]: GET /mcp returned HTTP 405 with Allow: POST"
   else
     echo "FAIL [5/${total_checks}]: GET /mcp expected HTTP 405 and Allow: POST, got HTTP ${mcp_get_code}" >&2
