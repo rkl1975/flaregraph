@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Offline stdlib unittest suite for scripts/smoke-test.sh and .github/workflows/deploy.yml (S10.4)."""
+
+from __future__ import annotations
+
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import threading
+import unittest
+
+
+ROOT = Path(__file__).resolve().parent.parent
+SMOKE_SCRIPT = ROOT / "scripts" / "smoke-test.sh"
+DEPLOY_YML = ROOT / ".github" / "workflows" / "deploy.yml"
+
+
+class SmokeStubServer:
+    def __init__(self, *, require_access: bool = False) -> None:
+        self.require_access = require_access
+        self.requests_seen: list[tuple[str, str, dict[str, str]]] = []
+        parent = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+            def _record(self) -> dict[str, str]:
+                hdrs = {k.lower(): v for k, v in self.headers.items()}
+                parent.requests_seen.append((self.command, self.path, hdrs))
+                return hdrs
+
+            def _check_access(self, hdrs: dict[str, str]) -> bool:
+                if not parent.require_access:
+                    return True
+                return (
+                    hdrs.get("cf-access-client-id") == "cid-123"
+                    and hdrs.get("cf-access-client-secret") == "csec-456"
+                )
+
+            def _send(self, code: int, body: dict[str, object], extra_headers: dict[str, str] | None = None) -> None:
+                raw = json.dumps(body).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                for k, v in (extra_headers or {}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self) -> None:  # noqa: N802
+                hdrs = self._record()
+                if self.path == "/health":
+                    self._send(200, {"status": "ok"})
+                    return
+                if not self._check_access(hdrs):
+                    self._send(403, {"error": "access_denied"})
+                    return
+                if self.path.startswith("/v1/status"):
+                    if hdrs.get("authorization") == "Bearer fg_0123456789abcdef_smoke":
+                        self._send(200, {"status": "ok", "counts": {}})
+                    else:
+                        self._send(401, {"error": "unauthorized"})
+                    return
+                if self.path == "/mcp":
+                    self._send(405, {"error": "method_not_allowed"}, {"Allow": "POST"})
+                    return
+                self._send(404, {"error": "not_found"})
+
+            def do_POST(self) -> None:  # noqa: N802
+                hdrs = self._record()
+                length = int(hdrs.get("content-length", "0"))
+                if length > 0:
+                    _ = self.rfile.read(length)
+                if not self._check_access(hdrs):
+                    self._send(403, {"error": "access_denied"})
+                    return
+                if self.path.startswith("/v1/graph/clear"):
+                    self._send(403, {"error": "insufficient_scope"})
+                    return
+                if self.path == "/mcp":
+                    accept = hdrs.get("accept", "")
+                    if "application/json" not in accept or "text/event-stream" not in accept:
+                        self._send(406, {"error": "not_acceptable"})
+                        return
+                    self._send(200, {"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": "get_status"}]}})
+                    return
+                self._send(404, {"error": "not_found"})
+
+        self._server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_port}"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+    def __enter__(self) -> "SmokeStubServer":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+class SmokeTestAndDeployWorkflowTests(unittest.TestCase):
+    def test_refuses_non_fg_api_key(self) -> None:
+        res = subprocess.run(
+            ["bash", str(SMOKE_SCRIPT), "--url", "http://127.0.0.1:9", "--api-key", "bootstrap-admin-secret"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("fg_", res.stderr)
+
+    def test_passes_all_six_probes_without_access_headers(self) -> None:
+        env = {k: v for k, v in os.environ.items() if "ACCESS_CLIENT" not in k}
+        with SmokeStubServer(require_access=False) as stub:
+            res = subprocess.run(
+                ["bash", str(SMOKE_SCRIPT), "--url", stub.url, "--api-key", "fg_0123456789abcdef_smoke"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+            self.assertIn("6/6 checks", res.stdout)
+            # Confirm POST /mcp sent required Accept header
+            mcp_posts = [h for m, p, h in stub.requests_seen if m == "POST" and p == "/mcp"]
+            self.assertEqual(len(mcp_posts), 1)
+            self.assertIn("application/json", mcp_posts[0].get("accept", ""))
+            self.assertIn("text/event-stream", mcp_posts[0].get("accept", ""))
+
+    def test_forwards_access_headers_on_non_health_probes(self) -> None:
+        env = dict(os.environ)
+        env["SMOKE_CF_ACCESS_CLIENT_ID"] = "cid-123"
+        env["SMOKE_CF_ACCESS_CLIENT_SECRET"] = "csec-456"
+        with SmokeStubServer(require_access=True) as stub:
+            res = subprocess.run(
+                ["bash", str(SMOKE_SCRIPT), "--url", stub.url, "--api-key", "fg_0123456789abcdef_smoke"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+            non_health = [(m, p, h) for m, p, h in stub.requests_seen if p != "/health"]
+            self.assertEqual(len(non_health), 5)
+            for method, path, hdrs in non_health:
+                self.assertEqual(hdrs.get("cf-access-client-id"), "cid-123", f"{method} {path}")
+                self.assertEqual(hdrs.get("cf-access-client-secret"), "csec-456", f"{method} {path}")
+
+    def test_deploy_yml_static_security_invariants(self) -> None:
+        content = DEPLOY_YML.read_text(encoding="utf-8")
+        # Never resolve concurrency/environment using github.ref under workflow_run
+        self.assertNotIn("github.ref == 'refs/heads/main'", content)
+        self.assertIn("SRC_BRANCH:", content)
+        self.assertIn("github.event.workflow_run.head_branch", content)
+        self.assertIn("github.event.workflow_run.path == '.github/workflows/ci.yml'", content)
+        self.assertIn("persist-credentials: false", content)
+        self.assertIn("umask 077", content)
+        self.assertIn("base64 -d", content)
+        self.assertIn("shell: bash", content)
+        self.assertIn("git ls-remote origin", content)
+        self.assertIn("::add-mask::", content)
+        # Ensure final if: always() cleanup step appears AFTER rollback step
+        rollback_idx = content.find("wrangler rollback")
+        cleanup_step_idx = content.find("Cleanup transient wrangler.local.jsonc")
+        cleanup_idx = content.rfind("rm -f wrangler.local.jsonc")
+        self.assertGreater(rollback_idx, 0)
+        self.assertGreater(cleanup_step_idx, rollback_idx)
+        self.assertGreater(cleanup_idx, cleanup_step_idx)
+        self.assertIn("if: always()", content[cleanup_step_idx:])
+        # Ensure wrangler.local.jsonc materialization happens AFTER npm ci
+        npm_ci_idx = content.find("run: npm ci")
+        mat_idx = content.find("base64 -d > wrangler.local.jsonc")
+        self.assertGreater(npm_ci_idx, 0)
+        self.assertGreater(mat_idx, npm_ci_idx)
+        # Ensure fragile wrangler stdout https:// grep fallback is gone
+        self.assertIsNone(re.search(r"grep\s+-Eo\s+['\"]https://", content))
+
+
+if __name__ == "__main__":
+    unittest.main()

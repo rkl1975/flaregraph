@@ -5,28 +5,31 @@ usage() {
   cat <<'EOF'
 Usage: smoke-test.sh [options] [WORKER_URL] [API_KEY]
 
-Verifies a deployed FlareGraph Worker:
+Verifies a deployed FlareGraph Worker using a least-privilege fg_ read key:
   1. GET /health returns HTTP 200 and JSON {"status":"ok"}
   2. Unauthenticated GET /v1/status returns HTTP 401
   3. Authenticated GET /v1/status returns HTTP 200
+  4. Authenticated POST /v1/graph/clear?dry_run=true returns HTTP 403 (read-only proof)
+  5. GET /mcp returns HTTP 405 with Allow: POST
+  6. Authenticated POST /mcp JSON-RPC tools/list returns HTTP 200 with non-empty tools list
 
 Options:
   --url <url>          Worker base URL (or set WORKER_URL env var)
-  --api-key <key>      API key or bootstrap token (or set API_KEY env var)
+  --api-key <key>      Least-privilege fg_ read API key (or set API_KEY env var)
   --tenant-id <id>     Optional tenant_id query parameter for /v1/status (or set TENANT_ID env var)
   -h, --help           Show this help message
 
 Optional Cloudflare Access environment variables:
-  CF_ACCESS_CLIENT_ID      Cloudflare Access service token client ID
-  CF_ACCESS_CLIENT_SECRET  Cloudflare Access service token client secret
+  SMOKE_CF_ACCESS_CLIENT_ID / CF_ACCESS_CLIENT_ID
+  SMOKE_CF_ACCESS_CLIENT_SECRET / CF_ACCESS_CLIENT_SECRET
 EOF
 }
 
 WORKER_URL="${WORKER_URL:-}"
 API_KEY="${API_KEY:-}"
 TENANT_ID="${TENANT_ID:-}"
-CF_ACCESS_CLIENT_ID="${CF_ACCESS_CLIENT_ID:-}"
-CF_ACCESS_CLIENT_SECRET="${CF_ACCESS_CLIENT_SECRET:-}"
+CF_ACCESS_CLIENT_ID="${SMOKE_CF_ACCESS_CLIENT_ID:-${CF_ACCESS_CLIENT_ID:-}}"
+CF_ACCESS_CLIENT_SECRET="${SMOKE_CF_ACCESS_CLIENT_SECRET:-${CF_ACCESS_CLIENT_SECRET:-}}"
 
 pos_idx=0
 while [[ $# -gt 0 ]]; do
@@ -125,6 +128,14 @@ if [[ -z "$API_KEY" ]]; then
   exit 2
 fi
 
+case "$API_KEY" in
+  fg_*) ;;
+  *)
+    echo "ERROR: API_KEY must start with 'fg_' (refusing non-fg_ / BOOTSTRAP_ADMIN_TOKEN key)." >&2
+    exit 2
+    ;;
+esac
+
 if [[ -n "$CF_ACCESS_CLIENT_ID" && -z "$CF_ACCESS_CLIENT_SECRET" ]] || [[ -z "$CF_ACCESS_CLIENT_ID" && -n "$CF_ACCESS_CLIENT_SECRET" ]]; then
   echo "ERROR: CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must both be set together." >&2
   exit 2
@@ -141,9 +152,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-COMMON_HEADERS=(-H "Accept: application/json")
+ACCESS_HEADERS=()
 if [[ -n "$CF_ACCESS_CLIENT_ID" && -n "$CF_ACCESS_CLIENT_SECRET" ]]; then
-  COMMON_HEADERS+=(
+  ACCESS_HEADERS=(
     -H "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}"
     -H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}"
   )
@@ -185,58 +196,129 @@ PY
   fi
 }
 
+check_mcp_tools_json() {
+  local body_file="$1"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$body_file" <<'PY'
+import json
+import sys
+
+raw = open(sys.argv[1], "r", encoding="utf-8").read().strip()
+payload = raw
+if raw.startswith("event:") or "\ndata:" in raw or raw.startswith("data:"):
+    data_lines = [line[5:].strip() for line in raw.splitlines() if line.startswith("data:")]
+    payload = "\n".join(data_lines).strip()
+
+data = json.loads(payload)
+tools = data.get("result", {}).get("tools") if isinstance(data, dict) else None
+if not isinstance(tools, list) or len(tools) == 0:
+    sys.exit(1)
+PY
+  else
+    grep -Fq '"tools"' "$body_file"
+  fi
+}
+
 failures=0
+total_checks=6
 
 echo "Running smoke tests against ${WORKER_URL}..."
 
-# 1. GET /health -> 200 and {"status":"ok"}
+# 1. GET /health -> 200 and {"status":"ok"} (no Access headers required on /health bypass)
 health_body="${TMP_DIR}/health.body"
 health_code=""
-if health_code="$(curl -sS --max-time 15 -o "$health_body" -w "%{http_code}" "${COMMON_HEADERS[@]}" "${WORKER_URL}/health")"; then
+if health_code="$(curl -sS --max-time 15 -o "$health_body" -w "%{http_code}" -H "Accept: application/json" "${WORKER_URL}/health")"; then
   if [[ "$health_code" == "200" ]] && check_health_json "$health_body"; then
-    echo "PASS [1/3]: GET /health returned HTTP 200 with {\"status\":\"ok\"}"
+    echo "PASS [1/${total_checks}]: GET /health returned HTTP 200 with {\"status\":\"ok\"}"
   else
-    echo "FAIL [1/3]: GET /health expected HTTP 200 and JSON status=\"ok\", got HTTP ${health_code}" >&2
+    echo "FAIL [1/${total_checks}]: GET /health expected HTTP 200 and JSON status=\"ok\", got HTTP ${health_code}" >&2
     failures=$((failures + 1))
   fi
 else
-  echo "FAIL [1/3]: GET /health request failed" >&2
+  echo "FAIL [1/${total_checks}]: GET /health request failed" >&2
   failures=$((failures + 1))
 fi
 
 # 2. Unauthenticated GET /v1/status -> 401
 unauth_body="${TMP_DIR}/unauth_status.body"
 unauth_code=""
-if unauth_code="$(curl -sS --max-time 15 -o "$unauth_body" -w "%{http_code}" "${COMMON_HEADERS[@]}" "${WORKER_URL}${STATUS_PATH}")"; then
+if unauth_code="$(curl -sS --max-time 15 -o "$unauth_body" -w "%{http_code}" -H "Accept: application/json" ${ACCESS_HEADERS[@]+"${ACCESS_HEADERS[@]}"} "${WORKER_URL}${STATUS_PATH}")"; then
   if [[ "$unauth_code" == "401" ]]; then
-    echo "PASS [2/3]: Unauthenticated GET ${STATUS_PATH} returned HTTP 401"
+    echo "PASS [2/${total_checks}]: Unauthenticated GET ${STATUS_PATH} returned HTTP 401"
   else
-    echo "FAIL [2/3]: Unauthenticated GET ${STATUS_PATH} expected HTTP 401, got HTTP ${unauth_code}" >&2
+    echo "FAIL [2/${total_checks}]: Unauthenticated GET ${STATUS_PATH} expected HTTP 401, got HTTP ${unauth_code}" >&2
     failures=$((failures + 1))
   fi
 else
-  echo "FAIL [2/3]: Unauthenticated GET ${STATUS_PATH} request failed" >&2
+  echo "FAIL [2/${total_checks}]: Unauthenticated GET ${STATUS_PATH} request failed" >&2
   failures=$((failures + 1))
 fi
 
 # 3. Authenticated GET /v1/status -> 200
 auth_body="${TMP_DIR}/auth_status.body"
 auth_code=""
-if auth_code="$(curl -sS --max-time 15 -o "$auth_body" -w "%{http_code}" "${COMMON_HEADERS[@]}" -H "Authorization: Bearer ${API_KEY}" "${WORKER_URL}${STATUS_PATH}")"; then
+if auth_code="$(curl -sS --max-time 15 -o "$auth_body" -w "%{http_code}" -H "Accept: application/json" ${ACCESS_HEADERS[@]+"${ACCESS_HEADERS[@]}"} -H "Authorization: Bearer ${API_KEY}" "${WORKER_URL}${STATUS_PATH}")"; then
   if [[ "$auth_code" == "200" ]]; then
-    echo "PASS [3/3]: Authenticated GET ${STATUS_PATH} returned HTTP 200"
+    echo "PASS [3/${total_checks}]: Authenticated GET ${STATUS_PATH} returned HTTP 200"
   else
-    echo "FAIL [3/3]: Authenticated GET ${STATUS_PATH} expected HTTP 200, got HTTP ${auth_code}" >&2
+    echo "FAIL [3/${total_checks}]: Authenticated GET ${STATUS_PATH} expected HTTP 200, got HTTP ${auth_code}" >&2
     failures=$((failures + 1))
   fi
 else
-  echo "FAIL [3/3]: Authenticated GET ${STATUS_PATH} request failed" >&2
+  echo "FAIL [3/${total_checks}]: Authenticated GET ${STATUS_PATH} request failed" >&2
+  failures=$((failures + 1))
+fi
+
+# 4. Read-only key proof: POST /v1/graph/clear?dry_run=true -> 403
+clear_body="${TMP_DIR}/clear.body"
+clear_code=""
+if clear_code="$(curl -sS --max-time 15 -X POST -o "$clear_body" -w "%{http_code}" -H "Accept: application/json" -H "Content-Type: application/json" ${ACCESS_HEADERS[@]+"${ACCESS_HEADERS[@]}"} -H "Authorization: Bearer ${API_KEY}" -d '{}' "${WORKER_URL}/v1/graph/clear?dry_run=true")"; then
+  if [[ "$clear_code" == "403" ]]; then
+    echo "PASS [4/${total_checks}]: Read-only proof POST /v1/graph/clear?dry_run=true returned HTTP 403"
+  else
+    echo "FAIL [4/${total_checks}]: Read-only proof POST /v1/graph/clear?dry_run=true expected HTTP 403, got HTTP ${clear_code}" >&2
+    failures=$((failures + 1))
+  fi
+else
+  echo "FAIL [4/${total_checks}]: Read-only proof POST /v1/graph/clear?dry_run=true request failed" >&2
+  failures=$((failures + 1))
+fi
+
+# 5. GET /mcp -> 405 Method Not Allowed with Allow: POST
+mcp_get_headers="${TMP_DIR}/mcp_get.headers"
+mcp_get_body="${TMP_DIR}/mcp_get.body"
+mcp_get_code=""
+if mcp_get_code="$(curl -sS --max-time 15 -D "$mcp_get_headers" -o "$mcp_get_body" -w "%{http_code}" ${ACCESS_HEADERS[@]+"${ACCESS_HEADERS[@]}"} -H "Authorization: Bearer ${API_KEY}" "${WORKER_URL}/mcp")"; then
+  if [[ "$mcp_get_code" == "405" ]] && grep -iEq '^allow:[[:space:]]*POST([[:space:]]|$|\r)' "$mcp_get_headers"; then
+    echo "PASS [5/${total_checks}]: GET /mcp returned HTTP 405 with Allow: POST"
+  else
+    echo "FAIL [5/${total_checks}]: GET /mcp expected HTTP 405 and Allow: POST, got HTTP ${mcp_get_code}" >&2
+    failures=$((failures + 1))
+  fi
+else
+  echo "FAIL [5/${total_checks}]: GET /mcp request failed" >&2
+  failures=$((failures + 1))
+fi
+
+# 6. Authenticated POST /mcp tools/list -> 200 and non-empty tools list
+mcp_post_body="${TMP_DIR}/mcp_post.body"
+mcp_post_code=""
+mcp_payload='{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+if mcp_post_code="$(curl -sS --max-time 15 -X POST -o "$mcp_post_body" -w "%{http_code}" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" ${ACCESS_HEADERS[@]+"${ACCESS_HEADERS[@]}"} -H "Authorization: Bearer ${API_KEY}" -d "$mcp_payload" "${WORKER_URL}/mcp")"; then
+  if [[ "$mcp_post_code" == "200" ]] && check_mcp_tools_json "$mcp_post_body"; then
+    echo "PASS [6/${total_checks}]: Authenticated POST /mcp tools/list returned HTTP 200 with non-empty tools"
+  else
+    echo "FAIL [6/${total_checks}]: Authenticated POST /mcp tools/list expected HTTP 200 and non-empty tools, got HTTP ${mcp_post_code}" >&2
+    failures=$((failures + 1))
+  fi
+else
+  echo "FAIL [6/${total_checks}]: Authenticated POST /mcp tools/list request failed" >&2
   failures=$((failures + 1))
 fi
 
 if [[ $failures -gt 0 ]]; then
-  echo "Smoke test FAILED (${failures}/3 checks failed)." >&2
+  echo "Smoke test FAILED (${failures}/${total_checks} checks failed)." >&2
   exit 1
 fi
 
-echo "Smoke test passed (3/3 checks)."
+echo "Smoke test passed (${total_checks}/${total_checks} checks)."
