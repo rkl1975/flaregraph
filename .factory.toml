@@ -6,6 +6,11 @@ default_base_branch = "main"
 verify_fast = "npm run verify:fast"
 verify_full = "npm run verify"
 lint_cmd = "npm run invariants"
+bootstrap_cmd = "npm ci --prefer-offline"
+
+[commands.env]
+FG_DIFF_BASE = "{{base_sha}}"
+FG_REQUIRE_DIFF_BASE = "1"
 
 [limits]
 max_waves = 12
