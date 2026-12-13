@@ -42,7 +42,7 @@
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",
     "@cloudflare/vitest-plugin": "^1.10.3",
-    "@cloudflare/workers-types": "^5.20261203.1",
+    "@cloudflare/workers-types": "^5.20261208.1",
     "@types/node": "^26.6.11",
     "ioredis": "^6.1.1",
     "neo4j-driver": "^6.3.2",
