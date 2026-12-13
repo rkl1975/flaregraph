@@ -111,7 +111,7 @@ LOCAL_PATH_RE = re.compile(
     + r"[A-Za-z0-9._-]+"
 )
 
-SKIP_WALK_DIRS = {".git", "node_modules", ".wrangler", "dist", "coverage", "__pycache__"}
+SKIP_WALK_DIRS = {".git", "node_modules", ".wrangler", "dist", "coverage", "__pycache__", ".tools"}
 BINARY_EXTENSIONS = {
     ".png",
     ".jpg",

@@ -123,6 +123,13 @@ if [[ ! "$WORKER_URL" =~ ^https?:// ]]; then
   exit 2
 fi
 
+if [[ "$WORKER_URL" =~ ^http:// ]] \
+  && [[ ! "$WORKER_URL" =~ ^http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/|$) ]] \
+  && [[ "${ALLOW_INSECURE_HTTP:-0}" != "1" ]]; then
+  echo "ERROR: Refusing to send credentials over plaintext http:// to non-localhost URL (set ALLOW_INSECURE_HTTP=1 to override)." >&2
+  exit 2
+fi
+
 if [[ -z "$API_KEY" ]]; then
   echo "ERROR: API_KEY is required (via --api-key, positional \$2, or API_KEY env var)." >&2
   exit 2
@@ -147,18 +154,34 @@ if ! command -v curl >/dev/null 2>&1; then
 fi
 
 TMP_DIR="$(mktemp -d)"
+chmod 700 "$TMP_DIR"
 cleanup() {
   rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT
 
-ACCESS_HEADERS=()
+write_curl_header() {
+  local file="$1"
+  local header="$2"
+  local escaped="${header//\\/\\\\}"
+  escaped="${escaped//\"/\\\"}"
+  printf 'header = "%s"\n' "$escaped" >> "$file"
+}
+
+ACCESS_CONFIG="${TMP_DIR}/access.curl"
+AUTH_CONFIG="${TMP_DIR}/auth.curl"
+(
+  umask 077
+  : > "$ACCESS_CONFIG"
+  : > "$AUTH_CONFIG"
+)
+chmod 600 "$ACCESS_CONFIG" "$AUTH_CONFIG"
+
 if [[ -n "$CF_ACCESS_CLIENT_ID" && -n "$CF_ACCESS_CLIENT_SECRET" ]]; then
-  ACCESS_HEADERS=(
-    -H "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}"
-    -H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}"
-  )
+  write_curl_header "$ACCESS_CONFIG" "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}"
+  write_curl_header "$ACCESS_CONFIG" "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}"
 fi
+write_curl_header "$AUTH_CONFIG" "Authorization: Bearer ${API_KEY}"
 
 url_encode() {
   local raw="$1"
@@ -192,7 +215,7 @@ if not isinstance(data, dict) or data.get("status") != "ok":
     sys.exit(1)
 PY
   else
-    tr -d '[:space:]' < "$body_file" | grep -Fq '"status":"ok"'
+    grep -Fq '"status":"ok"' < <(tr -d '[:space:]' < "$body_file")
   fi
 }
 
@@ -255,7 +278,7 @@ fi
 # 2. Unauthenticated GET /v1/status -> 401
 unauth_body="${TMP_DIR}/unauth_status.body"
 unauth_code=""
-if unauth_code="$(curl -sS --max-time 15 -o "$unauth_body" -w "%{http_code}" -H "Accept: application/json" ${ACCESS_HEADERS[@]+"${ACCESS_HEADERS[@]}"} "${WORKER_URL}${STATUS_PATH}")"; then
+if unauth_code="$(curl -sS --max-time 15 -o "$unauth_body" -w "%{http_code}" -H "Accept: application/json" -K "$ACCESS_CONFIG" "${WORKER_URL}${STATUS_PATH}")"; then
   if [[ "$unauth_code" == "401" ]]; then
     echo "PASS [2/${total_checks}]: Unauthenticated GET ${STATUS_PATH} returned HTTP 401"
   else
@@ -270,7 +293,7 @@ fi
 # 3. Authenticated GET /v1/status -> 200
 auth_body="${TMP_DIR}/auth_status.body"
 auth_code=""
-if auth_code="$(curl -sS --max-time 15 -o "$auth_body" -w "%{http_code}" -H "Accept: application/json" ${ACCESS_HEADERS[@]+"${ACCESS_HEADERS[@]}"} -H "Authorization: Bearer ${API_KEY}" "${WORKER_URL}${STATUS_PATH}")"; then
+if auth_code="$(curl -sS --max-time 15 -o "$auth_body" -w "%{http_code}" -H "Accept: application/json" -K "$ACCESS_CONFIG" -K "$AUTH_CONFIG" "${WORKER_URL}${STATUS_PATH}")"; then
   if [[ "$auth_code" == "200" ]]; then
     echo "PASS [3/${total_checks}]: Authenticated GET ${STATUS_PATH} returned HTTP 200"
   else
@@ -285,7 +308,7 @@ fi
 # 4. Read-only key proof: POST /v1/graph/clear?dry_run=true -> 403
 clear_body="${TMP_DIR}/clear.body"
 clear_code=""
-if clear_code="$(curl -sS --max-time 15 -X POST -o "$clear_body" -w "%{http_code}" -H "Accept: application/json" -H "Content-Type: application/json" ${ACCESS_HEADERS[@]+"${ACCESS_HEADERS[@]}"} -H "Authorization: Bearer ${API_KEY}" -d '{}' "${WORKER_URL}/v1/graph/clear?dry_run=true")"; then
+if clear_code="$(curl -sS --max-time 15 -X POST -o "$clear_body" -w "%{http_code}" -H "Accept: application/json" -H "Content-Type: application/json" -K "$ACCESS_CONFIG" -K "$AUTH_CONFIG" -d '{}' "${WORKER_URL}/v1/graph/clear?dry_run=true")"; then
   if [[ "$clear_code" == "403" ]]; then
     echo "PASS [4/${total_checks}]: Read-only proof POST /v1/graph/clear?dry_run=true returned HTTP 403"
   else
@@ -301,7 +324,7 @@ fi
 mcp_get_headers="${TMP_DIR}/mcp_get.headers"
 mcp_get_body="${TMP_DIR}/mcp_get.body"
 mcp_get_code=""
-if mcp_get_code="$(curl -sS --max-time 15 -D "$mcp_get_headers" -o "$mcp_get_body" -w "%{http_code}" ${ACCESS_HEADERS[@]+"${ACCESS_HEADERS[@]}"} -H "Authorization: Bearer ${API_KEY}" "${WORKER_URL}/mcp")"; then
+if mcp_get_code="$(curl -sS --max-time 15 -D "$mcp_get_headers" -o "$mcp_get_body" -w "%{http_code}" -K "$ACCESS_CONFIG" -K "$AUTH_CONFIG" "${WORKER_URL}/mcp")"; then
   if [[ "$mcp_get_code" == "405" ]] && grep -iEq '^allow:[[:space:]]*POST([[:space:]]|$)' "$mcp_get_headers"; then
     echo "PASS [5/${total_checks}]: GET /mcp returned HTTP 405 with Allow: POST"
   else
@@ -317,7 +340,7 @@ fi
 mcp_post_body="${TMP_DIR}/mcp_post.body"
 mcp_post_code=""
 mcp_payload='{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
-if mcp_post_code="$(curl -sS --max-time 15 -X POST -o "$mcp_post_body" -w "%{http_code}" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" ${ACCESS_HEADERS[@]+"${ACCESS_HEADERS[@]}"} -H "Authorization: Bearer ${API_KEY}" -d "$mcp_payload" "${WORKER_URL}/mcp")"; then
+if mcp_post_code="$(curl -sS --max-time 15 -X POST -o "$mcp_post_body" -w "%{http_code}" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -K "$ACCESS_CONFIG" -K "$AUTH_CONFIG" -d "$mcp_payload" "${WORKER_URL}/mcp")"; then
   if [[ "$mcp_post_code" == "200" ]] && check_mcp_tools_json "$mcp_post_body"; then
     echo "PASS [6/${total_checks}]: Authenticated POST /mcp tools/list returned HTTP 200 with non-empty tools"
   else

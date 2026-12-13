@@ -6,7 +6,7 @@ default_base_branch = "main"
 verify_fast = "npm run verify:fast"
 verify_full = "npm run verify"
 lint_cmd = "npm run invariants"
-bootstrap_cmd = "npm ci --prefer-offline"
+bootstrap_cmd = "bash scripts/bootstrap-worktree.sh"
 
 [commands.env]
 FG_DIFF_BASE = "{{base_sha}}"
