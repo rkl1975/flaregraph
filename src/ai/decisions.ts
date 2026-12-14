@@ -364,7 +364,7 @@ export function createGeminiDecisionProvider(
 
       const payload = await callDecisionsApi({
         model,
-        state: { input: params.input },
+        input: params.input,
         questions: { q: question },
       });
 
@@ -378,12 +378,12 @@ export function createGeminiDecisionProvider(
       const optionKeys = assertNonEmptyOptions(params.options, providerName);
       const payload = await callDecisionsApi({
         model,
-        state: { input: params.input },
+        input: params.input,
         questions: {
           q: {
             type: "choice",
             instructions: params.instructions,
-            options: params.options,
+            criteria: params.options,
           },
         },
       });
