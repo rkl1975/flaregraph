@@ -47,14 +47,14 @@ npm run deploy:local    # Deploy Worker using gitignored wrangler.local.jsonc
 ### `tests/`, `migrations/`, `scripts/`, `docs/`
 - `tests/`: Domain-aligned offline Vitest suite (`ai/`, `config/`, `db/`, `e2e/`, `graph/`, `helpers/`, `mcp/`, `observability/`, `routes/`, `search/`, `security/`, `tooling/`, `vector/`, `workflows/`, plus [`tests/README.md`](tests/README.md)) split into Node `unit` and Miniflare `workers` projects.
 - `migrations/`: Forward-only D1 SQL migrations (`0001_initial.sql` through `0004_query_indexes.sql`) plus raw-byte SHA-256 lockfile `migrations/CHECKSUMS`.
-- `scripts/`: `lint-invariants.py`, `check-licenses.py`, `verify.mjs`, `tenant-global-allowlist.txt`, `test_*.py` stdlib suites, `migrate-from-orbstack.ts`, and `smoke-test.sh`.
-- `docs/`: `architecture-and-design.md`, `client-integration.md` (external MCP/CI setup), `reference/api-and-mcp.md`, `reference/schema.md`, `runbooks/01..03`, and `adr/0001..0009` (immutable accepted ADRs).
+- `scripts/`: `lint-invariants.py` (`invariants/`), `check-licenses.py`, `verify.mjs`, `tenant-global-allowlist.txt`, `test_*.py` stdlib suites, and `smoke-test.sh`.
+- `docs/`: `architecture-and-design.md`, `client-integration.md` (external MCP/CI setup), `reference/api-and-mcp.md`, `reference/schema.md`, `runbooks/01-setup.md`, `runbooks/03-cloudflare-deploy-and-troubleshooting.md`, and `adr/0001..0009` (immutable accepted ADRs).
 
 ## Deterministic Invariants (`scripts/lint-invariants.py`)
 
 Run `npm run verify:fast` (or `npm run invariants`) before every commit. The ratchet enforces:
 - **No `datetime('now')`, `INSERT OR REPLACE`, or `WITHOUT ROWID`** in `src/` or `migrations/` (use JS Unix epoch ms / ISO timestamps and `ON CONFLICT ... DO UPDATE`).
-- **No Node DB drivers in `src/`**: `neo4j-driver`, `ioredis`, and `falkordb` imports are forbidden in `src/` (allowed in `scripts/` only).
+- **No Node DB drivers in `src/` or runtime dependencies**: `neo4j-driver`, `ioredis`, and `falkordb` imports are forbidden in `src/` and `package.json` `dependencies`.
 - **Forward-only migrations & `migrations/CHECKSUMS`**: Never edit, rename, or delete existing files in `migrations/`; always add strictly sequential `NNNN_<slug>.sql` and append its raw-byte SHA-256 to `migrations/CHECKSUMS` (append-only in git diffs).
 - **Static D1 `tenant_id` scoping**: Every `.prepare(...)`/`.exec(...)` touching tenant-owned or `*_fts` tables must include a top-level AND-ed `tenant_id` predicate (no tautologies, ungrouped `OR`, or unscoped scalar subqueries) or match an audited hash in `scripts/tenant-global-allowlist.txt` (hash-only; stale entries fail).
 - **`wrangler.jsonc` & `wrangler.local.jsonc` parity**: Top-level and `env.staging` must match on `vars` keys, bindings, `-staging` D1/Vectorize/queue/DLQ/workflow names, queue consumer tuning keys, `triggers.crons`, and `src/index.ts` workflow exports. Tracked `wrangler.jsonc` must use `<REPLACE_WITH_*>` D1 IDs, empty Access AUD/domain, and no `account_id`/`routes`/`route`/`zone_id`/`preview_database_id`. When `wrangler.local.jsonc` exists locally, it must use distinct valid staging/prod UUIDs and fail-closed Access (`workers_dev: false` + non-empty AUD/domain whenever `CF_ACCESS_ENABLED: "true"`).

@@ -24,10 +24,10 @@ Tests are organized to mirror `src/` domains so editing any source module points
 | `src/vector/` | `tests/vector/vector-client.unit.test.ts`, `tests/vector/vector-client.test.ts`, `tests/config/config-env.test.ts` |
 | `src/workflows/` | `tests/workflows/add-episode-entities.test.ts`, `tests/workflows/add-episode-edges.test.ts`, `tests/workflows/communities-sagas.test.ts`, `tests/workflows/ingest-queue.test.ts`, `tests/workflows/reembed-graph.test.ts`, `tests/workflows/scheduled-communities.test.ts` |
 | `migrations/` | `tests/db/schema.test.ts`, `tests/tooling/invariants.test.ts` |
-| `scripts/` & repo invariants | `tests/tooling/migration-script.unit.test.ts`, `tests/tooling/migration-script.test.ts`, `tests/tooling/invariants.test.ts`, `tests/tooling/architecture-layers.test.ts` |
+| `scripts/` & repo invariants | `tests/tooling/invariants.test.ts`, `tests/tooling/architecture-layers.test.ts`, `tests/tooling/update-deps.unit.test.ts` |
 | `tests/helpers/` | `tests/helpers/fixtures.test.ts` |
 
-Note: Tooling and migration-script tests live under `tests/tooling/` (not `tests/scripts/`).
+Note: Tooling tests live under `tests/tooling/` (not `tests/scripts/`).
 
 ## Shared Fixtures (`tests/helpers/*`)
 
