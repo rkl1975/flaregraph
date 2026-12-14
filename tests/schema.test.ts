@@ -1,7 +1,7 @@
-import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { AppEnv } from "../src/types/env";
+import { ensureTestMigrations } from "./helpers/db";
 
 const testEnv = env as unknown as AppEnv;
 
@@ -60,7 +60,7 @@ describe("D1 0001_initial.sql schema", () => {
   beforeAll(async () => {
     expect(testEnv.TEST_MIGRATIONS).toBeDefined();
     expect(testEnv.TEST_MIGRATIONS?.length).toBeGreaterThan(0);
-    await applyD1Migrations(testEnv.DB, testEnv.TEST_MIGRATIONS ?? []);
+    await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
   });
 
   it("creates all 11 relational tables, 2 FTS5 virtual tables, all indexes, and triggers", async () => {

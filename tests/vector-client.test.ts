@@ -1,37 +1,15 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
-import { type AuthContext, AuthError } from "../src/auth/keys";
+import { AuthError } from "../src/auth/keys";
 import { TenantVectorizeClient, toVectorId, VECTOR_DIMENSIONS } from "../src/vector/client";
+import { makeApiKeyAuth } from "./helpers/auth";
 import {
   getSharedMockVectorize,
   MockVectorize,
   resetSharedMockVectorize,
   resolveVectorizeBinding,
 } from "./helpers/mock-vectorize";
-
-function makeBasisVector(
-  primaryIndex: number,
-  secondaryIndex?: number,
-  secondaryWeight = 0,
-): number[] {
-  const vec = new Array<number>(VECTOR_DIMENSIONS).fill(0);
-  vec[primaryIndex] = 1;
-  if (secondaryIndex !== undefined) {
-    vec[secondaryIndex] = secondaryWeight;
-  }
-  return vec;
-}
-
-function makeAuth(overrides: Partial<AuthContext> = {}): AuthContext {
-  return {
-    kind: "api_key",
-    tenantId: "tenant-alpha",
-    keyId: "0123456789abcdef",
-    scopes: ["read", "write"],
-    allowedGroupIds: null,
-    ...overrides,
-  };
-}
+import { makeBasisVector } from "./helpers/vectors";
 
 describe("toVectorId", () => {
   it("builds a deterministic 51-byte ASCII ID for standard UUIDs", async () => {
@@ -256,7 +234,7 @@ describe("TenantVectorizeClient", () => {
       { kind: "e", uuid: "33333333-3333-3333-3333-333333333333", values: makeBasisVector(0) },
     ]);
 
-    const authUnrestricted = makeAuth({ tenantId: "tenant-alpha", allowedGroupIds: null });
+    const authUnrestricted = makeApiKeyAuth({ tenantId: "tenant-alpha", allowedGroupIds: null });
     const allAlpha = await client.queryScoped(authUnrestricted, {
       vector: makeBasisVector(0),
       kind: "entity",
@@ -275,7 +253,7 @@ describe("TenantVectorizeClient", () => {
     });
     expect(onlyGroupA.map((m) => m.uuid)).toEqual(["11111111-1111-1111-1111-111111111111"]);
 
-    const scopedAuth = makeAuth({ tenantId: "tenant-alpha", allowedGroupIds: ["group-b"] });
+    const scopedAuth = makeApiKeyAuth({ tenantId: "tenant-alpha", allowedGroupIds: ["group-b"] });
     const scopedResult = await client.queryScoped(scopedAuth, {
       vector: makeBasisVector(0),
       kind: "entity",
@@ -297,7 +275,7 @@ describe("TenantVectorizeClient", () => {
       { kind: "f", uuid: "11111111-1111-1111-1111-111111111111", values: makeBasisVector(0) },
     ]);
 
-    const denyAllAuth = makeAuth({ tenantId: "tenant-alpha", allowedGroupIds: [] });
+    const denyAllAuth = makeApiKeyAuth({ tenantId: "tenant-alpha", allowedGroupIds: [] });
 
     await expect(
       client.queryScoped(denyAllAuth, {
@@ -343,7 +321,7 @@ describe("TenantVectorizeClient", () => {
     };
 
     const customClient = new TenantVectorizeClient(customIndex);
-    const auth = makeAuth({ tenantId: "tenant-alpha", allowedGroupIds: ["g1", "g3"] });
+    const auth = makeApiKeyAuth({ tenantId: "tenant-alpha", allowedGroupIds: ["g1", "g3"] });
     const matches = await customClient.queryScoped(auth, {
       vector: makeBasisVector(0),
       kind: "entity",
@@ -422,7 +400,7 @@ describe("resolveVectorizeBinding", () => {
     expect(details.dimensions).toBe(768);
 
     const results = await client.queryScoped(
-      makeAuth({ tenantId: "tenant-miniflare", allowedGroupIds: null }),
+      makeApiKeyAuth({ tenantId: "tenant-miniflare", allowedGroupIds: null }),
       { vector: makeBasisVector(3), kind: "entity", topK: 5 },
     );
     expect(results.map((r) => r.uuid)).toEqual(["11111111-1111-1111-1111-111111111111"]);

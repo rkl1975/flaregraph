@@ -1,4 +1,3 @@
-import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -16,11 +15,12 @@ import {
   serializeJsonlDataset,
 } from "../scripts/migrate-from-orbstack";
 import type { EmbeddingProvider } from "../src/ai/embeddings";
-import type { AuthContext } from "../src/auth/keys";
 import { ImportRecordsSchema } from "../src/schemas/graphiti";
 import { importRecordsService, resolveServiceDeps } from "../src/services/graphiti";
 import type { AppEnv } from "../src/types/env";
 import { VECTOR_DIMENSIONS } from "../src/vector/client";
+import { makeApiKeyAuth } from "./helpers/auth";
+import { ensureTestMigrations, resetAllTables, seedTenant } from "./helpers/db";
 import { MockVectorize } from "./helpers/mock-vectorize";
 
 const testEnv = env as unknown as AppEnv;
@@ -700,28 +700,17 @@ describe("S6.1 scripts/migrate-from-orbstack.ts", () => {
     let mockVectorize: MockVectorize;
 
     beforeAll(async () => {
-      await applyD1Migrations(testEnv.DB, testEnv.TEST_MIGRATIONS ?? []);
-      await testEnv.DB.prepare(
-        "INSERT INTO tenants (id, name, created_at) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING",
-      )
-        .bind("tenant-mig-e2e", "Migration E2E Tenant", "2026-06-01T00:00:00.000Z")
-        .run();
+      await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
     });
 
     beforeEach(async () => {
       mockVectorize = new MockVectorize();
-      await testEnv.DB.prepare("DELETE FROM edges WHERE tenant_id = ?")
-        .bind("tenant-mig-e2e")
-        .run();
-      await testEnv.DB.prepare("DELETE FROM episode_entities WHERE tenant_id = ?")
-        .bind("tenant-mig-e2e")
-        .run();
-      await testEnv.DB.prepare("DELETE FROM entities WHERE tenant_id = ?")
-        .bind("tenant-mig-e2e")
-        .run();
-      await testEnv.DB.prepare("DELETE FROM episodes WHERE tenant_id = ?")
-        .bind("tenant-mig-e2e")
-        .run();
+      await resetAllTables(testEnv.DB);
+      await seedTenant(testEnv.DB, {
+        id: "tenant-mig-e2e",
+        name: "Migration E2E Tenant",
+        createdAt: "2026-06-01T00:00:00.000Z",
+      });
     });
 
     it("imports exported Neo4j batches into D1 and MockVectorize preserving temporal fields", async () => {
@@ -732,13 +721,11 @@ describe("S6.1 scripts/migrate-from-orbstack.ts", () => {
           embedding: createDeterministicEmbeddingProvider(),
         },
       });
-      const adminAuth: AuthContext = {
-        kind: "api_key",
+      const adminAuth = makeApiKeyAuth({
         tenantId: "tenant-mig-e2e",
         keyId: "key-admin",
         scopes: ["read", "write", "admin"],
-        allowedGroupIds: null,
-      };
+      });
 
       const rawExport: RawSourceExport = {
         episodes: [

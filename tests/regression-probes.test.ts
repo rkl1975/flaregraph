@@ -1,142 +1,49 @@
-import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import type { Hono } from "hono";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { DecisionProvider } from "../src/ai/decisions";
-import { type EmbeddingProvider, EXPECTED_EMBEDDING_DIMENSIONS } from "../src/ai/embeddings";
-import type { ExtractionProvider, ExtractStructuredParams } from "../src/ai/extraction";
-import { type AIProviderBundle, createMockAIProviders } from "../src/ai/provider";
-import { createApp } from "../src/index";
-import type { HonoAppEnv } from "../src/middleware/auth";
+import type { ExtractStructuredParams } from "../src/ai/extraction";
 import type { AppEnv } from "../src/types/env";
-import { TenantVectorizeClient } from "../src/vector/client";
+import { runAddEpisodePipeline } from "../src/workflows/add-episode";
+import { createTestHarness, restRequest } from "./helpers/app";
 import {
-  type AddEpisodeParams,
-  runAddEpisodePipeline,
-  type WorkflowStepLike,
-} from "../src/workflows/add-episode";
-import { MockVectorize } from "./helpers/mock-vectorize";
+  DEFAULT_TEST_NOW_ISO,
+  DEFAULT_TEST_NOW_MS,
+  ensureTestMigrations,
+  resetAllTables,
+} from "./helpers/db";
+import { makeBasisVector } from "./helpers/vectors";
+import { createRecordingStep } from "./helpers/workflows";
 
 const baseEnv = env as unknown as AppEnv;
-const BASE_NOW_MS = 1_796_600_000_000;
-const BASE_NOW_ISO = new Date(BASE_NOW_MS).toISOString();
+const BASE_NOW_ISO = DEFAULT_TEST_NOW_ISO;
 
 function createRegressionHarness() {
-  const vectorize = new MockVectorize({
-    indexedMetadataKeys: ["tenant_id", "group_id", "kind"],
+  return createTestHarness({
+    baseEnv,
+    nowMs: DEFAULT_TEST_NOW_MS,
+    ai: {
+      embedding: {
+        providerName: "mock",
+        embed: (texts: string[]) => texts.map((_, idx) => makeBasisVector(idx)),
+      },
+      extraction: {
+        providerName: "mock",
+        extractStructured: <T>(params: ExtractStructuredParams<T>): T => {
+          const payload = JSON.parse(params.prompt) as { content?: string };
+          return params.schema.parse({
+            entities: [
+              { name: "ProbeEntity", labels: ["Concept"], summary: payload.content ?? "probe" },
+            ],
+            facts: [],
+          });
+        },
+        generateText: () => "summary",
+      },
+      decision: {
+        providerName: "mock",
+        defaultYesNo: { answer: true, confidence: 0.95, yesProbability: 0.95 },
+      },
+    },
   });
-  const vectorClient = new TenantVectorizeClient(vectorize);
-  const queuedEpisodes: Array<{ id: string; params: AddEpisodeParams }> = [];
-  let seq = 0;
-
-  const embedding: EmbeddingProvider = {
-    providerName: "mock",
-    model: "mock-768",
-    async embed(texts: string[]) {
-      return texts.map((_, idx) => {
-        const vec = new Array<number>(EXPECTED_EMBEDDING_DIMENSIONS).fill(0);
-        vec[idx % EXPECTED_EMBEDDING_DIMENSIONS] = 1;
-        return vec;
-      });
-    },
-  };
-
-  const extraction: ExtractionProvider = {
-    providerName: "mock",
-    model: "mock-extraction",
-    async extractStructured<T>(params: ExtractStructuredParams<T>): Promise<T> {
-      const payload = JSON.parse(params.prompt) as { content?: string };
-      return params.schema.parse({
-        entities: [
-          { name: "ProbeEntity", labels: ["Concept"], summary: payload.content ?? "probe" },
-        ],
-        facts: [],
-      });
-    },
-    async generateText() {
-      return "summary";
-    },
-  };
-
-  const decision: DecisionProvider = {
-    providerName: "mock",
-    model: "mock-decision",
-    async decideYesNo() {
-      return { answer: true, confidence: 0.95, yesProbability: 0.95 };
-    },
-    async decideChoice<K extends string>(params: { options: Record<K, string> }) {
-      const keys = Object.keys(params.options) as K[];
-      const first = keys[0] as K;
-      const probabilities = Object.fromEntries(
-        keys.map((k, idx) => [k, idx === 0 ? 1 : 0]),
-      ) as Record<K, number>;
-      return { choice: first, confidence: 1, probabilities };
-    },
-  };
-
-  const ai: AIProviderBundle = createMockAIProviders({ embedding, extraction, decision });
-
-  const testEnv: AppEnv = {
-    ...baseEnv,
-    ADD_EPISODE_WORKFLOW: {
-      async create(options?: { id?: string; params?: AddEpisodeParams }) {
-        seq += 1;
-        const id = options?.id ?? `wf-ep-${seq}`;
-        if (!options?.params) {
-          throw new Error("ADD_EPISODE_WORKFLOW.create called without params");
-        }
-        queuedEpisodes.push({ id, params: options.params });
-        return { id } as WorkflowInstance;
-      },
-      async get(id: string) {
-        return { id } as WorkflowInstance;
-      },
-    } as unknown as Workflow,
-    BUILD_COMMUNITIES_WORKFLOW: {
-      async create(options?: { id?: string }) {
-        seq += 1;
-        return { id: options?.id ?? `wf-comm-${seq}` } as WorkflowInstance;
-      },
-      async get(id: string) {
-        return { id } as WorkflowInstance;
-      },
-    } as unknown as Workflow,
-  };
-
-  const app: Hono<HonoAppEnv> = createApp({
-    authOptions: { nowMs: () => BASE_NOW_MS },
-    depsFactory: (runtimeEnv) => ({
-      db: runtimeEnv.DB,
-      vectorize: vectorClient,
-      ai,
-      nowMs: () => BASE_NOW_MS,
-    }),
-  });
-
-  return { app, env: testEnv, vectorize, vectorClient, ai, queuedEpisodes };
-}
-
-function createStepRunner(): WorkflowStepLike {
-  return {
-    async do<T extends Rpc.Serializable<T>>(_name: string, callback: () => Promise<T>): Promise<T> {
-      return callback();
-    },
-  };
-}
-
-async function resetDb() {
-  await baseEnv.DB.batch([
-    baseEnv.DB.prepare("DELETE FROM ingestion_dlq"),
-    baseEnv.DB.prepare("DELETE FROM confirm_tokens"),
-    baseEnv.DB.prepare("DELETE FROM sagas"),
-    baseEnv.DB.prepare("DELETE FROM communities"),
-    baseEnv.DB.prepare("DELETE FROM edges"),
-    baseEnv.DB.prepare("DELETE FROM episode_entities"),
-    baseEnv.DB.prepare("DELETE FROM entities"),
-    baseEnv.DB.prepare("DELETE FROM episodes"),
-    baseEnv.DB.prepare("DELETE FROM api_keys"),
-    baseEnv.DB.prepare("DELETE FROM tenants"),
-  ]);
 }
 
 async function req<T = Record<string, unknown>>(
@@ -149,24 +56,7 @@ async function req<T = Record<string, unknown>>(
     headers?: Record<string, string>;
   } = {},
 ): Promise<{ res: Response; data: T }> {
-  const headers: Record<string, string> = { ...(options.headers ?? {}) };
-  if (options.token) {
-    headers.Authorization = `Bearer ${options.token}`;
-  }
-  if (options.body !== undefined && !headers["Content-Type"]) {
-    headers["Content-Type"] = "application/json";
-  }
-
-  const res = await h.app.fetch(
-    new Request(`https://probe.test${path}`, {
-      method: options.method ?? "GET",
-      headers,
-      ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
-    }),
-    h.env,
-  );
-  const data = (await res.json()) as T;
-  return { res, data };
+  return restRequest<T>(h.app, h.env, path, { ...options, baseUrl: "https://probe.test" });
 }
 
 async function setupTenant(
@@ -194,11 +84,11 @@ describe("Gate 2 Regression Probes", () => {
   let h: ReturnType<typeof createRegressionHarness>;
 
   beforeAll(async () => {
-    await applyD1Migrations(baseEnv.DB, baseEnv.TEST_MIGRATIONS ?? []);
+    await ensureTestMigrations(baseEnv.DB, baseEnv.TEST_MIGRATIONS);
   });
 
   beforeEach(async () => {
-    await resetDb();
+    await resetAllTables(baseEnv.DB);
     h = createRegressionHarness();
   });
 
@@ -249,13 +139,13 @@ describe("Gate 2 Regression Probes", () => {
       },
     });
 
-    if (hijackRes.res.status === 202 && h.queuedEpisodes.length > 0) {
-      const job = h.queuedEpisodes.shift();
-      if (!job) {
+    if (hijackRes.res.status === 202 && h.workflows.addEpisode.calls.length > 0) {
+      const job = h.workflows.addEpisode.calls.shift();
+      if (!job?.params) {
         throw new Error("Expected queued episode");
       }
       await expect(
-        runAddEpisodePipeline(job.params, createStepRunner(), h.env, {
+        runAddEpisodePipeline(job.params, createRecordingStep().step, h.env, {
           db: h.env.DB,
           vectorize: h.vectorClient,
           ai: h.ai,
@@ -415,7 +305,7 @@ describe("Gate 2 Regression Probes", () => {
       },
     });
     if (wsRes.res.status === 202) {
-      expect(h.queuedEpisodes[0]?.params.content).toBe("Actual content");
+      expect(h.workflows.addEpisode.calls[0]?.params?.content).toBe("Actual content");
     } else {
       expect(wsRes.res.status).toBe(400);
     }

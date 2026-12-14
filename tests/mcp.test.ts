@@ -1,4 +1,3 @@
-import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Hono } from "hono";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -6,19 +5,33 @@ import type { DecisionProvider } from "../src/ai/decisions";
 import { type EmbeddingProvider, EXPECTED_EMBEDDING_DIMENSIONS } from "../src/ai/embeddings";
 import type { ExtractionProvider } from "../src/ai/extraction";
 import { AIProviderError } from "../src/ai/provider";
-import { generateApiKey, sha256Hex } from "../src/auth/keys";
-import { createTenant, insertApiKey } from "../src/db/tenants";
+import { sha256Hex } from "../src/auth/keys";
 import { createMcpRoutes } from "../src/mcp/server";
 import { GRAPHITI_MCP_TOOL_NAMES } from "../src/mcp/tools";
 import { authMiddleware, type HonoAppEnv, securityHeadersMiddleware } from "../src/middleware/auth";
 import type { AppEnv } from "../src/types/env";
 import { TenantVectorizeClient } from "../src/vector/client";
+import {
+  callMcpTool as callMcpToolHelper,
+  type JsonRpcSuccess,
+  MCP_ACCEPT_HEADER,
+  type McpToolResponsePayload,
+  postMcpRpc as postMcpRpcHelper,
+} from "./helpers/app";
+import { mintTestKey as mintTestKeyHelper } from "./helpers/auth";
+import {
+  DEFAULT_TEST_NOW_ISO,
+  DEFAULT_TEST_NOW_MS,
+  ensureTestMigrations,
+  resetAllTables,
+  seedTenant,
+} from "./helpers/db";
 import { MockVectorize } from "./helpers/mock-vectorize";
 
 const baseEnv = env as unknown as AppEnv;
-const BASE_NOW_MS = 1_796_600_000_000;
-const BASE_NOW_ISO = new Date(BASE_NOW_MS).toISOString();
-const MCP_ACCEPT = "application/json, text/event-stream";
+const BASE_NOW_MS = DEFAULT_TEST_NOW_MS;
+const BASE_NOW_ISO = DEFAULT_TEST_NOW_ISO;
+const MCP_ACCEPT = MCP_ACCEPT_HEADER;
 
 function makeDeterministicVector(seedText: string): number[] {
   const vec = new Array<number>(EXPECTED_EMBEDDING_DIMENSIONS).fill(0);
@@ -170,41 +183,17 @@ function createMcpTestHarness(): McpTestHarness {
   };
 }
 
-interface JsonRpcSuccess<T = unknown> {
-  jsonrpc: "2.0";
-  id: number | string | null;
-  result: T;
-}
-
-interface McpToolResponsePayload {
-  content: Array<{ type: string; text: string }>;
-  isError?: boolean;
-}
-
 async function postMcpRpc<T = unknown>(
   harness: McpTestHarness,
   token: string,
   body: Record<string, unknown>,
   acceptHeader: string | null = MCP_ACCEPT,
 ): Promise<{ res: Response; json: JsonRpcSuccess<T> }> {
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${token}`,
-    "Content-Type": "application/json",
-  };
-  if (acceptHeader !== null) {
-    headers.Accept = acceptHeader;
-  }
-
-  const res = await harness.app.fetch(
-    new Request("https://graphiti.test/mcp", {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-    }),
-    harness.env,
-  );
-  const json = (await res.json()) as JsonRpcSuccess<T>;
-  return { res, json };
+  return postMcpRpcHelper<T>(harness.app, harness.env, body, {
+    token,
+    accept: acceptHeader,
+    baseUrl: "https://graphiti.test",
+  });
 }
 
 async function callMcpTool<T = Record<string, unknown>>(
@@ -214,35 +203,13 @@ async function callMcpTool<T = Record<string, unknown>>(
   args: Record<string, unknown> = {},
   id: number = 1,
 ): Promise<{ res: Response; raw: McpToolResponsePayload; data: T }> {
-  const { res, json } = await postMcpRpc<McpToolResponsePayload>(harness, token, {
-    jsonrpc: "2.0",
+  const result = await callMcpToolHelper<T>(harness.app, harness.env, name, args, {
+    token,
     id,
-    method: "tools/call",
-    params: {
-      name,
-      arguments: args,
-    },
+    baseUrl: "https://graphiti.test",
   });
-
-  expect(res.status).toBe(200);
-  const text = json.result.content[0]?.text ?? "{}";
-  const data = JSON.parse(text) as T;
-  return { res, raw: json.result, data };
-}
-
-async function resetDatabase(): Promise<void> {
-  await baseEnv.DB.batch([
-    baseEnv.DB.prepare("DELETE FROM ingestion_dlq"),
-    baseEnv.DB.prepare("DELETE FROM confirm_tokens"),
-    baseEnv.DB.prepare("DELETE FROM sagas"),
-    baseEnv.DB.prepare("DELETE FROM communities"),
-    baseEnv.DB.prepare("DELETE FROM edges"),
-    baseEnv.DB.prepare("DELETE FROM episode_entities"),
-    baseEnv.DB.prepare("DELETE FROM entities"),
-    baseEnv.DB.prepare("DELETE FROM episodes"),
-    baseEnv.DB.prepare("DELETE FROM api_keys"),
-    baseEnv.DB.prepare("DELETE FROM tenants"),
-  ]);
+  expect(result.res.status).toBe(200);
+  return result;
 }
 
 async function mintTestKey(options: {
@@ -250,17 +217,13 @@ async function mintTestKey(options: {
   scopes: Array<"read" | "write" | "admin">;
   allowedGroupIds: string[] | null;
 }): Promise<string> {
-  const generated = await generateApiKey(baseEnv.API_KEY_PEPPER);
-  await insertApiKey(baseEnv.DB, {
-    id: generated.keyId,
+  const minted = await mintTestKeyHelper(baseEnv, {
     tenantId: options.tenantId,
-    keyHash: generated.keyHash,
     scopes: options.scopes,
     allowedGroupIds: options.allowedGroupIds,
     createdAt: BASE_NOW_MS,
-    expiresAt: null,
   });
-  return generated.rawKey;
+  return minted.rawKey;
 }
 
 describe("Stateless Streamable HTTP MCP Server (/mcp)", () => {
@@ -272,20 +235,19 @@ describe("Stateless Streamable HTTP MCP Server (/mcp)", () => {
   let restrictedGroupKey: string;
 
   beforeAll(async () => {
-    const migrations = baseEnv.TEST_MIGRATIONS ?? [];
-    await applyD1Migrations(baseEnv.DB, migrations);
+    await ensureTestMigrations(baseEnv.DB, baseEnv.TEST_MIGRATIONS);
   });
 
   beforeEach(async () => {
-    await resetDatabase();
+    await resetAllTables(baseEnv.DB);
     harness = createMcpTestHarness();
 
-    await createTenant(baseEnv.DB, {
+    await seedTenant(baseEnv.DB, {
       id: "tenant-alpha",
       name: "Tenant Alpha",
       createdAt: BASE_NOW_ISO,
     });
-    await createTenant(baseEnv.DB, {
+    await seedTenant(baseEnv.DB, {
       id: "tenant-beta",
       name: "Tenant Beta",
       createdAt: BASE_NOW_ISO,

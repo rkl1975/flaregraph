@@ -1,4 +1,3 @@
-import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { Hono } from "hono";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -40,6 +39,12 @@ import {
   resolveConfirmTokenFromRequest,
 } from "../../src/security/confirm-token";
 import type { AppEnv } from "../../src/types/env";
+
+import {
+  ensureTestMigrations,
+  resetAllTables,
+  seedTenant as seedTenantHelper,
+} from "../helpers/db";
 
 const baseEnv = env as unknown as AppEnv;
 
@@ -513,7 +518,7 @@ async function signJwt(
 }
 
 async function seedTenant(id: string, name: string): Promise<void> {
-  await createTenant(baseEnv.DB, { id, name, createdAt: BASE_NOW_ISO });
+  await seedTenantHelper(baseEnv.DB, { id, name, createdAt: BASE_NOW_ISO });
 }
 
 async function seedApiKey(params: {
@@ -615,29 +620,14 @@ async function seedEpisodeAndEdge(params: {
   ]);
 }
 
-async function cleanDatabase(): Promise<void> {
-  await baseEnv.DB.batch([
-    baseEnv.DB.prepare("DELETE FROM confirm_tokens"),
-    baseEnv.DB.prepare("DELETE FROM ingestion_dlq"),
-    baseEnv.DB.prepare("DELETE FROM edges"),
-    baseEnv.DB.prepare("DELETE FROM episode_entities"),
-    baseEnv.DB.prepare("DELETE FROM episodes"),
-    baseEnv.DB.prepare("DELETE FROM entities"),
-    baseEnv.DB.prepare("DELETE FROM communities"),
-    baseEnv.DB.prepare("DELETE FROM sagas"),
-    baseEnv.DB.prepare("DELETE FROM api_keys"),
-    baseEnv.DB.prepare("DELETE FROM tenants"),
-  ]);
-}
-
 describe("M2 Security Matrix (cross-tenant, scopes, JWKS, confirm_token, redaction, headers)", () => {
   beforeAll(async () => {
-    await applyD1Migrations(baseEnv.DB, baseEnv.TEST_MIGRATIONS ?? []);
+    await ensureTestMigrations(baseEnv.DB, baseEnv.TEST_MIGRATIONS);
   });
 
   beforeEach(async () => {
     clearJwksCache();
-    await cleanDatabase();
+    await resetAllTables(baseEnv.DB);
   });
 
   afterEach(() => {

@@ -1,9 +1,5 @@
-import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { type EmbeddingProvider, EXPECTED_EMBEDDING_DIMENSIONS } from "../src/ai/embeddings";
-import type { AuthContext } from "../src/auth/keys";
-import { createTenant } from "../src/db/tenants";
 import {
   isFeatureFlagEnabled,
   type RerankerBinding,
@@ -18,41 +14,21 @@ import {
 } from "../src/services/graphiti";
 import type { AppEnv } from "../src/types/env";
 import { TenantVectorizeClient } from "../src/vector/client";
+import { createTestAIProviders } from "./helpers/ai";
+import { makeApiKeyAuth } from "./helpers/auth";
+import { ensureTestMigrations, resetAllTables, seedTenant } from "./helpers/db";
 import { MockVectorize } from "./helpers/mock-vectorize";
+import { makeDeterministicVector } from "./helpers/vectors";
 
 const testEnv = env as unknown as AppEnv;
 
-function makeDeterministicVector(seed: number): number[] {
-  const vec = new Array<number>(EXPECTED_EMBEDDING_DIMENSIONS).fill(0);
-  vec[Math.abs(seed) % EXPECTED_EMBEDDING_DIMENSIONS] = 1;
-  return vec;
-}
-
-function makeFixedEmbedding(): EmbeddingProvider {
-  return {
-    providerName: "mock-embed",
-    model: "mock-768",
-    async embed(texts: string[]): Promise<number[][]> {
-      return texts.map(() => makeDeterministicVector(1));
-    },
-  };
-}
-
 describe("S7.1 feature-flagged search reranking (bge-reranker-base + MMR)", () => {
   beforeAll(async () => {
-    if (testEnv.TEST_MIGRATIONS) {
-      await applyD1Migrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
-    }
+    await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
   });
 
   beforeEach(async () => {
-    await testEnv.DB.batch([
-      testEnv.DB.prepare("DELETE FROM edges"),
-      testEnv.DB.prepare("DELETE FROM episode_entities"),
-      testEnv.DB.prepare("DELETE FROM entities"),
-      testEnv.DB.prepare("DELETE FROM episodes"),
-      testEnv.DB.prepare("DELETE FROM tenants"),
-    ]);
+    await resetAllTables(testEnv.DB);
   });
 
   it("evaluates feature flags strictly as true/false", () => {
@@ -134,14 +110,8 @@ describe("S7.1 feature-flagged search reranking (bge-reranker-base + MMR)", () =
   });
 
   it("ignores rerank and mmr when FEATURE_SEARCH_RERANK is false, and applies them when true", async () => {
-    await createTenant(testEnv.DB, { id: "t-rerank", name: "Rerank Tenant" });
-    const auth: AuthContext = {
-      kind: "api_key",
-      tenantId: "t-rerank",
-      keyId: "k-1",
-      scopes: ["read", "write"],
-      allowedGroupIds: null,
-    };
+    await seedTenant(testEnv.DB, { id: "t-rerank", name: "Rerank Tenant" });
+    const auth = makeApiKeyAuth({ tenantId: "t-rerank", keyId: "k-1" });
 
     const mockVec = new MockVectorize();
     const vectorize = new TenantVectorizeClient(mockVec);
@@ -161,21 +131,9 @@ describe("S7.1 feature-flagged search reranking (bge-reranker-base + MMR)", () =
       {
         db: testEnv.DB,
         vectorize,
-        ai: {
-          embedding: makeFixedEmbedding(),
-          extraction: {
-            providerName: "mock",
-            model: "mock",
-            extractStructured: vi.fn(),
-            generateText: vi.fn(),
-          },
-          decision: {
-            providerName: "mock",
-            model: "mock",
-            decideYesNo: vi.fn(),
-            decideChoice: vi.fn(),
-          },
-        },
+        ai: createTestAIProviders({
+          embedding: { fallbackVector: makeDeterministicVector(1) },
+        }),
       },
     );
 

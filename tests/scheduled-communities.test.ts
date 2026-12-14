@@ -1,27 +1,19 @@
-import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createTenant } from "../src/db/tenants";
 import type { AppEnv } from "../src/types/env";
 import type { BuildCommunitiesParams } from "../src/workflows/build-communities";
 import { runScheduledCommunities } from "../src/workflows/scheduled-communities";
+import { ensureTestMigrations, resetAllTables, seedTenant } from "./helpers/db";
 
 const testEnv = env as unknown as AppEnv;
 
 describe("S7.2 feature-flagged scheduled build_communities Cron handler", () => {
   beforeAll(async () => {
-    if (testEnv.TEST_MIGRATIONS) {
-      await applyD1Migrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
-    }
+    await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
   });
 
   beforeEach(async () => {
-    await testEnv.DB.batch([
-      testEnv.DB.prepare("DELETE FROM communities"),
-      testEnv.DB.prepare("DELETE FROM edges"),
-      testEnv.DB.prepare("DELETE FROM entities"),
-      testEnv.DB.prepare("DELETE FROM tenants"),
-    ]);
+    await resetAllTables(testEnv.DB);
   });
 
   it("is a strict no-op (0 DB queries, 0 workflow calls) when FEATURE_SCHEDULED_COMMUNITIES is false", async () => {
@@ -43,7 +35,7 @@ describe("S7.2 feature-flagged scheduled build_communities Cron handler", () => 
   });
 
   it("enqueues BuildCommunitiesWorkflow only for stale groups up to SCHEDULED_COMMUNITIES_MAX_GROUPS", async () => {
-    await createTenant(testEnv.DB, { id: "t-cron", name: "Cron Tenant" });
+    await seedTenant(testEnv.DB, { id: "t-cron", name: "Cron Tenant" });
 
     // Seed 3 groups: g-fresh (community newer than edge), g-stale-1 (no community), g-stale-2 (edge newer than community)
     await testEnv.DB.batch([
@@ -110,8 +102,8 @@ describe("S7.2 feature-flagged scheduled build_communities Cron handler", () => 
   });
 
   it("enforces per-tenant round-robin fairness and isolates per-group enqueue errors", async () => {
-    await createTenant(testEnv.DB, { id: "t-noisy", name: "Noisy Tenant" });
-    await createTenant(testEnv.DB, { id: "t-quiet", name: "Quiet Tenant" });
+    await seedTenant(testEnv.DB, { id: "t-noisy", name: "Noisy Tenant" });
+    await seedTenant(testEnv.DB, { id: "t-quiet", name: "Quiet Tenant" });
 
     await testEnv.DB.batch([
       testEnv.DB.prepare(
