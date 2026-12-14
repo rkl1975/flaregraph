@@ -12,6 +12,7 @@ import {
   requireBootstrapAdmin,
   requireScope,
 } from "../auth/scopes";
+import { readVectorCapacityConfig } from "../config/env";
 import {
   claimDlqEntryForReplay,
   getIngestionDlqById,
@@ -47,12 +48,6 @@ import {
   runConfirmTokenGate,
   type ServiceRuntimeDeps,
 } from "./runtime";
-
-export const FREE_TIER_VECTOR_LIMIT = 6510;
-export const VECTOR_CAPACITY_WARNING_RATIO = 0.8;
-export const VECTOR_CAPACITY_WARNING_THRESHOLD = Math.ceil(
-  FREE_TIER_VECTOR_LIMIT * VECTOR_CAPACITY_WARNING_RATIO,
-); // 5208
 
 export interface StatusCounts {
   episodes: number;
@@ -141,7 +136,8 @@ export async function getStatusService(
 
   const tenantAi = resolveAiForTenant(deps, tenant);
   const vectorCount = Number(vecDescribe.vectorCount ?? 0);
-  const vectorCapacityWarning = vectorCount >= VECTOR_CAPACITY_WARNING_THRESHOLD;
+  const { warningThreshold } = readVectorCapacityConfig(deps.env);
+  const vectorCapacityWarning = vectorCount >= warningThreshold;
   const isAdmin = auth.kind === "bootstrap" || auth.scopes.includes("admin");
 
   return {

@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 import { EXPECTED_EMBEDDING_DIMENSIONS } from "../../src/ai/embeddings";
 import {
   DEFAULT_SCHEDULED_COMMUNITIES_MAX_GROUPS,
+  DEFAULT_VECTOR_CAPACITY_LIMIT,
+  DEFAULT_VECTOR_CAPACITY_WARNING_THRESHOLD,
   MAX_SCHEDULED_COMMUNITIES_GROUPS,
   parseEnvBoolean,
   parseEnvInt,
   readScheduledCommunitiesConfig,
+  readVectorCapacityConfig,
 } from "../../src/config/env";
 import {
   assertValidVectorValues,
@@ -74,6 +77,38 @@ describe("src/config/env: parsing helpers", () => {
     ).toEqual({
       enabled: true,
       maxGroups: DEFAULT_SCHEDULED_COMMUNITIES_MAX_GROUPS,
+    });
+  });
+
+  it("reads vector capacity config with Paid defaults and lower custom overrides", () => {
+    const defaultExpected = {
+      limit: DEFAULT_VECTOR_CAPACITY_LIMIT,
+      warningThreshold: DEFAULT_VECTOR_CAPACITY_WARNING_THRESHOLD,
+    };
+    expect(DEFAULT_VECTOR_CAPACITY_LIMIT).toBe(20_000_000);
+    expect(DEFAULT_VECTOR_CAPACITY_WARNING_THRESHOLD).toBe(16_000_000);
+
+    expect(readVectorCapacityConfig({})).toEqual(defaultExpected);
+    expect(readVectorCapacityConfig({ VECTOR_CAPACITY_LIMIT: undefined })).toEqual(defaultExpected);
+    expect(readVectorCapacityConfig({ VECTOR_CAPACITY_LIMIT: "" })).toEqual(defaultExpected);
+    expect(readVectorCapacityConfig({ VECTOR_CAPACITY_LIMIT: "not-a-number" })).toEqual(
+      defaultExpected,
+    );
+    expect(readVectorCapacityConfig({ VECTOR_CAPACITY_LIMIT: "20000000" })).toEqual({
+      limit: 20_000_000,
+      warningThreshold: 16_000_000,
+    });
+    expect(readVectorCapacityConfig({ VECTOR_CAPACITY_LIMIT: "6510" })).toEqual({
+      limit: 6510,
+      warningThreshold: 5208,
+    });
+    expect(readVectorCapacityConfig({ VECTOR_CAPACITY_LIMIT: "0" })).toEqual({
+      limit: 1,
+      warningThreshold: 1,
+    });
+    expect(readVectorCapacityConfig({ VECTOR_CAPACITY_LIMIT: "-5" })).toEqual({
+      limit: 1,
+      warningThreshold: 1,
     });
   });
 });

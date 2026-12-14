@@ -64,7 +64,7 @@ Live Cloudflare Workers Observability telemetry shows warm REST calls averaging 
 | :--- | :--- | :--- | :--- |
 | **API & MCP Runtime** | Workers (`src/index.ts`, Hono) | 10M req/mo, 30M CPU-ms/mo, up to 30s CPU/req | Measured ~9.5 ms avg CPU on `fetch`, ~26 ms avg CPU on `AddEpisodeWorkflow` |
 | **Graph & Search DB** | D1 (`DB`, `migrations/`) | 25B row reads/mo, 50M row writes/mo, 5 GB storage | Authoritative bi-temporal SQLite + FTS5 + recursive CTE store |
-| **Semantic Vectors** | Vectorize (`VECTORIZE`, 768-dim cosine) | 50M queried + 10M stored dimensions/mo | `/v1/status` emits `vector_capacity_warning` at 5,208 vectors (80% of the 6,510-vector free threshold) |
+| **Semantic Vectors** | Vectorize (`VECTORIZE`, 768-dim cosine) | 50M queried + 10M stored dimensions/mo | `/v1/status` emits `vector_capacity_warning` at 80% of `VECTOR_CAPACITY_LIMIT` (default `20,000,000` vectors for Workers Paid, warning at `16,000,000`) |
 | **Durable Ingestion** | Queues (`INGEST_QUEUE` + DLQ) + Workflows | 1M queue ops/mo; Workflows: 500,000 steps/mo + 1 GB-month | Buffers 250+ message bursts, exponential backoff retries, D1 `ingestion_dlq` |
 | **AI & Embeddings** | Gemini (`gemini-3.5-flash-lite`, `gemini-embedding-001`, `gemini-decision-1`) + Workers AI (`AI`) | 10,000 Neurons/day free on Workers AI; Gemini billed via Google API | Set all `DEFAULT_*_PROVIDER` vars to `"workers-ai"` for 100% Cloudflare-hosted inference |
 
@@ -165,6 +165,7 @@ Output token caps are enforced by default (`4096` extraction, `1024` text summar
 | `FEATURE_SCHEDULED_COMMUNITIES` | `"false"` | Enables daily Cron (`0 3 * * *`) to run `BuildCommunitiesWorkflow` on stale groups (capped by `SCHEDULED_COMMUNITIES_MAX_GROUPS`, default `5`). |
 | `FEATURE_BULK_REEMBED` | `"false"` | Enables two-phase `POST /v1/admin/reembed` and `ReembedGraphWorkflow` (keyset-paginated `<= 50`/step). |
 | `CF_ACCESS_ENABLED` | `"false"` in tracked `wrangler.jsonc` (set `"true"` in `wrangler.local.jsonc`) | Requires valid Cloudflare Access JWT headers on all non-`/health` routes (requires `workers_dev: false`). |
+| `VECTOR_CAPACITY_LIMIT` | `"20000000"` | Vectorize vector limit used by `/v1/status` and `get_status` to emit `vector_capacity_warning` at 80% (default `16,000,000` for Workers Paid; lower to e.g. `6510` for custom/Free caps). |
 
 ---
 

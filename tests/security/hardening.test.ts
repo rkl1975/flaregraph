@@ -109,6 +109,49 @@ describe("src/security + src/middleware/auth: pre-deploy security hardening", ()
     expect(status.counts.entities).toBe(1);
   });
 
+  it("evaluates vector_capacity_warning against configurable VECTOR_CAPACITY_LIMIT", async () => {
+    await seedTenant(testEnv.DB, { id: "t-sec", name: "Sec Tenant" });
+    const vecClient = new TenantVectorizeClient(new MockVectorize());
+    const describeSpy = vi.spyOn(vecClient, "describe");
+    const mockDescribe = (vectorCount: number) => ({
+      id: "mock-vectorize-id",
+      name: "mock-vectorize",
+      config: { dimensions: 768, metric: "cosine" as const },
+      vectorsCount: vectorCount,
+      vectorCount,
+      dimensions: 768,
+    });
+    const readAuth = makeApiKeyAuth({
+      tenantId: "t-sec",
+      keyId: "k-read-cap",
+      scopes: ["read"],
+    });
+
+    const paidDeps = resolveServiceDeps(testEnv, { db: testEnv.DB, vectorize: vecClient });
+    for (const [count, expected] of [
+      [23_896, false],
+      [15_999_999, false],
+      [16_000_000, true],
+    ] as const) {
+      describeSpy.mockResolvedValueOnce(mockDescribe(count));
+      const res = await getStatusService(paidDeps, readAuth);
+      expect(res.vector_capacity_warning).toBe(expected);
+    }
+
+    const freeOverrideDeps = resolveServiceDeps(
+      { ...testEnv, VECTOR_CAPACITY_LIMIT: "6510" },
+      { db: testEnv.DB, vectorize: vecClient },
+    );
+    for (const [count, expected] of [
+      [5_207, false],
+      [5_208, true],
+    ] as const) {
+      describeSpy.mockResolvedValueOnce(mockDescribe(count));
+      const res = await getStatusService(freeOverrideDeps, readAuth);
+      expect(res.vector_capacity_warning).toBe(expected);
+    }
+  });
+
   it("throttles Cloudflare Access JWKS forceRefresh within 60s cooldown on unknown kid", async () => {
     const fetchMock = vi.fn(
       async () => new Response(JSON.stringify({ keys: [] }), { status: 200 }),
