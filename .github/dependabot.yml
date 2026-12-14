@@ -6,6 +6,7 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    rebase-strategy: "disabled"
     groups:
       npm-prod-minor-patch:
         dependency-type: "production"
@@ -23,6 +24,7 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    rebase-strategy: "disabled"
     groups:
       github-actions:
         patterns:
