@@ -31,7 +31,11 @@
     "invariants:test": "python3 -m unittest discover -s scripts -p 'test_*.py'",
     "check:licenses": "python3 scripts/check-licenses.py",
     "verify:fast": "node scripts/verify.mjs --fast",
-    "verify": "node scripts/verify.mjs"
+    "verify": "node scripts/verify.mjs",
+    "clean": "rm -rf .wrangler/tmp coverage dist scripts/__pycache__",
+    "bootstrap:worktree": "bash scripts/bootstrap-worktree.sh",
+    "doctor": "bash scripts/doctor.sh",
+    "setup": "bash scripts/setup-dev.sh"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

@@ -16,6 +16,7 @@ wrangler.local.jsonc
 node_modules/
 dist/
 coverage/
+.tools/
 
 # Migration dumps & logs
 *.jsonl
