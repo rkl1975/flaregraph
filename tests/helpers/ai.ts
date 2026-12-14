@@ -43,9 +43,11 @@ export function createMockEmbeddingProvider(
         return await options.embed(texts);
       }
       return texts.map((text) => {
-        const mapped = options.vectors?.[text];
-        if (mapped) {
-          return [...mapped];
+        if (options.vectors && Object.hasOwn(options.vectors, text)) {
+          const mapped = options.vectors[text];
+          if (mapped) {
+            return [...mapped];
+          }
         }
         if (options.fallbackVector) {
           return [...options.fallbackVector];

@@ -1,9 +1,6 @@
 import { env } from "cloudflare:workers";
 import { Hono } from "hono";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { DecisionProvider } from "../../src/ai/decisions";
-import { type EmbeddingProvider, EXPECTED_EMBEDDING_DIMENSIONS } from "../../src/ai/embeddings";
-import type { ExtractionProvider } from "../../src/ai/extraction";
 import { AIProviderError } from "../../src/ai/provider";
 import { sha256Hex } from "../../src/auth/keys";
 import { createMcpRoutes } from "../../src/mcp/server";
@@ -20,9 +17,9 @@ import {
   type JsonRpcSuccess,
   MCP_ACCEPT_HEADER,
   type McpToolResponsePayload,
-  postMcpRpc as postMcpRpcHelper,
+  postMcpRpc,
 } from "../helpers/app";
-import { mintTestKey as mintTestKeyHelper } from "../helpers/auth";
+import { mintTestKey } from "../helpers/auth";
 import {
   DEFAULT_TEST_NOW_ISO,
   DEFAULT_TEST_NOW_MS,
@@ -30,130 +27,49 @@ import {
   resetAllTables,
   seedTenant,
 } from "../helpers/db";
-import { MockVectorize } from "../helpers/mock-vectorize";
+import {
+  createStubWorkflowBindings,
+  createTestAIProviders,
+  MockVectorize,
+  type StubWorkflowBindings,
+} from "../helpers/pure";
 
 const baseEnv = env as unknown as AppEnv;
-const BASE_NOW_MS = DEFAULT_TEST_NOW_MS;
-const BASE_NOW_ISO = DEFAULT_TEST_NOW_ISO;
-const MCP_ACCEPT = MCP_ACCEPT_HEADER;
-
-function makeDeterministicVector(seedText: string): number[] {
-  const vec = new Array<number>(EXPECTED_EMBEDDING_DIMENSIONS).fill(0);
-  const lower = seedText.toLowerCase();
-  if (lower.includes("alice") || lower.includes("typescript")) {
-    vec[0] = 0.9;
-    vec[1] = 0.4;
-  } else if (lower.includes("bob") || lower.includes("cloudflare")) {
-    vec[2] = 0.9;
-    vec[3] = 0.4;
-  } else {
-    vec[4] = 0.9;
-    vec[5] = 0.4;
-  }
-  let acc = 0;
-  for (let i = 0; i < lower.length; i++) {
-    acc = (acc + lower.charCodeAt(i) * (i + 1)) % EXPECTED_EMBEDDING_DIMENSIONS;
-  }
-  vec[acc] = (vec[acc] ?? 0) + 0.25;
-  return vec;
-}
-
-function makeMockEmbedding(): EmbeddingProvider {
-  return {
-    providerName: "mock-embed",
-    model: "mock-bge-768",
-    async embed(texts: string[]): Promise<number[][]> {
-      return texts.map((text) => makeDeterministicVector(text));
-    },
-  };
-}
-
-function makeMockExtraction(): ExtractionProvider {
-  return {
-    providerName: "mock-extract",
-    model: "mock-gemini",
-    async extractStructured<T>(params: {
-      system: string;
-      prompt: string;
-      schema: import("zod").ZodType<T>;
-      schemaName: string;
-    }): Promise<T> {
-      throw new AIProviderError(
-        "malformed_structured_output",
-        "mock-extract",
-        `Unexpected structured call for ${params.schemaName}`,
-      );
-    },
-    async generateText(params: { system: string; prompt: string }): Promise<string> {
-      return `Saga narrative summary: ${params.prompt.replace(/\s+/g, " ").slice(0, 120)}`;
-    },
-  };
-}
-
-function makeMockDecision(): DecisionProvider {
-  return {
-    providerName: "mock-decision",
-    model: "mock-decision-1",
-    async decideYesNo() {
-      return { answer: true, confidence: 0.9, yesProbability: 0.9 };
-    },
-    async decideChoice<K extends string>(params: { options: Record<K, string> }) {
-      const keys = Object.keys(params.options) as K[];
-      const choice = keys[0] as K;
-      const probabilities = Object.fromEntries(
-        keys.map((k, idx) => [k, idx === 0 ? 1 : 0]),
-      ) as Record<K, number>;
-      return { choice, confidence: 1, probabilities };
-    },
-  };
-}
-
-interface WorkflowCallRecord {
-  workflow: "add_episode" | "build_communities";
-  id: string;
-  params: unknown;
-}
 
 interface McpTestHarness {
   app: Hono<HonoAppEnv>;
   env: AppEnv;
   vectorize: MockVectorize;
-  workflowCalls: WorkflowCallRecord[];
+  workflows: StubWorkflowBindings;
   nowMs: () => number;
   setNowMs: (next: number) => void;
 }
 
 function createMcpTestHarness(): McpTestHarness {
-  let currentNowMs = BASE_NOW_MS;
+  let currentNowMs = DEFAULT_TEST_NOW_MS;
   const vectorize = new MockVectorize();
   const vectorClient = new TenantVectorizeClient(vectorize);
-  const workflowCalls: WorkflowCallRecord[] = [];
-  let seq = 0;
+  const workflows = createStubWorkflowBindings();
+  const ai = createTestAIProviders({
+    extraction: {
+      extractStructured: async (params) => {
+        throw new AIProviderError(
+          "malformed_structured_output",
+          "mock-extract",
+          `Unexpected structured call for ${params.schemaName}`,
+        );
+      },
+      generateText: async (params) =>
+        `Saga narrative summary: ${params.prompt.replace(/\s+/g, " ").slice(0, 120)}`,
+    },
+    decision: {
+      defaultYesNo: { answer: true, confidence: 0.9, yesProbability: 0.9 },
+    },
+  });
 
   const testEnv: AppEnv = {
     ...baseEnv,
-    ADD_EPISODE_WORKFLOW: {
-      async create(options?: { id?: string; params?: unknown }) {
-        seq += 1;
-        const id = options?.id ?? `wf-ep-${seq}`;
-        workflowCalls.push({ workflow: "add_episode", id, params: options?.params });
-        return { id } as WorkflowInstance;
-      },
-      async get(id: string) {
-        return { id } as WorkflowInstance;
-      },
-    } as unknown as Workflow,
-    BUILD_COMMUNITIES_WORKFLOW: {
-      async create(options?: { id?: string; params?: unknown }) {
-        seq += 1;
-        const id = options?.id ?? `wf-comm-${seq}`;
-        workflowCalls.push({ workflow: "build_communities", id, params: options?.params });
-        return { id } as WorkflowInstance;
-      },
-      async get(id: string) {
-        return { id } as WorkflowInstance;
-      },
-    } as unknown as Workflow,
+    ...workflows.envBindings,
   };
 
   const app = new Hono<HonoAppEnv>();
@@ -165,11 +81,7 @@ function createMcpTestHarness(): McpTestHarness {
       depsFactory: (runtimeEnv) => ({
         db: runtimeEnv.DB,
         vectorize: vectorClient,
-        ai: {
-          embedding: makeMockEmbedding(),
-          extraction: makeMockExtraction(),
-          decision: makeMockDecision(),
-        },
+        ai,
         nowMs: () => currentNowMs,
       }),
     }),
@@ -179,25 +91,12 @@ function createMcpTestHarness(): McpTestHarness {
     app,
     env: testEnv,
     vectorize,
-    workflowCalls,
+    workflows,
     nowMs: () => currentNowMs,
     setNowMs: (next: number) => {
       currentNowMs = next;
     },
   };
-}
-
-async function postMcpRpc<T = unknown>(
-  harness: McpTestHarness,
-  token: string,
-  body: Record<string, unknown>,
-  acceptHeader: string | null = MCP_ACCEPT,
-): Promise<{ res: Response; json: JsonRpcSuccess<T> }> {
-  return postMcpRpcHelper<T>(harness.app, harness.env, body, {
-    token,
-    accept: acceptHeader,
-    baseUrl: "https://graphiti.test",
-  });
 }
 
 async function callMcpTool<T = Record<string, unknown>>(
@@ -210,24 +109,9 @@ async function callMcpTool<T = Record<string, unknown>>(
   const result = await callMcpToolHelper<T>(harness.app, harness.env, name, args, {
     token,
     id,
-    baseUrl: "https://graphiti.test",
   });
   expect(result.res.status).toBe(200);
   return result;
-}
-
-async function mintTestKey(options: {
-  tenantId: string;
-  scopes: Array<"read" | "write" | "admin">;
-  allowedGroupIds: string[] | null;
-}): Promise<string> {
-  const minted = await mintTestKeyHelper(baseEnv, {
-    tenantId: options.tenantId,
-    scopes: options.scopes,
-    allowedGroupIds: options.allowedGroupIds,
-    createdAt: BASE_NOW_MS,
-  });
-  return minted.rawKey;
 }
 
 describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
@@ -249,39 +133,49 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
     await seedTenant(baseEnv.DB, {
       id: "tenant-alpha",
       name: "Tenant Alpha",
-      createdAt: BASE_NOW_ISO,
+      createdAt: DEFAULT_TEST_NOW_ISO,
     });
     await seedTenant(baseEnv.DB, {
       id: "tenant-beta",
       name: "Tenant Beta",
-      createdAt: BASE_NOW_ISO,
+      createdAt: DEFAULT_TEST_NOW_ISO,
     });
 
-    adminKey = await mintTestKey({
-      tenantId: "tenant-alpha",
-      scopes: ["read", "write", "admin"],
-      allowedGroupIds: null,
-    });
-    writeKey = await mintTestKey({
-      tenantId: "tenant-alpha",
-      scopes: ["read", "write"],
-      allowedGroupIds: null,
-    });
-    readKey = await mintTestKey({
-      tenantId: "tenant-alpha",
-      scopes: ["read"],
-      allowedGroupIds: null,
-    });
-    denyAllGroupKey = await mintTestKey({
-      tenantId: "tenant-alpha",
-      scopes: ["read", "write", "admin"],
-      allowedGroupIds: [],
-    });
-    restrictedGroupKey = await mintTestKey({
-      tenantId: "tenant-alpha",
-      scopes: ["read", "write"],
-      allowedGroupIds: ["group-a"],
-    });
+    adminKey = (
+      await mintTestKey(baseEnv, {
+        tenantId: "tenant-alpha",
+        scopes: ["read", "write", "admin"],
+        allowedGroupIds: null,
+      })
+    ).rawKey;
+    writeKey = (
+      await mintTestKey(baseEnv, {
+        tenantId: "tenant-alpha",
+        scopes: ["read", "write"],
+        allowedGroupIds: null,
+      })
+    ).rawKey;
+    readKey = (
+      await mintTestKey(baseEnv, {
+        tenantId: "tenant-alpha",
+        scopes: ["read"],
+        allowedGroupIds: null,
+      })
+    ).rawKey;
+    denyAllGroupKey = (
+      await mintTestKey(baseEnv, {
+        tenantId: "tenant-alpha",
+        scopes: ["read", "write", "admin"],
+        allowedGroupIds: [],
+      })
+    ).rawKey;
+    restrictedGroupKey = (
+      await mintTestKey(baseEnv, {
+        tenantId: "tenant-alpha",
+        scopes: ["read", "write"],
+        allowedGroupIds: ["group-a"],
+      })
+    ).rawKey;
   });
 
   it("enforces auth, Accept header (406), method restrictions (405 + Allow: POST), security headers, and 64 KB body limit (413)", async () => {
@@ -289,7 +183,7 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
       new Request("https://graphiti.test/mcp", {
         method: "POST",
         headers: {
-          Accept: MCP_ACCEPT,
+          Accept: MCP_ACCEPT_HEADER,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
@@ -301,10 +195,10 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
     expect(unauthRes.headers.get("X-Content-Type-Options")).toBe("nosniff");
 
     const noAccept = await postMcpRpc(
-      harness,
-      readKey,
+      harness.app,
+      harness.env,
       { jsonrpc: "2.0", id: 1, method: "tools/list" },
-      "application/json",
+      { token: readKey, accept: "application/json" },
     );
     expect(noAccept.res.status).toBe(406);
     expect(noAccept.res.headers.get("Cache-Control")).toBe("no-store");
@@ -315,7 +209,7 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
         method: "GET",
         headers: {
           Authorization: `Bearer ${readKey}`,
-          Accept: MCP_ACCEPT,
+          Accept: MCP_ACCEPT_HEADER,
         },
       }),
       harness.env,
@@ -356,7 +250,7 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
         method: "POST",
         headers: {
           Authorization: `Bearer ${writeKey}`,
-          Accept: MCP_ACCEPT,
+          Accept: MCP_ACCEPT_HEADER,
           "Content-Type": "application/json",
         },
         body: oversizedPayload,
@@ -378,7 +272,7 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
         method: "POST",
         headers: {
           Authorization: `Bearer ${writeKey}`,
-          Accept: MCP_ACCEPT,
+          Accept: MCP_ACCEPT_HEADER,
           "Content-Type": "application/json",
           "Transfer-Encoding": "chunked",
         },
@@ -392,11 +286,16 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
   it("lists all 13 Graphiti tools via tools/list without requiring initialize", async () => {
     const { res, json } = await postMcpRpc<{
       tools: Array<{ name: string; inputSchema: { type?: string } }>;
-    }>(harness, readKey, {
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/list",
-    });
+    }>(
+      harness.app,
+      harness.env,
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+      },
+      { token: readKey },
+    );
 
     expect(res.status).toBe(200);
     expect(res.headers.get("Mcp-Session-Id")).toBeNull();
@@ -438,7 +337,7 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
         uuid: "33333333-3333-4333-8333-333333333333",
         name: "USES",
         fact: "Alice uses TypeScript on Cloudflare Workers",
-        valid_at: BASE_NOW_ISO,
+        valid_at: DEFAULT_TEST_NOW_ISO,
       },
     });
 
@@ -518,8 +417,7 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
     expect(addMemRes.raw.isError).toBeUndefined();
     expect(addMemRes.data.status).toBe("queued");
     expect(addMemRes.data.tenant_id).toBe("tenant-alpha");
-    expect(harness.workflowCalls).toHaveLength(1);
-    expect(harness.workflowCalls[0]?.workflow).toBe("add_episode");
+    expect(harness.workflows.addEpisode.calls).toHaveLength(1);
 
     // Seed an episode, linked entity, and saga in D1 so read/synthesis tools can operate deterministically
     const epUuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -541,9 +439,9 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
         null,
         "Bob deployed Workers",
         contentSha,
-        BASE_NOW_ISO,
+        DEFAULT_TEST_NOW_ISO,
         "deploy-saga",
-        BASE_NOW_ISO,
+        DEFAULT_TEST_NOW_ISO,
       ),
       baseEnv.DB.prepare(
         `INSERT INTO entities (
@@ -558,13 +456,13 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
         '["Person"]',
         "Platform engineer",
         "sha-bob",
-        BASE_NOW_ISO,
-        BASE_NOW_ISO,
+        DEFAULT_TEST_NOW_ISO,
+        DEFAULT_TEST_NOW_ISO,
       ),
       baseEnv.DB.prepare(
         `INSERT INTO episode_entities (tenant_id, group_id, episode_uuid, entity_uuid, created_at)
          VALUES (?, ?, ?, ?, ?)`,
-      ).bind("tenant-alpha", "group-a", epUuid, entUuid, BASE_NOW_ISO),
+      ).bind("tenant-alpha", "group-a", epUuid, entUuid, DEFAULT_TEST_NOW_ISO),
       baseEnv.DB.prepare(
         `INSERT INTO sagas (tenant_id, uuid, group_id, name, summary, episode_uuids, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -575,7 +473,7 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
         "deploy-saga",
         null,
         JSON.stringify([epUuid]),
-        BASE_NOW_ISO,
+        DEFAULT_TEST_NOW_ISO,
       ),
     ]);
 
@@ -603,7 +501,7 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
     }>(harness, writeKey, "build_communities", { group_id: "group-a" });
     expect(buildCommRes.raw.isError).toBeUndefined();
     expect(buildCommRes.data.status).toBe("queued");
-    expect(harness.workflowCalls.some((w) => w.workflow === "build_communities")).toBe(true);
+    expect(harness.workflows.buildCommunities.calls.length).toBeGreaterThanOrEqual(1);
 
     const sagaRes = await callMcpTool<{
       uuid: string;
@@ -700,8 +598,8 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
         "text",
         "Orphan ep",
         contentSha,
-        BASE_NOW_ISO,
-        BASE_NOW_ISO,
+        DEFAULT_TEST_NOW_ISO,
+        DEFAULT_TEST_NOW_ISO,
       ),
       baseEnv.DB.prepare(
         `INSERT INTO entities (
@@ -716,13 +614,13 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
         '["Entity"]',
         "Only in ep",
         "sha-orphan",
-        BASE_NOW_ISO,
-        BASE_NOW_ISO,
+        DEFAULT_TEST_NOW_ISO,
+        DEFAULT_TEST_NOW_ISO,
       ),
       baseEnv.DB.prepare(
         `INSERT INTO episode_entities (tenant_id, group_id, episode_uuid, entity_uuid, created_at)
          VALUES (?, ?, ?, ?, ?)`,
-      ).bind("tenant-alpha", "group-a", epUuid, orphanEntityUuid, BASE_NOW_ISO),
+      ).bind("tenant-alpha", "group-a", epUuid, orphanEntityUuid, DEFAULT_TEST_NOW_ISO),
     ]);
 
     const dryEp = await callMcpTool<{
@@ -876,18 +774,16 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
     const leakyHarness = createMcpTestHarness();
     const leakyApp = new Hono<HonoAppEnv>();
     leakyApp.use("/mcp", securityHeadersMiddleware());
-    leakyApp.use("/mcp", authMiddleware({ nowMs: () => BASE_NOW_MS }));
+    leakyApp.use("/mcp", authMiddleware({ nowMs: () => DEFAULT_TEST_NOW_MS }));
     leakyApp.route(
       "/",
       createMcpRoutes({
         depsFactory: (runtimeEnv) => ({
           db: runtimeEnv.DB,
           vectorize: new TenantVectorizeClient(leakyHarness.vectorize),
-          ai: {
+          ai: createTestAIProviders({
             embedding: {
-              providerName: "mock-embed",
-              model: "mock-768",
-              async embed() {
+              embed: async () => {
                 throw new AIProviderError(
                   "provider_request_failed",
                   "openai",
@@ -895,9 +791,7 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
                 );
               },
             },
-            extraction: makeMockExtraction(),
-            decision: makeMockDecision(),
-          },
+          }),
         }),
       }),
     );
@@ -907,7 +801,7 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
         method: "POST",
         headers: {
           Authorization: `Bearer ${writeKey}`,
-          Accept: MCP_ACCEPT,
+          Accept: MCP_ACCEPT_HEADER,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({

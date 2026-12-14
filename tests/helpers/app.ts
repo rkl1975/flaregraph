@@ -7,7 +7,7 @@ import type { HonoAppEnv } from "../../src/middleware/auth";
 import type { AppEnv } from "../../src/types/env";
 import { TenantVectorizeClient } from "../../src/vector/client";
 import { createTestAIProviders, type TestAIProvidersOptions } from "./ai";
-import { DEFAULT_TEST_NOW_MS } from "./db";
+import { DEFAULT_TEST_NOW_MS } from "./constants";
 import { MockVectorize } from "./mock-vectorize";
 import { createStubWorkflowBindings, type StubWorkflowBindings } from "./workflows";
 
@@ -124,6 +124,8 @@ export interface RestRequestOptions {
   body?: unknown;
   headers?: Record<string, string>;
   baseUrl?: string;
+  /** Set to `false` to return raw response text instead of parsing JSON. Defaults to `true`. */
+  parseJson?: boolean;
 }
 
 /**
@@ -158,9 +160,10 @@ export async function restRequest<T = Record<string, unknown>>(
   const url =
     path.startsWith("http://") || path.startsWith("https://") ? path : `${baseUrl}${path}`;
 
+  const method = options.method ?? "GET";
   const res = await app.fetch(
     new Request(url, {
-      method: options.method ?? "GET",
+      method,
       headers,
       body,
     }),
@@ -169,24 +172,37 @@ export async function restRequest<T = Record<string, unknown>>(
   );
 
   const text = await res.text();
-  let data: T;
+  if (options.parseJson === false) {
+    return { res, data: text as unknown as T };
+  }
   if (text.length === 0) {
-    data = {} as T;
-  } else {
-    try {
-      data = JSON.parse(text) as T;
-    } catch {
-      data = text as unknown as T;
-    }
+    throw new Error(
+      `Expected JSON response from ${method} ${path} (status ${res.status}), but received empty body`,
+    );
+  }
+  let data: T;
+  try {
+    data = JSON.parse(text) as T;
+  } catch (err) {
+    throw new Error(
+      `Failed to parse JSON response from ${method} ${path} (status ${res.status}): ${err instanceof Error ? err.message : String(err)}\nBody: ${text.slice(0, 300)}`,
+    );
   }
 
   return { res, data };
+}
+
+export interface JsonRpcErrorPayload {
+  code: number;
+  message: string;
+  data?: unknown;
 }
 
 export interface JsonRpcSuccess<T = unknown> {
   jsonrpc: "2.0";
   id: number | string | null;
   result: T;
+  error?: JsonRpcErrorPayload;
 }
 
 export interface McpToolResponsePayload {
@@ -232,7 +248,15 @@ export async function postMcpRpc<T = unknown>(
     {} as ExecutionContext,
   );
 
-  const json = (await res.json()) as JsonRpcSuccess<T>;
+  const text = await res.text();
+  let json: JsonRpcSuccess<T>;
+  try {
+    json = JSON.parse(text) as JsonRpcSuccess<T>;
+  } catch (err) {
+    throw new Error(
+      `Failed to parse JSON-RPC response from POST /mcp (status ${res.status}): ${err instanceof Error ? err.message : String(err)}\nBody: ${text.slice(0, 300)}`,
+    );
+  }
   return { res, json };
 }
 
@@ -274,13 +298,27 @@ export async function callMcpTool<T = Record<string, unknown>>(
     },
   );
 
-  const raw: McpToolResponsePayload = json.result ?? { content: [] };
-  const text = raw.content?.[0]?.text ?? "{}";
+  if (json.error !== undefined) {
+    throw new Error(
+      `MCP tool "${name}" returned JSON-RPC error (status ${res.status}, code ${json.error.code}): ${json.error.message}`,
+    );
+  }
+  if (!json.result) {
+    throw new Error(`MCP tool "${name}" returned no result payload (status ${res.status})`);
+  }
+
+  const raw: McpToolResponsePayload = json.result;
+  const text = raw.content?.[0]?.text;
+  if (typeof text !== "string") {
+    throw new Error(`MCP tool "${name}" returned no text content (status ${res.status})`);
+  }
   let data: T;
   try {
     data = JSON.parse(text) as T;
-  } catch {
-    data = text as unknown as T;
+  } catch (err) {
+    throw new Error(
+      `MCP tool "${name}" returned non-JSON text payload (status ${res.status}): ${err instanceof Error ? err.message : String(err)}\nText: ${text.slice(0, 300)}`,
+    );
   }
 
   return { res, raw, data };

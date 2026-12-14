@@ -1,59 +1,20 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
-  type CliStorage,
   parseCliArgs,
   type RawSourceExport,
   runMigration,
 } from "../../scripts/migrate-from-orbstack";
-import type { EmbeddingProvider } from "../../src/ai/embeddings";
 import { ImportRecordsSchema } from "../../src/schemas/graphiti";
 import { importRecordsService, resolveServiceDeps } from "../../src/services/graphiti";
 import type { AppEnv } from "../../src/types/env";
-import { VECTOR_DIMENSIONS } from "../../src/vector/client";
+import { createMockEmbeddingProvider } from "../helpers/ai";
 import { makeApiKeyAuth } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
 import { MockVectorize } from "../helpers/mock-vectorize";
+import { createMemoryStorage } from "./fixtures";
 
 const testEnv = env as unknown as AppEnv;
-
-function createMemoryStorage(initialFiles: Record<string, string> = {}): {
-  storage: CliStorage;
-  files: Map<string, string>;
-} {
-  const files = new Map<string, string>(Object.entries(initialFiles));
-  const storage: CliStorage = {
-    async exists(filePath: string): Promise<boolean> {
-      return files.has(filePath);
-    },
-    async readText(filePath: string): Promise<string> {
-      const val = files.get(filePath);
-      if (val === undefined) {
-        throw new Error(`ENOENT: ${filePath}`);
-      }
-      return val;
-    },
-    async writeText(filePath: string, content: string): Promise<void> {
-      files.set(filePath, content);
-    },
-  };
-  return { storage, files };
-}
-
-function createDeterministicEmbeddingProvider(): EmbeddingProvider {
-  return {
-    providerName: "mock-migration-embed",
-    model: "mock-768",
-    async embed(texts: string[]): Promise<number[][]> {
-      return texts.map((text, idx) => {
-        const vec = new Array<number>(VECTOR_DIMENSIONS).fill(0);
-        vec[0] = ((text.length % 100) + 1) / 100;
-        vec[1] = ((idx % 50) + 1) / 50;
-        return vec;
-      });
-    },
-  };
-}
 
 describe("scripts/migrate-from-orbstack.ts: offline D1 + MockVectorize import integration", () => {
   let mockVectorize: MockVectorize;
@@ -77,7 +38,7 @@ describe("scripts/migrate-from-orbstack.ts: offline D1 + MockVectorize import in
     const deps = resolveServiceDeps(testEnv, {
       vectorizeBinding: mockVectorize as unknown as VectorizeIndex,
       ai: {
-        embedding: createDeterministicEmbeddingProvider(),
+        embedding: createMockEmbeddingProvider({ providerName: "mock-migration-embed" }),
       },
     });
     const adminAuth = makeApiKeyAuth({

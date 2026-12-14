@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { type AuthContext, generateApiKey } from "../../src/auth/keys";
+import { generateApiKey } from "../../src/auth/keys";
 import { insertApiKey } from "../../src/db/tenants";
 import { createApp } from "../../src/index";
 import { clearJwksCache, verifyCloudflareAccessJwt } from "../../src/middleware/auth";
@@ -13,6 +13,7 @@ import {
 } from "../../src/services/graphiti";
 import type { AppEnv } from "../../src/types/env";
 import { TenantVectorizeClient } from "../../src/vector/client";
+import { makeApiKeyAuth } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
 import { MockVectorize } from "../helpers/mock-vectorize";
 
@@ -62,13 +63,12 @@ describe("src/security + src/middleware/auth: pre-deploy security hardening", ()
       createdAt: Date.now(),
     });
 
-    const restrictedAdmin: AuthContext = {
-      kind: "api_key",
+    const restrictedAdmin = makeApiKeyAuth({
       tenantId: "t-sec",
       keyId: "k-admin-a",
       scopes: ["read", "write", "admin"],
       allowedGroupIds: ["group-a"],
-    };
+    });
 
     const deps = resolveServiceDeps(
       { ...testEnv, CONFIRM_TOKEN_SECRET: "test-confirm-secret" },
@@ -99,13 +99,12 @@ describe("src/security + src/middleware/auth: pre-deploy security hardening", ()
       vectorize: new TenantVectorizeClient(new MockVectorize()),
     });
 
-    const restrictedRead: AuthContext = {
-      kind: "api_key",
+    const restrictedRead = makeApiKeyAuth({
       tenantId: "t-sec",
       keyId: "k-read-a",
       scopes: ["read"],
       allowedGroupIds: ["group-a"],
-    };
+    });
     const status = await getStatusService(deps, restrictedRead);
     expect(status.counts.entities).toBe(1);
   });

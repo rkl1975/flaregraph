@@ -38,9 +38,6 @@ import { normalizeUnitVector } from "../helpers/vectors";
 import { createRecordingStep } from "../helpers/workflows";
 
 const baseEnv = env as unknown as AppEnv;
-const BASE_NOW_MS = DEFAULT_TEST_NOW_MS;
-const BASE_NOW_ISO = DEFAULT_TEST_NOW_ISO;
-const MCP_ACCEPT = MCP_ACCEPT_HEADER;
 
 /**
  * Deterministic 768-dim topic-aligned embedding helper:
@@ -121,7 +118,7 @@ function createE2EMockAIProviders(): AIProviderBundle {
           content?: string;
         };
         const content = payload.content ?? "";
-        const refTime = payload.reference_time ?? BASE_NOW_ISO;
+        const refTime = payload.reference_time ?? DEFAULT_TEST_NOW_ISO;
 
         if (content.includes("fail-extraction")) {
           throw new AIProviderError(
@@ -269,18 +266,8 @@ function createE2EMockAIProviders(): AIProviderBundle {
   return createMockAIProviders({ embedding, extraction, decision });
 }
 
-type E2EHarness = TestHarness;
-
-function createE2EHarness(): E2EHarness {
-  return createTestHarness({
-    baseEnv,
-    nowMs: BASE_NOW_MS,
-    ai: createE2EMockAIProviders(),
-  });
-}
-
 async function restRequest<T = Record<string, unknown>>(
-  harness: E2EHarness,
+  harness: TestHarness,
   path: string,
   options: {
     method?: string;
@@ -289,14 +276,11 @@ async function restRequest<T = Record<string, unknown>>(
     headers?: Record<string, string>;
   } = {},
 ): Promise<{ res: Response; data: T }> {
-  return restRequestHelper<T>(harness.app, harness.env, path, {
-    ...options,
-    baseUrl: "https://graphiti.test",
-  });
+  return restRequestHelper<T>(harness.app, harness.env, path, options);
 }
 
 async function callMcpTool<T = Record<string, unknown>>(
-  harness: E2EHarness,
+  harness: TestHarness,
   token: string,
   name: string,
   args: Record<string, unknown> = {},
@@ -307,7 +291,6 @@ async function callMcpTool<T = Record<string, unknown>>(
     token,
     id,
     headers: extraHeaders,
-    baseUrl: "https://graphiti.test",
   });
   expect(result.res.status).toBe(200);
   expect(result.res.headers.get("Cache-Control")).toBe("no-store");
@@ -316,7 +299,7 @@ async function callMcpTool<T = Record<string, unknown>>(
 }
 
 async function bootstrapTenantAndKeys(
-  harness: E2EHarness,
+  harness: TestHarness,
   tenantId = "tenant-e2e",
 ): Promise<{
   tenantId: string;
@@ -375,7 +358,7 @@ async function bootstrapTenantAndKeys(
 }
 
 describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", () => {
-  let harness: E2EHarness;
+  let harness: TestHarness;
 
   beforeAll(async () => {
     await ensureTestMigrations(baseEnv.DB, baseEnv.TEST_MIGRATIONS);
@@ -383,7 +366,11 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
 
   beforeEach(async () => {
     await resetAllTables(baseEnv.DB);
-    harness = createE2EHarness();
+    harness = createTestHarness({
+      baseEnv,
+      nowMs: DEFAULT_TEST_NOW_MS,
+      ai: createE2EMockAIProviders(),
+    });
   });
 
   it("1 & 7: bootstraps tenant + mints scoped keys via BOOTSTRAP_ADMIN_TOKEN, serves /health, and enforces 405 Allow: POST + security headers on GET/DELETE /mcp", async () => {
@@ -437,7 +424,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
           method,
           headers: {
             Authorization: `Bearer ${writeKey}`,
-            Accept: MCP_ACCEPT,
+            Accept: MCP_ACCEPT_HEADER,
           },
         }),
         harness.env,
@@ -631,7 +618,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
         vectorize: harness.vectorClient,
         ai: harness.ai,
         workflowId: job.id,
-        now: () => BASE_NOW_ISO,
+        now: () => DEFAULT_TEST_NOW_ISO,
       });
       expect(wfResult.status).toBe("completed");
       expect(wfResult.extractedFactsCount).toBe(1);
@@ -777,7 +764,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
         extraction: harness.ai.extraction,
         embedding: harness.ai.embedding,
         step: commStep,
-        now: () => new Date(BASE_NOW_MS),
+        now: () => new Date(DEFAULT_TEST_NOW_MS),
       },
       commJob.params,
     );
@@ -814,7 +801,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
     expect(mcpSaga.data.episodeCount).toBe(2);
     expect(mcpSaga.data.summary).toContain("Saga Summary:");
 
-    harness.setNowMs(BASE_NOW_MS + 5_000);
+    harness.setNowMs(DEFAULT_TEST_NOW_MS + 5_000);
     const restSaga = await restRequest<{
       uuid: string;
       name: string;
@@ -856,7 +843,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
         name: "Bob D1 Episode",
         episode_body: "Bob uses Cloudflare D1.",
         group_id: "group-del",
-        reference_time: BASE_NOW_ISO,
+        reference_time: DEFAULT_TEST_NOW_ISO,
       },
     });
     const epJob = harness.workflows.addEpisode.calls.shift();
@@ -868,7 +855,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
       db: harness.env.DB,
       vectorize: harness.vectorClient,
       ai: harness.ai,
-      now: () => BASE_NOW_ISO,
+      now: () => DEFAULT_TEST_NOW_ISO,
     });
 
     const epEntitiesRes = await restRequest<{ entities: Array<{ uuid: string }> }>(
@@ -1092,7 +1079,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
         name: "Failing Episode",
         episode_body: "fail-extraction Bob uses Cloudflare D1",
         group_id: "ops",
-        reference_time: BASE_NOW_ISO,
+        reference_time: DEFAULT_TEST_NOW_ISO,
       },
     });
     const failedJob = harness.workflows.addEpisode.calls.shift();
@@ -1107,7 +1094,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
         vectorize: harness.vectorClient,
         ai: harness.ai,
         workflowId: failedJob.id,
-        now: () => BASE_NOW_ISO,
+        now: () => DEFAULT_TEST_NOW_ISO,
       }),
     ).rejects.toThrow(/Simulated extraction failure/);
 
@@ -1176,7 +1163,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
         vectorize: harness.vectorClient,
         ai: healthyAi,
         workflowId: replayedJob.id,
-        now: () => BASE_NOW_ISO,
+        now: () => DEFAULT_TEST_NOW_ISO,
       },
     );
     expect(replayedOutcome.status).toBe("completed");
@@ -1260,7 +1247,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
           group_id: "imported",
           name: `Ep ${i}`,
           content: `Body ${i}`,
-          reference_time: BASE_NOW_ISO,
+          reference_time: DEFAULT_TEST_NOW_ISO,
         })),
       },
     });
@@ -1695,12 +1682,12 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
       },
     } as unknown as D1Database;
     const constraintApp = createApp({
-      authOptions: { nowMs: () => BASE_NOW_MS },
+      authOptions: { nowMs: () => DEFAULT_TEST_NOW_MS },
       depsFactory: () => ({
         db: constraintDb,
         vectorize: harness.vectorClient,
         ai: harness.ai,
-        nowMs: () => BASE_NOW_MS,
+        nowMs: () => DEFAULT_TEST_NOW_MS,
       }),
     });
 
@@ -1725,7 +1712,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
         method: "POST",
         headers: {
           Authorization: `Bearer ${writeKey}`,
-          Accept: MCP_ACCEPT,
+          Accept: MCP_ACCEPT_HEADER,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
@@ -1786,13 +1773,13 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
     };
 
     const sentinelApp = createApp({
-      authOptions: { nowMs: () => BASE_NOW_MS },
+      authOptions: { nowMs: () => DEFAULT_TEST_NOW_MS },
       depsFactory: () => ({
         db: throwingDb,
         vectorize: harness.vectorClient,
         ai: harness.ai,
         env: sentinelEnv,
-        nowMs: () => BASE_NOW_MS,
+        nowMs: () => DEFAULT_TEST_NOW_MS,
       }),
     });
 
@@ -1827,7 +1814,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
           method: "POST",
           headers: {
             Authorization: `Bearer ${adminKey}`,
-            Accept: MCP_ACCEPT,
+            Accept: MCP_ACCEPT_HEADER,
             "Content-Type": "application/json",
             "X-Request-Id": reqId,
           },
@@ -2032,7 +2019,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
 
     // 10c. app.onError delegates to handleRouteError even when depsFactory throws directly
     const throwingFactoryApp = createApp({
-      authOptions: { nowMs: () => BASE_NOW_MS },
+      authOptions: { nowMs: () => DEFAULT_TEST_NOW_MS },
       depsFactory: () => {
         throw new Error(SENTINEL);
       },
@@ -2293,7 +2280,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
     // Seed 6 episodes, 3 communities, and 3 DLQ entries (2 pending + 1 replayed)
     const statements: D1PreparedStatement[] = [];
     for (let i = 1; i <= 6; i++) {
-      const iso = new Date(BASE_NOW_MS + i * 1000).toISOString();
+      const iso = new Date(DEFAULT_TEST_NOW_MS + i * 1000).toISOString();
       statements.push(
         baseEnv.DB.prepare(
           `INSERT INTO episodes (
@@ -2318,7 +2305,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
     }
 
     for (let i = 1; i <= 3; i++) {
-      const iso = new Date(BASE_NOW_MS + i * 1000).toISOString();
+      const iso = new Date(DEFAULT_TEST_NOW_MS + i * 1000).toISOString();
       statements.push(
         baseEnv.DB.prepare(
           `INSERT INTO communities (
@@ -2340,9 +2327,13 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
     }
 
     const dlqRows = [
-      { id: "dlq-q-1", createdAt: BASE_NOW_MS + 1000, replayedAt: null },
-      { id: "dlq-q-2", createdAt: BASE_NOW_MS + 2000, replayedAt: null },
-      { id: "dlq-q-3", createdAt: BASE_NOW_MS + 3000, replayedAt: BASE_NOW_MS + 4000 },
+      { id: "dlq-q-1", createdAt: DEFAULT_TEST_NOW_MS + 1000, replayedAt: null },
+      { id: "dlq-q-2", createdAt: DEFAULT_TEST_NOW_MS + 2000, replayedAt: null },
+      {
+        id: "dlq-q-3",
+        createdAt: DEFAULT_TEST_NOW_MS + 3000,
+        replayedAt: DEFAULT_TEST_NOW_MS + 4000,
+      },
     ];
     for (const row of dlqRows) {
       statements.push(
@@ -2720,7 +2711,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
       name: "MCP Delete Episode",
       episode_body: "Bob uses D1 for MCP delete parity.",
       group_id: "alpha-team",
-      reference_time: BASE_NOW_ISO,
+      reference_time: DEFAULT_TEST_NOW_ISO,
     });
     await restRequest(harness, "/v1/episodes", {
       method: "POST",
@@ -2730,7 +2721,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
         name: "REST Delete Episode",
         episode_body: "Bob uses D1 for REST delete parity.",
         group_id: "beta-team",
-        reference_time: BASE_NOW_ISO,
+        reference_time: DEFAULT_TEST_NOW_ISO,
       },
     });
 
@@ -2743,7 +2734,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
         db: harness.env.DB,
         vectorize: harness.vectorClient,
         ai: harness.ai,
-        now: () => BASE_NOW_ISO,
+        now: () => DEFAULT_TEST_NOW_ISO,
       });
     }
 

@@ -1,9 +1,9 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { createTenant, type TenantRecord } from "../../src/db/tenants";
 import type { TestD1Migration } from "../../src/types/env";
+import { DEFAULT_TEST_NOW_ISO, DEFAULT_TEST_NOW_MS } from "./constants";
 
-export const DEFAULT_TEST_NOW_MS = 1_796_600_000_000;
-export const DEFAULT_TEST_NOW_ISO = new Date(DEFAULT_TEST_NOW_MS).toISOString();
+export { DEFAULT_TEST_NOW_ISO, DEFAULT_TEST_NOW_MS };
 
 /**
  * Every user table defined across migrations 0001-0004 in foreign-key-safe

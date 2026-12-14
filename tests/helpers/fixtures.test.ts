@@ -215,6 +215,15 @@ describe("tests/helpers: shared test fixtures", () => {
     expect(vectors[0]).toHaveLength(VECTOR_DIMENSIONS);
     expect(embedder.calls).toEqual([["hello"]]);
 
+    // Prototype property names must not collide with Object.prototype in vector lookup maps
+    const mappedEmbedder = createMockEmbeddingProvider({
+      vectors: { hello: makeBasisVector(5) },
+    });
+    const protoVectors = await mappedEmbedder.embed(["hello", "constructor", "toString"]);
+    expect(protoVectors[0]?.[5]).toBeCloseTo(1, 6);
+    expect(protoVectors[1]).toHaveLength(VECTOR_DIMENSIONS);
+    expect(protoVectors[2]).toHaveLength(VECTOR_DIMENSIONS);
+
     const decision = await ai.decision.decideYesNo({
       input: "test",
       instructions: "test",
@@ -295,5 +304,18 @@ describe("tests/helpers: shared test fixtures", () => {
     }>(harness.app, harness.env, "list_groups", {}, { token: key.rawKey });
     expect(mcpRes.status).toBe(200);
     expect(mcpData.groups.map((g) => g.group_id)).toEqual(["main"]);
+
+    await expect(
+      callMcpTool(
+        harness.app,
+        harness.env,
+        "list_groups",
+        {},
+        {
+          token: key.rawKey,
+          accept: "application/json",
+        },
+      ),
+    ).rejects.toThrow(/returned JSON-RPC error/);
   });
 });

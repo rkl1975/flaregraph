@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   buildImportBatches,
-  type CliStorage,
   CliValidationError,
   getCheckpointStatePath,
   type MigrationCheckpointState,
@@ -14,29 +13,7 @@ import {
   serializeJsonlDataset,
 } from "../../scripts/migrate-from-orbstack";
 import { ImportRecordsSchema } from "../../src/schemas/graphiti";
-
-function createMemoryStorage(initialFiles: Record<string, string> = {}): {
-  storage: CliStorage;
-  files: Map<string, string>;
-} {
-  const files = new Map<string, string>(Object.entries(initialFiles));
-  const storage: CliStorage = {
-    async exists(filePath: string): Promise<boolean> {
-      return files.has(filePath);
-    },
-    async readText(filePath: string): Promise<string> {
-      const val = files.get(filePath);
-      if (val === undefined) {
-        throw new Error(`ENOENT: ${filePath}`);
-      }
-      return val;
-    },
-    async writeText(filePath: string, content: string): Promise<void> {
-      files.set(filePath, content);
-    },
-  };
-  return { storage, files };
-}
+import { createMemoryStorage } from "./fixtures";
 
 describe("scripts/migrate-from-orbstack.ts: CLI, normalization, batching & checkpointing", () => {
   describe("parseCliArgs", () => {

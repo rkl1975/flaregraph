@@ -1,7 +1,7 @@
 import { type AuthContext, generateApiKey, type Scope } from "../../src/auth/keys";
 import { insertApiKey } from "../../src/db/tenants";
 import type { AppEnv } from "../../src/types/env";
-import { DEFAULT_TEST_NOW_MS } from "./db";
+import { DEFAULT_TEST_NOW_MS } from "./constants";
 
 export type { AuthContext, Scope };
 

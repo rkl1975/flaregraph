@@ -6,78 +6,9 @@ import { traverseGraphFromCenter } from "../../src/search/traversal";
 import type { AppEnv } from "../../src/types/env";
 import { makeApiKeyAuth } from "../helpers/auth";
 import { ensureTestMigrations, seedTenant } from "../helpers/db";
+import { insertEdge, insertEntity, SEARCH_TEST_NOW_ISO as NOW_ISO } from "./fixtures";
 
 const testEnv = env as unknown as AppEnv;
-const NOW_ISO = "2026-12-06T00:00:00.000Z";
-
-async function insertEntity(
-  db: D1Database,
-  input: {
-    tenantId: string;
-    uuid: string;
-    groupId: string;
-    name: string;
-    summary: string;
-  },
-): Promise<void> {
-  await db
-    .prepare(
-      `INSERT INTO entities (
-        tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(
-      input.tenantId,
-      input.uuid,
-      input.groupId,
-      input.name,
-      input.name.trim().toLowerCase(),
-      '["Entity"]',
-      input.summary,
-      `sha-${input.uuid}`,
-      NOW_ISO,
-      NOW_ISO,
-    )
-    .run();
-}
-
-async function insertEdge(
-  db: D1Database,
-  input: {
-    tenantId: string;
-    uuid: string;
-    groupId: string;
-    sourceNodeUuid: string;
-    targetNodeUuid: string;
-    name: string;
-    fact: string;
-    validAt?: string | null;
-    invalidAt?: string | null;
-  },
-): Promise<void> {
-  await db
-    .prepare(
-      `INSERT INTO edges (
-        tenant_id, uuid, group_id, source_node_uuid, target_node_uuid,
-        name, fact, text_sha256, episodes, created_at, valid_at, invalid_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(
-      input.tenantId,
-      input.uuid,
-      input.groupId,
-      input.sourceNodeUuid,
-      input.targetNodeUuid,
-      input.name,
-      input.fact,
-      `sha-${input.uuid}`,
-      '["ep-1"]',
-      NOW_ISO,
-      input.validAt ?? NOW_ISO,
-      input.invalidAt ?? null,
-    )
-    .run();
-}
 
 describe("src/search/fts + src/search/traversal: FTS5 sanitizer, BM25 search, and cycle-safe graph traversal", () => {
   beforeAll(async () => {

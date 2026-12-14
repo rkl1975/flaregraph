@@ -40,11 +40,7 @@ import {
 } from "../../src/security/confirm-token";
 import type { AppEnv } from "../../src/types/env";
 
-import {
-  ensureTestMigrations,
-  resetAllTables,
-  seedTenant as seedTenantHelper,
-} from "../helpers/db";
+import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
 
 const baseEnv = env as unknown as AppEnv;
 
@@ -517,10 +513,6 @@ async function signJwt(
   return `${headerB64}.${payloadB64}.${bytesToBase64Url(new Uint8Array(signature))}`;
 }
 
-async function seedTenant(id: string, name: string): Promise<void> {
-  await seedTenantHelper(baseEnv.DB, { id, name, createdAt: BASE_NOW_ISO });
-}
-
 async function seedApiKey(params: {
   tenantId: string;
   scopes: Scope[];
@@ -636,8 +628,8 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
 
   describe("1. Cross-tenant isolation", () => {
     it("prevents Tenant A from querying, mutating, overwriting, or minting keys for Tenant B", async () => {
-      await seedTenant("tenant-a", "Tenant A");
-      await seedTenant("tenant-b", "Tenant B");
+      await seedTenant(baseEnv.DB, { id: "tenant-a", name: "Tenant A", createdAt: BASE_NOW_ISO });
+      await seedTenant(baseEnv.DB, { id: "tenant-b", name: "Tenant B", createdAt: BASE_NOW_ISO });
 
       const tenantAAdmin = await seedApiKey({
         tenantId: "tenant-a",
@@ -986,7 +978,7 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
 
   describe("3. API key lifecycle & allowed_group_ids enforcement", () => {
     it("enforces [], [g1], null group ACLs, expired/revoked lifecycle, and missing API_KEY_PEPPER", async () => {
-      await seedTenant("t-acl", "ACL Tenant");
+      await seedTenant(baseEnv.DB, { id: "t-acl", name: "ACL Tenant", createdAt: BASE_NOW_ISO });
       await seedEpisodeAndEdge({
         tenantId: "t-acl",
         groupId: "g1",
@@ -1217,7 +1209,11 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
 
   describe("4. Cloudflare Access RS256 JWKS verification", () => {
     it("verifies valid RS256 JWTs and fails closed on every invalid or unavailable condition", async () => {
-      await seedTenant("t-cf", "CF Access Tenant");
+      await seedTenant(baseEnv.DB, {
+        id: "t-cf",
+        name: "CF Access Tenant",
+        createdAt: BASE_NOW_ISO,
+      });
       const key = await seedApiKey({
         tenantId: "t-cf",
         scopes: ["read"],
@@ -1481,8 +1477,16 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
 
   describe("5. Two-phase confirm_token matrix", () => {
     it("enforces dry_run TTL, single-use, replay, expiry, binding mismatches, header/body support, bootstrap target, and unset secret", async () => {
-      await seedTenant("t-ct", "Confirm Token Tenant");
-      await seedTenant("t-ct-other", "Other Tenant");
+      await seedTenant(baseEnv.DB, {
+        id: "t-ct",
+        name: "Confirm Token Tenant",
+        createdAt: BASE_NOW_ISO,
+      });
+      await seedTenant(baseEnv.DB, {
+        id: "t-ct-other",
+        name: "Other Tenant",
+        createdAt: BASE_NOW_ISO,
+      });
 
       const adminKey1 = await seedApiKey({
         tenantId: "t-ct",
@@ -1764,7 +1768,7 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
 
   describe("6. Secret redaction & response security headers", () => {
     it("sets Cache-Control: no-store and X-Content-Type-Options: nosniff on /v1/* and /mcp for 200 and error responses", async () => {
-      await seedTenant("t-hdr", "Header Tenant");
+      await seedTenant(baseEnv.DB, { id: "t-hdr", name: "Header Tenant", createdAt: BASE_NOW_ISO });
       const readKey = await seedApiKey({
         tenantId: "t-hdr",
         scopes: ["read"],

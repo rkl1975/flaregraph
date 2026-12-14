@@ -1,7 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { EmbeddingProvider } from "../../src/ai/embeddings";
-import { type AuthContext, sha256Hex } from "../../src/auth/keys";
+import { sha256Hex } from "../../src/auth/keys";
 import { createApp } from "../../src/index";
 import { reembedGraphService, resolveServiceDeps } from "../../src/services/graphiti";
 import type { AppEnv } from "../../src/types/env";
@@ -9,26 +8,14 @@ import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
 import {
   type ReembedGraphParams,
   runReembedGraphPipeline,
-  type WorkflowStepRunner,
 } from "../../src/workflows/reembed-graph";
+import { createMockEmbeddingProvider } from "../helpers/ai";
+import { makeApiKeyAuth } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
 import { MockVectorize } from "../helpers/mock-vectorize";
-import { makeDeterministicVector } from "../helpers/vectors";
+import { createRecordingStep } from "../helpers/workflows";
 
 const testEnv = env as unknown as AppEnv;
-
-function makeMockEmbedding(): EmbeddingProvider & { calls: string[][] } {
-  const calls: string[][] = [];
-  return {
-    providerName: "mock-embed",
-    model: "mock-768",
-    calls,
-    async embed(texts: string[]): Promise<number[][]> {
-      calls.push([...texts]);
-      return texts.map((t, i) => makeDeterministicVector(t.length + i * 7));
-    },
-  };
-}
 
 describe("src/workflows/reembed-graph: feature-flagged bulk re-embedding Workflow & /v1/admin/reembed", () => {
   beforeAll(async () => {
@@ -84,13 +71,12 @@ describe("src/workflows/reembed-graph: feature-flagged bulk re-embedding Workflo
     ]);
 
     const wfCreate = vi.fn(async () => ({ id: "reembed-wf-123" }));
-    const auth: AuthContext = {
-      kind: "api_key",
+    const auth = makeApiKeyAuth({
       tenantId: "t-reembed",
       keyId: "k-admin",
       scopes: ["read", "write", "admin"],
       allowedGroupIds: null,
-    };
+    });
 
     const deps = resolveServiceDeps(
       {
@@ -159,14 +145,8 @@ describe("src/workflows/reembed-graph: feature-flagged bulk re-embedding Workflo
 
     const mockVec = new MockVectorize();
     const vectorize = new TenantVectorizeClient(mockVec);
-    const embedding = makeMockEmbedding();
-    const stepNames: string[] = [];
-    const step: WorkflowStepRunner = {
-      async do(name, fn) {
-        stepNames.push(name);
-        return fn();
-      },
-    };
+    const embedding = createMockEmbeddingProvider();
+    const { step, stepNames } = createRecordingStep();
 
     const result = await runReembedGraphPipeline(
       { db: testEnv.DB, vectorize, embedding, step },
@@ -212,13 +192,12 @@ describe("src/workflows/reembed-graph: feature-flagged bulk re-embedding Workflo
     await seedTenant(testEnv.DB, { id: "t-reembed", name: "Reembed Tenant" });
 
     // Non-admin caller gets insufficient_scope even when FEATURE_BULK_REEMBED is false (no oracle)
-    const readAuth: AuthContext = {
-      kind: "api_key",
+    const readAuth = makeApiKeyAuth({
       tenantId: "t-reembed",
       keyId: "k-read",
       scopes: ["read"],
       allowedGroupIds: null,
-    };
+    });
     const depsOff = resolveServiceDeps(
       {
         ...testEnv,
@@ -247,14 +226,8 @@ describe("src/workflows/reembed-graph: feature-flagged bulk re-embedding Workflo
 
     const mockVec = new MockVectorize();
     const vectorize = new TenantVectorizeClient(mockVec);
-    const embedding = makeMockEmbedding();
-    const stepNames: string[] = [];
-    const step: WorkflowStepRunner = {
-      async do(name, fn) {
-        stepNames.push(name);
-        return fn();
-      },
-    };
+    const embedding = createMockEmbeddingProvider();
+    const { step, stepNames } = createRecordingStep();
 
     const res = await runReembedGraphPipeline(
       { db: testEnv.DB, vectorize, embedding, step },
