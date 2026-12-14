@@ -620,7 +620,7 @@ async function seedEpisodeAndEdge(params: {
   ]);
 }
 
-describe("M2 Security Matrix (cross-tenant, scopes, JWKS, confirm_token, redaction, headers)", () => {
+describe("src/auth + src/middleware/auth + src/security: security matrix (cross-tenant, scopes, JWKS, confirm_token, redaction, headers)", () => {
   beforeAll(async () => {
     await ensureTestMigrations(baseEnv.DB, baseEnv.TEST_MIGRATIONS);
   });

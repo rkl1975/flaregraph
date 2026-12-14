@@ -5,24 +5,24 @@ import {
   type RerankerBinding,
   rerankWithCrossEncoder,
   rerankWithMmr,
-} from "../src/search/rerank";
+} from "../../src/search/rerank";
 import {
   addTripletService,
   resolveServiceDeps,
   searchFactsService,
   searchNodesService,
-} from "../src/services/graphiti";
-import type { AppEnv } from "../src/types/env";
-import { TenantVectorizeClient } from "../src/vector/client";
-import { createTestAIProviders } from "./helpers/ai";
-import { makeApiKeyAuth } from "./helpers/auth";
-import { ensureTestMigrations, resetAllTables, seedTenant } from "./helpers/db";
-import { MockVectorize } from "./helpers/mock-vectorize";
-import { makeDeterministicVector } from "./helpers/vectors";
+} from "../../src/services/graphiti";
+import type { AppEnv } from "../../src/types/env";
+import { TenantVectorizeClient } from "../../src/vector/client";
+import { createTestAIProviders } from "../helpers/ai";
+import { makeApiKeyAuth } from "../helpers/auth";
+import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
+import { MockVectorize } from "../helpers/mock-vectorize";
+import { makeDeterministicVector } from "../helpers/vectors";
 
 const testEnv = env as unknown as AppEnv;
 
-describe("S7.1 feature-flagged search reranking (bge-reranker-base + MMR)", () => {
+describe("src/search/rerank: feature-flagged search reranking (bge-reranker-base + MMR)", () => {
   beforeAll(async () => {
     await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
   });

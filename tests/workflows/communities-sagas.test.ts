@@ -1,27 +1,27 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { EmbeddingProvider } from "../src/ai/embeddings";
-import type { ExtractionProvider } from "../src/ai/extraction";
-import { AIProviderError, setTestAIProvidersHook } from "../src/ai/provider";
-import { AuthError, sha256Hex } from "../src/auth/keys";
-import { summarizeSaga } from "../src/graph/sagas";
-import type { AppEnv } from "../src/types/env";
-import { TenantVectorizeClient, toVectorId } from "../src/vector/client";
+import type { EmbeddingProvider } from "../../src/ai/embeddings";
+import type { ExtractionProvider } from "../../src/ai/extraction";
+import { AIProviderError, setTestAIProvidersHook } from "../../src/ai/provider";
+import { AuthError, sha256Hex } from "../../src/auth/keys";
+import { summarizeSaga } from "../../src/graph/sagas";
+import type { AppEnv } from "../../src/types/env";
+import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
 import {
   BuildCommunitiesWorkflow,
   COMMUNITY_SUMMARIZE_BATCH_SIZE,
   clusterEntitiesWithLabelPropagation,
   runBuildCommunitiesPipeline,
   type WorkflowStepRunner,
-} from "../src/workflows/build-communities";
-import { makeApiKeyAuth, makeBootstrapAuth } from "./helpers/auth";
-import { ensureTestMigrations, resetAllTables, seedTenant } from "./helpers/db";
+} from "../../src/workflows/build-communities";
+import { makeApiKeyAuth, makeBootstrapAuth } from "../helpers/auth";
+import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
 import {
   getSharedMockVectorize,
   MockVectorize,
   resetSharedMockVectorize,
-} from "./helpers/mock-vectorize";
-import { makeBasisVector } from "./helpers/vectors";
+} from "../helpers/mock-vectorize";
+import { makeBasisVector } from "../helpers/vectors";
 
 const testEnv = env as unknown as AppEnv;
 const BASE_ISO = "2026-12-06T00:00:00.000Z";
@@ -161,7 +161,7 @@ async function seedEdge(input: {
     .run();
 }
 
-describe("M4 S4.4 BuildCommunitiesWorkflow & summarizeSaga", () => {
+describe("src/workflows/build-communities + src/graph/sagas: BuildCommunitiesWorkflow & summarizeSaga", () => {
   beforeAll(async () => {
     await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
   });

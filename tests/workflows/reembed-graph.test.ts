@@ -1,19 +1,19 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { EmbeddingProvider } from "../src/ai/embeddings";
-import { type AuthContext, sha256Hex } from "../src/auth/keys";
-import { createApp } from "../src/index";
-import { reembedGraphService, resolveServiceDeps } from "../src/services/graphiti";
-import type { AppEnv } from "../src/types/env";
-import { TenantVectorizeClient, toVectorId } from "../src/vector/client";
+import type { EmbeddingProvider } from "../../src/ai/embeddings";
+import { type AuthContext, sha256Hex } from "../../src/auth/keys";
+import { createApp } from "../../src/index";
+import { reembedGraphService, resolveServiceDeps } from "../../src/services/graphiti";
+import type { AppEnv } from "../../src/types/env";
+import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
 import {
   type ReembedGraphParams,
   runReembedGraphPipeline,
   type WorkflowStepRunner,
-} from "../src/workflows/reembed-graph";
-import { ensureTestMigrations, resetAllTables, seedTenant } from "./helpers/db";
-import { MockVectorize } from "./helpers/mock-vectorize";
-import { makeDeterministicVector } from "./helpers/vectors";
+} from "../../src/workflows/reembed-graph";
+import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
+import { MockVectorize } from "../helpers/mock-vectorize";
+import { makeDeterministicVector } from "../helpers/vectors";
 
 const testEnv = env as unknown as AppEnv;
 
@@ -30,7 +30,7 @@ function makeMockEmbedding(): EmbeddingProvider & { calls: string[][] } {
   };
 }
 
-describe("S7.3 feature-flagged bulk re-embedding Workflow & /v1/admin/reembed", () => {
+describe("src/workflows/reembed-graph: feature-flagged bulk re-embedding Workflow & /v1/admin/reembed", () => {
   beforeAll(async () => {
     await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
   });

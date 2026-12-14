@@ -18,7 +18,7 @@ import { MockVectorize } from "../helpers/mock-vectorize";
 
 const testEnv = env as unknown as AppEnv;
 
-describe("M8 Pre-Deploy Security Hardening", () => {
+describe("src/security + src/middleware/auth: pre-deploy security hardening", () => {
   beforeAll(async () => {
     await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
   });

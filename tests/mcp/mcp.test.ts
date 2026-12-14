@@ -1,32 +1,36 @@
 import { env } from "cloudflare:workers";
 import { Hono } from "hono";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { DecisionProvider } from "../src/ai/decisions";
-import { type EmbeddingProvider, EXPECTED_EMBEDDING_DIMENSIONS } from "../src/ai/embeddings";
-import type { ExtractionProvider } from "../src/ai/extraction";
-import { AIProviderError } from "../src/ai/provider";
-import { sha256Hex } from "../src/auth/keys";
-import { createMcpRoutes } from "../src/mcp/server";
-import { GRAPHITI_MCP_TOOL_NAMES } from "../src/mcp/tools";
-import { authMiddleware, type HonoAppEnv, securityHeadersMiddleware } from "../src/middleware/auth";
-import type { AppEnv } from "../src/types/env";
-import { TenantVectorizeClient } from "../src/vector/client";
+import type { DecisionProvider } from "../../src/ai/decisions";
+import { type EmbeddingProvider, EXPECTED_EMBEDDING_DIMENSIONS } from "../../src/ai/embeddings";
+import type { ExtractionProvider } from "../../src/ai/extraction";
+import { AIProviderError } from "../../src/ai/provider";
+import { sha256Hex } from "../../src/auth/keys";
+import { createMcpRoutes } from "../../src/mcp/server";
+import { GRAPHITI_MCP_TOOL_NAMES } from "../../src/mcp/tools";
+import {
+  authMiddleware,
+  type HonoAppEnv,
+  securityHeadersMiddleware,
+} from "../../src/middleware/auth";
+import type { AppEnv } from "../../src/types/env";
+import { TenantVectorizeClient } from "../../src/vector/client";
 import {
   callMcpTool as callMcpToolHelper,
   type JsonRpcSuccess,
   MCP_ACCEPT_HEADER,
   type McpToolResponsePayload,
   postMcpRpc as postMcpRpcHelper,
-} from "./helpers/app";
-import { mintTestKey as mintTestKeyHelper } from "./helpers/auth";
+} from "../helpers/app";
+import { mintTestKey as mintTestKeyHelper } from "../helpers/auth";
 import {
   DEFAULT_TEST_NOW_ISO,
   DEFAULT_TEST_NOW_MS,
   ensureTestMigrations,
   resetAllTables,
   seedTenant,
-} from "./helpers/db";
-import { MockVectorize } from "./helpers/mock-vectorize";
+} from "../helpers/db";
+import { MockVectorize } from "../helpers/mock-vectorize";
 
 const baseEnv = env as unknown as AppEnv;
 const BASE_NOW_MS = DEFAULT_TEST_NOW_MS;
@@ -226,7 +230,7 @@ async function mintTestKey(options: {
   return minted.rawKey;
 }
 
-describe("Stateless Streamable HTTP MCP Server (/mcp)", () => {
+describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
   let harness: McpTestHarness;
   let adminKey: string;
   let writeKey: string;

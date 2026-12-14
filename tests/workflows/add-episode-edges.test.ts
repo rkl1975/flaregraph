@@ -225,7 +225,7 @@ async function seedEdgeRow(
   }
 }
 
-describe("M4 S4.2: Edge invalidation, saga append, and D1 DLQ", () => {
+describe("src/workflows/add-episode + src/graph/edge-invalidation: edge invalidation, saga append, and D1 DLQ", () => {
   let mockIndex: MockVectorize;
   let vectorize: TenantVectorizeClient;
 

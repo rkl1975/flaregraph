@@ -1,19 +1,19 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
-import { AuthError } from "../src/auth/keys";
+import { AuthError } from "../../src/auth/keys";
 import {
   computeRrfScore,
   type HybridSearchFactsParams,
   searchMemoryFacts,
   searchNodes,
-} from "../src/search/hybrid";
-import type { AppEnv } from "../src/types/env";
-import { TenantVectorizeClient } from "../src/vector/client";
-import { createMockEmbeddingProvider } from "./helpers/ai";
-import { makeApiKeyAuth, makeBootstrapAuth } from "./helpers/auth";
-import { ensureTestMigrations, seedTenant } from "./helpers/db";
-import { MockVectorize } from "./helpers/mock-vectorize";
-import { makeWeightedVector } from "./helpers/vectors";
+} from "../../src/search/hybrid";
+import type { AppEnv } from "../../src/types/env";
+import { TenantVectorizeClient } from "../../src/vector/client";
+import { createMockEmbeddingProvider } from "../helpers/ai";
+import { makeApiKeyAuth, makeBootstrapAuth } from "../helpers/auth";
+import { ensureTestMigrations, seedTenant } from "../helpers/db";
+import { MockVectorize } from "../helpers/mock-vectorize";
+import { makeWeightedVector } from "../helpers/vectors";
 
 const testEnv = env as unknown as AppEnv;
 const NOW_ISO = "2026-12-06T00:00:00.000Z";
@@ -87,7 +87,7 @@ async function insertEdge(
     .run();
 }
 
-describe("M3 S3.4 RRF hybrid search (searchMemoryFacts & searchNodes)", () => {
+describe("src/search/hybrid: RRF hybrid search (searchMemoryFacts & searchNodes)", () => {
   beforeAll(async () => {
     expect(testEnv.TEST_MIGRATIONS).toBeDefined();
     await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);

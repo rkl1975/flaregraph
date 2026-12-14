@@ -1,17 +1,17 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { ExtractStructuredParams } from "../src/ai/extraction";
-import type { AppEnv } from "../src/types/env";
-import { runAddEpisodePipeline } from "../src/workflows/add-episode";
-import { createTestHarness, restRequest } from "./helpers/app";
+import type { ExtractStructuredParams } from "../../src/ai/extraction";
+import type { AppEnv } from "../../src/types/env";
+import { runAddEpisodePipeline } from "../../src/workflows/add-episode";
+import { createTestHarness, restRequest } from "../helpers/app";
 import {
   DEFAULT_TEST_NOW_ISO,
   DEFAULT_TEST_NOW_MS,
   ensureTestMigrations,
   resetAllTables,
-} from "./helpers/db";
-import { makeBasisVector } from "./helpers/vectors";
-import { createRecordingStep } from "./helpers/workflows";
+} from "../helpers/db";
+import { makeBasisVector } from "../helpers/vectors";
+import { createRecordingStep } from "../helpers/workflows";
 
 const baseEnv = env as unknown as AppEnv;
 const BASE_NOW_ISO = DEFAULT_TEST_NOW_ISO;
@@ -80,7 +80,7 @@ async function setupTenant(
   return { tenantId, boot, mint };
 }
 
-describe("Gate 2 Regression Probes", () => {
+describe("src/routes + src/services: group isolation, admin import & key-scoping regressions", () => {
   let h: ReturnType<typeof createRegressionHarness>;
 
   beforeAll(async () => {

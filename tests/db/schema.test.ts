@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
-import type { AppEnv } from "../src/types/env";
-import { ensureTestMigrations } from "./helpers/db";
+import type { AppEnv } from "../../src/types/env";
+import { ensureTestMigrations } from "../helpers/db";
 
 const testEnv = env as unknown as AppEnv;
 
@@ -56,7 +56,7 @@ const EXPECTED_TRIGGERS = [
   "edges_au",
 ] as const;
 
-describe("D1 0001_initial.sql schema", () => {
+describe("migrations/0001_initial.sql: D1 schema & FTS5 invariants", () => {
   beforeAll(async () => {
     expect(testEnv.TEST_MIGRATIONS).toBeDefined();
     expect(testEnv.TEST_MIGRATIONS?.length).toBeGreaterThan(0);

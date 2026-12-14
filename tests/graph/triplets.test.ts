@@ -1,14 +1,14 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { EmbeddingProvider } from "../src/ai/embeddings";
-import { AuthError, sha256Hex } from "../src/auth/keys";
-import { addTriplet, normalizeEntityName } from "../src/graph/triplets";
-import { searchEdgesFts, searchEntitiesFts } from "../src/search/fts";
-import type { AppEnv } from "../src/types/env";
-import { TenantVectorizeClient, toVectorId, VECTOR_DIMENSIONS } from "../src/vector/client";
-import { makeApiKeyAuth, makeBootstrapAuth } from "./helpers/auth";
-import { ensureTestMigrations, resetAllTables, seedTenant } from "./helpers/db";
-import { MockVectorize } from "./helpers/mock-vectorize";
+import type { EmbeddingProvider } from "../../src/ai/embeddings";
+import { AuthError, sha256Hex } from "../../src/auth/keys";
+import { addTriplet, normalizeEntityName } from "../../src/graph/triplets";
+import { searchEdgesFts, searchEntitiesFts } from "../../src/search/fts";
+import type { AppEnv } from "../../src/types/env";
+import { TenantVectorizeClient, toVectorId, VECTOR_DIMENSIONS } from "../../src/vector/client";
+import { makeApiKeyAuth, makeBootstrapAuth } from "../helpers/auth";
+import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
+import { MockVectorize } from "../helpers/mock-vectorize";
 
 const testEnv = env as unknown as AppEnv;
 
@@ -47,7 +47,7 @@ function createCountingEmbeddingProvider(): CountingEmbeddingMock {
   };
 }
 
-describe("S4.3 synchronous addTriplet", () => {
+describe("src/graph/triplets: synchronous addTriplet", () => {
   let mockVectorize: MockVectorize;
   let vectorize: TenantVectorizeClient;
   let embeddingMock: CountingEmbeddingMock;

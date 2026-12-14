@@ -13,15 +13,15 @@ import {
   type RawSourceExport,
   runMigration,
   serializeJsonlDataset,
-} from "../scripts/migrate-from-orbstack";
-import type { EmbeddingProvider } from "../src/ai/embeddings";
-import { ImportRecordsSchema } from "../src/schemas/graphiti";
-import { importRecordsService, resolveServiceDeps } from "../src/services/graphiti";
-import type { AppEnv } from "../src/types/env";
-import { VECTOR_DIMENSIONS } from "../src/vector/client";
-import { makeApiKeyAuth } from "./helpers/auth";
-import { ensureTestMigrations, resetAllTables, seedTenant } from "./helpers/db";
-import { MockVectorize } from "./helpers/mock-vectorize";
+} from "../../scripts/migrate-from-orbstack";
+import type { EmbeddingProvider } from "../../src/ai/embeddings";
+import { ImportRecordsSchema } from "../../src/schemas/graphiti";
+import { importRecordsService, resolveServiceDeps } from "../../src/services/graphiti";
+import type { AppEnv } from "../../src/types/env";
+import { VECTOR_DIMENSIONS } from "../../src/vector/client";
+import { makeApiKeyAuth } from "../helpers/auth";
+import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
+import { MockVectorize } from "../helpers/mock-vectorize";
 
 const testEnv = env as unknown as AppEnv;
 
@@ -63,7 +63,7 @@ function createDeterministicEmbeddingProvider(): EmbeddingProvider {
   };
 }
 
-describe("S6.1 scripts/migrate-from-orbstack.ts", () => {
+describe("scripts/migrate-from-orbstack.ts: CLI, normalization, batching & offline import", () => {
   describe("parseCliArgs", () => {
     it("parses required and optional flags with defaults", () => {
       const opts = parseCliArgs(
