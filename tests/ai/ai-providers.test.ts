@@ -713,15 +713,19 @@ describe("src/ai/decisions: DecisionProvider adapters (jev, workers-ai, gemini, 
 
       const body = JSON.parse(String(init?.body)) as {
         model: string;
+        input: string;
+        state?: unknown;
         questions: {
           q: {
             type: string;
-            criteria?: { true_description?: string; false_description?: string };
+            criteria?: Record<string, string>;
             options?: Record<string, string>;
           };
         };
       };
       expect(body.model).toBe("gemini-decision-1");
+      expect(body.input).toBe("x");
+      expect("state" in body).toBe(false);
 
       if (body.questions.q.type === "noul") {
         expect(body.questions.q.criteria).toEqual({
@@ -737,7 +741,8 @@ describe("src/ai/decisions: DecisionProvider adapters (jev, workers-ai, gemini, 
       }
 
       expect(body.questions.q.type).toBe("choice");
-      expect(body.questions.q.options).toEqual({ a: "Opt A", b: "Opt B" });
+      expect(body.questions.q.criteria).toEqual({ a: "Opt A", b: "Opt B" });
+      expect("options" in body.questions.q).toBe(false);
       return new Response(
         JSON.stringify({
           answers: {
