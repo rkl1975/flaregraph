@@ -1,21 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { EXPECTED_EMBEDDING_DIMENSIONS } from "../src/ai/embeddings";
+import { EXPECTED_EMBEDDING_DIMENSIONS } from "../../src/ai/embeddings";
 import {
   DEFAULT_SCHEDULED_COMMUNITIES_MAX_GROUPS,
   MAX_SCHEDULED_COMMUNITIES_GROUPS,
   parseEnvBoolean,
   parseEnvInt,
   readScheduledCommunitiesConfig,
-} from "../src/config/env";
+} from "../../src/config/env";
 import {
   assertValidVectorValues,
   MAX_VECTOR_ID_BYTES,
   MAX_VECTORIZE_BATCH_SIZE,
   VECTOR_DIMENSIONS,
-} from "../src/vector/constants";
-import { VECTOR_DIMENSIONS as MOCK_VECTOR_DIMENSIONS } from "./helpers/mock-vectorize";
+} from "../../src/vector/constants";
+import { VECTOR_DIMENSIONS as MOCK_VECTOR_DIMENSIONS } from "../helpers/mock-vectorize";
 
-describe("src/config/env parsing helpers", () => {
+describe("src/config/env: parsing helpers", () => {
   it("parses boolean Wrangler vars with fallback defaults", () => {
     expect(parseEnvBoolean("true")).toBe(true);
     expect(parseEnvBoolean(" TRUE ")).toBe(true);

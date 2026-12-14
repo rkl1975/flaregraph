@@ -7,15 +7,15 @@ import {
   MAX_EMBEDDING_CHARS,
   MAX_EMBEDDING_TOKENS,
   truncateEmbeddingInput,
-} from "../src/ai/embeddings";
+} from "../../src/ai/embeddings";
 import {
   AIProviderError,
   createMockAIProviders,
   resolveAIProviders,
   setTestAIProvidersHook,
-} from "../src/ai/provider";
-import { assertSafeExternalUrl, buildAllowedAiHosts, safeFetch } from "../src/ai/ssrf";
-import type { AppEnv } from "../src/types/env";
+} from "../../src/ai/provider";
+import { assertSafeExternalUrl, buildAllowedAiHosts, safeFetch } from "../../src/ai/ssrf";
+import type { AppEnv } from "../../src/types/env";
 
 const baseEnv = env as unknown as AppEnv;
 
@@ -53,7 +53,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("SSRF guard (src/ai/ssrf.ts)", () => {
+describe("src/ai/ssrf: SSRF guard", () => {
   it("builds default allowlist and merges ALLOWED_AI_HOSTS without auto-allowing OPENAI_COMPAT_BASE_URL", () => {
     const hosts = buildAllowedAiHosts({
       ALLOWED_AI_HOSTS: "openrouter.ai, api.groq.com , ",
@@ -145,7 +145,7 @@ describe("SSRF guard (src/ai/ssrf.ts)", () => {
   });
 });
 
-describe("EmbeddingProvider adapters (768-dim contract)", () => {
+describe("src/ai/embeddings: EmbeddingProvider adapters (768-dim contract)", () => {
   it("truncates inputs to <= 512 tokens and <= 1800 chars", () => {
     const manyTokens = Array.from({ length: 650 }, (_, i) => `t${i}`).join(" ");
     const truncatedTokens = truncateEmbeddingInput(manyTokens);
@@ -299,7 +299,7 @@ describe("EmbeddingProvider adapters (768-dim contract)", () => {
   });
 });
 
-describe("ExtractionProvider adapters (all 4 providers)", () => {
+describe("src/ai/extraction: ExtractionProvider adapters (all 4 providers)", () => {
   const ExtractionSchema = z.object({
     entities: z.array(
       z.object({
@@ -556,7 +556,7 @@ describe("ExtractionProvider adapters (all 4 providers)", () => {
   });
 });
 
-describe("DecisionProvider adapters (all 4 providers: jev, workers-ai, gemini, openai)", () => {
+describe("src/ai/decisions: DecisionProvider adapters (jev, workers-ai, gemini, openai)", () => {
   it("supports jev via TypeSafeClient (compression: false, SSRF-guarded fetch, noul & choice)", async () => {
     const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
       expect(String(url)).toBe("https://api.typesafe.ai/v1/systemone");
@@ -840,7 +840,7 @@ describe("DecisionProvider adapters (all 4 providers: jev, workers-ai, gemini, o
   });
 });
 
-describe("resolveAIProviders precedence & mock helpers (src/ai/provider.ts)", () => {
+describe("src/ai/provider: resolveAIProviders precedence & mock helpers", () => {
   it("resolves overrides > tenant config > env defaults and supports custom/test hooks", async () => {
     const envWithDefaults = makeTestEnv({
       DEFAULT_EMBEDDING_PROVIDER: "workers-ai",

@@ -316,7 +316,7 @@ function findLayerViolations(graph: DependencyGraph): LayerViolation[] {
   return violations;
 }
 
-describe("architecture layers & acyclic import graph", () => {
+describe("src/*: architecture layers & acyclic import graph", () => {
   const graph = buildDependencyGraph(RAW_SRC_MODULES);
 
   it("loads src/**/*.ts via Vite root-relative raw glob", () => {

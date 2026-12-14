@@ -1,7 +1,7 @@
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 
-describe("GET /health", () => {
+describe("src/index: GET /health", () => {
   it("returns 200 ok with no internal metadata", async () => {
     const response = await exports.default.fetch("http://localhost/health");
     expect(response.status).toBe(200);

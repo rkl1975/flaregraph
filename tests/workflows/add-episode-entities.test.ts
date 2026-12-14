@@ -173,7 +173,7 @@ async function seedEntityRow(
   }
 }
 
-describe("M4 S4.1: AddEpisodeWorkflow steps 1-3 & entity resolution", () => {
+describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWorkflow steps 1-3 & entity resolution", () => {
   let mockIndex: MockVectorize;
   let vectorize: TenantVectorizeClient;
 

@@ -1,0 +1,54 @@
+# FlareGraph Test Suite
+
+Tests are organized to mirror `src/` domains so editing any source module points directly to its matching test files.
+
+## Domain Mapping (`src/` -> `tests/`)
+
+| Source Path | Primary Test File(s) |
+| --- | --- |
+| `src/ai/` | `tests/ai/ai-providers.test.ts` |
+| `src/auth/` | `tests/security/auth-matrix.test.ts`, `tests/security/hardening.test.ts` |
+| `src/config/` | `tests/config/config-env.test.ts` |
+| `src/db/` | `tests/db/schema.test.ts`, `tests/db/db-batch.test.ts`, `tests/workflows/add-episode-edges.test.ts` |
+| `src/graph/` | `tests/graph/triplets.test.ts`, `tests/graph/groups-registry.test.ts`, `tests/workflows/add-episode-entities.test.ts`, `tests/workflows/add-episode-edges.test.ts`, `tests/workflows/communities-sagas.test.ts` |
+| `src/index.ts` | `tests/routes/health.test.ts`, `tests/e2e/mcp-rest-parity.test.ts`, `tests/tooling/architecture-layers.test.ts` |
+| `src/mcp/` | `tests/mcp/mcp.test.ts`, `tests/e2e/mcp-rest-parity.test.ts` |
+| `src/middleware/` | `tests/security/auth-matrix.test.ts`, `tests/security/hardening.test.ts`, `tests/observability/observability-logging.test.ts` |
+| `src/observability/` | `tests/observability/observability-logging.test.ts` |
+| `src/routes/` | `tests/routes/health.test.ts`, `tests/e2e/mcp-rest-parity.test.ts`, `tests/e2e/access-and-import-regressions.test.ts` |
+| `src/schemas/` | `tests/security/ingest-hygiene.test.ts`, `tests/e2e/mcp-rest-parity.test.ts`, `tests/mcp/mcp.test.ts` |
+| `src/search/` | `tests/search/hybrid-search.test.ts`, `tests/search/search-sql.test.ts`, `tests/search/search-rerank.test.ts` |
+| `src/security/` | `tests/security/auth-matrix.test.ts`, `tests/security/hardening.test.ts`, `tests/security/ingest-hygiene.test.ts` |
+| `src/services/` | `tests/e2e/mcp-rest-parity.test.ts`, `tests/e2e/access-and-import-regressions.test.ts`, `tests/graph/groups-registry.test.ts`, `tests/workflows/reembed-graph.test.ts` |
+| `src/types/` | `tests/config/config-env.test.ts`, `tests/tooling/architecture-layers.test.ts` |
+| `src/vector/` | `tests/vector/vector-client.test.ts`, `tests/config/config-env.test.ts` |
+| `src/workflows/` | `tests/workflows/add-episode-entities.test.ts`, `tests/workflows/add-episode-edges.test.ts`, `tests/workflows/communities-sagas.test.ts`, `tests/workflows/ingest-queue.test.ts`, `tests/workflows/reembed-graph.test.ts`, `tests/workflows/scheduled-communities.test.ts` |
+| `migrations/` | `tests/db/schema.test.ts`, `tests/tooling/invariants.test.ts` |
+| `scripts/` & repo invariants | `tests/tooling/migration-script.test.ts`, `tests/tooling/invariants.test.ts`, `tests/tooling/architecture-layers.test.ts` |
+| `tests/helpers/` | `tests/helpers/fixtures.test.ts` |
+
+Note: Tooling and migration-script tests live under `tests/tooling/` (not `tests/scripts/`).
+
+## Shared Fixtures (`tests/helpers/*`)
+
+Shared helpers are split into pure Node-safe modules and Workers/Miniflare runtime modules so pure unit tests never pull in `cloudflare:test` or `cloudflare:workers`:
+
+### Pure Helpers (`tests/helpers/pure.ts`)
+Safe to import from both the `unit` (Node) and `workers` (Miniflare) Vitest projects:
+- `tests/helpers/vectors.ts`: deterministic 768-dim vector builders (`makeBasisVector`, `makeDeterministicVector`, `makeWeightedVector`, `normalizeUnitVector`, `VECTOR_DIMENSIONS`).
+- `tests/helpers/mock-vectorize.ts`: re-exports the offline `MockVectorize` binding and `resolveVectorizeBinding` helpers from `src/vector/mock.ts`.
+- `tests/helpers/ai.ts`: configurable offline mock providers (`createMockEmbeddingProvider`, `createMockExtractionProvider`, `createMockDecisionProvider`, `createTestAIProviders`).
+- `tests/helpers/workflows.ts`: inline `WorkflowStepLike` recorder (`createRecordingStep`) and stub Workflow bindings (`createStubWorkflowBindings`).
+
+### Workers / Miniflare Helpers
+Import only from tests running under the `workers` Vitest project:
+- `tests/helpers/db.ts`: idempotent `ensureTestMigrations`, FK-safe `resetAllTables` (clearing all user tables including `groups`), `seedTenant`, and `DEFAULT_TEST_NOW_MS` / `DEFAULT_TEST_NOW_ISO` (uses `cloudflare:test`).
+- `tests/helpers/auth.ts`: synthetic `AuthContext` builders (`makeApiKeyAuth`, `makeBootstrapAuth`) and D1-backed key minting (`mintTestKey`).
+- `tests/helpers/app.ts`: full Worker harness (`createTestHarness`), `restRequest`, and `callMcpTool` (uses `cloudflare:workers`).
+
+## Running Tests
+
+```bash
+npm run verify:fast   # Typecheck, Biome lint, types:check, and deterministic invariants
+npm test              # Full offline Vitest suite (Node unit + Miniflare workers projects)
+```

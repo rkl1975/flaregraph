@@ -1,11 +1,11 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
-import { AuthError } from "../src/auth/keys";
-import { sanitizeFtsQuery, searchEdgesFts, searchEntitiesFts } from "../src/search/fts";
-import { traverseGraphFromCenter } from "../src/search/traversal";
-import type { AppEnv } from "../src/types/env";
-import { makeApiKeyAuth } from "./helpers/auth";
-import { ensureTestMigrations, seedTenant } from "./helpers/db";
+import { AuthError } from "../../src/auth/keys";
+import { sanitizeFtsQuery, searchEdgesFts, searchEntitiesFts } from "../../src/search/fts";
+import { traverseGraphFromCenter } from "../../src/search/traversal";
+import type { AppEnv } from "../../src/types/env";
+import { makeApiKeyAuth } from "../helpers/auth";
+import { ensureTestMigrations, seedTenant } from "../helpers/db";
 
 const testEnv = env as unknown as AppEnv;
 const NOW_ISO = "2026-12-06T00:00:00.000Z";
@@ -79,7 +79,7 @@ async function insertEdge(
     .run();
 }
 
-describe("M3 S3.3 FTS5 sanitizer, BM25 search, and cycle-safe graph traversal", () => {
+describe("src/search/fts + src/search/traversal: FTS5 sanitizer, BM25 search, and cycle-safe graph traversal", () => {
   beforeAll(async () => {
     expect(testEnv.TEST_MIGRATIONS).toBeDefined();
     await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);

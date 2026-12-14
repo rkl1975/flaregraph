@@ -1,14 +1,14 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { createApp } from "../src/index";
-import type { StructuredLogger } from "../src/observability/logger";
-import { type RerankerBinding, rerankWithCrossEncoder } from "../src/search/rerank";
-import type { AppEnv } from "../src/types/env";
-import { ensureTestMigrations } from "./helpers/db";
+import { createApp } from "../../src/index";
+import type { StructuredLogger } from "../../src/observability/logger";
+import { type RerankerBinding, rerankWithCrossEncoder } from "../../src/search/rerank";
+import type { AppEnv } from "../../src/types/env";
+import { ensureTestMigrations } from "../helpers/db";
 
 const testEnv = env as unknown as AppEnv;
 
-describe("S8.3 Cloudflare Troubleshooting Observability", () => {
+describe("src/observability/logger + src/middleware/logging: structured logging & secret redaction", () => {
   beforeAll(async () => {
     await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
   });

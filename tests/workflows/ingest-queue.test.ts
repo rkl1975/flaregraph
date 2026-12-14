@@ -1,21 +1,21 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createMockAIProviders } from "../src/ai/provider";
-import { createApp } from "../src/index";
-import type { AppEnv } from "../src/types/env";
-import type { AddEpisodeParams } from "../src/workflows/add-episode";
+import { createMockAIProviders } from "../../src/ai/provider";
+import { createApp } from "../../src/index";
+import type { AppEnv } from "../../src/types/env";
+import type { AddEpisodeParams } from "../../src/workflows/add-episode";
 import {
   computeRetryDelaySeconds,
   deriveIngestWorkflowId,
   handleIngestQueueBatch,
-} from "../src/workflows/ingest-queue";
-import { mintTestKey } from "./helpers/auth";
-import { ensureTestMigrations, resetAllTables, seedTenant } from "./helpers/db";
-import { MockVectorize } from "./helpers/mock-vectorize";
+} from "../../src/workflows/ingest-queue";
+import { mintTestKey } from "../helpers/auth";
+import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
+import { MockVectorize } from "../helpers/mock-vectorize";
 
 const baseEnv = env as unknown as AppEnv;
 
-describe("Cloudflare Ingest Queue (250-message burst, batch endpoint, idempotency, backoff)", () => {
+describe("src/workflows/ingest-queue: Cloudflare Ingest Queue (250-message burst, batch endpoint, idempotency, backoff)", () => {
   let vectorize = new MockVectorize();
   const mockAi = createMockAIProviders();
   let queuedMessages: AddEpisodeParams[] = [];

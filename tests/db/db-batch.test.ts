@@ -4,14 +4,14 @@ import {
   D1_BATCH_STATEMENT_LIMIT,
   D1_MAX_IN_PARAMS,
   runD1Batches,
-} from "../src/db/batch";
-import type { IngestionDlqRecord as DlqRecordReexport } from "../src/db/dlq";
+} from "../../src/db/batch";
+import type { IngestionDlqRecord as DlqRecordReexport } from "../../src/db/dlq";
 import type {
   ApiKeyRecord as TenantsApiKeyRecord,
   EdgeRecord as TenantsEdgeRecord,
   EpisodeRecord as TenantsEpisodeRecord,
   TenantRecord as TenantsTenantRecord,
-} from "../src/db/tenants";
+} from "../../src/db/tenants";
 import type {
   ApiKeyRecord,
   ApiKeyRow,
@@ -25,14 +25,14 @@ import type {
   IngestionDlqRecord,
   SagaRecord,
   TenantRecord,
-} from "../src/db/types";
-import { normalizeEntityName } from "../src/graph/entity-resolution";
-import { normalizeEntityName as tripletsNormalizeEntityName } from "../src/graph/triplets";
-import type { EntityRecord as FtsEntityRecord } from "../src/search/fts";
+} from "../../src/db/types";
+import { normalizeEntityName } from "../../src/graph/entity-resolution";
+import { normalizeEntityName as tripletsNormalizeEntityName } from "../../src/graph/triplets";
+import type { EntityRecord as FtsEntityRecord } from "../../src/search/fts";
 import type {
   CommunityRecord as ServiceCommunityRecord,
   GroupRecord as ServiceGroupRecord,
-} from "../src/services/graphiti";
+} from "../../src/services/graphiti";
 
 describe("src/db/batch helpers", () => {
   it("exports canonical D1 batching limits", () => {
@@ -76,7 +76,7 @@ describe("src/db/batch helpers", () => {
   });
 });
 
-describe("normalizeEntityName deduplication", () => {
+describe("src/graph/entity-resolution: normalizeEntityName deduplication", () => {
   it("shares the exact canonical function between entity-resolution and triplets", () => {
     expect(tripletsNormalizeEntityName).toBe(normalizeEntityName);
     expect(tripletsNormalizeEntityName("  Alice\t\nSmith  ")).toBe("alice smith");

@@ -1,17 +1,17 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
-import { AuthError } from "../src/auth/keys";
-import { TenantVectorizeClient, toVectorId, VECTOR_DIMENSIONS } from "../src/vector/client";
-import { makeApiKeyAuth } from "./helpers/auth";
+import { AuthError } from "../../src/auth/keys";
+import { TenantVectorizeClient, toVectorId, VECTOR_DIMENSIONS } from "../../src/vector/client";
+import { makeApiKeyAuth } from "../helpers/auth";
 import {
   getSharedMockVectorize,
   MockVectorize,
   resetSharedMockVectorize,
   resolveVectorizeBinding,
-} from "./helpers/mock-vectorize";
-import { makeBasisVector } from "./helpers/vectors";
+} from "../helpers/mock-vectorize";
+import { makeBasisVector } from "../helpers/vectors";
 
-describe("toVectorId", () => {
+describe("src/vector/client: toVectorId", () => {
   it("builds a deterministic 51-byte ASCII ID for standard UUIDs", async () => {
     const uuidUpper = "550E8400-E29B-41D4-A716-446655440000";
     const uuidLower = "550e8400e29b41d4a716446655440000";
@@ -58,7 +58,7 @@ describe("toVectorId", () => {
   });
 });
 
-describe("MockVectorize", () => {
+describe("src/vector/mock: MockVectorize", () => {
   let mock: MockVectorize;
 
   beforeEach(() => {
@@ -194,7 +194,7 @@ describe("MockVectorize", () => {
   });
 });
 
-describe("TenantVectorizeClient", () => {
+describe("src/vector/client: TenantVectorizeClient", () => {
   let mock: MockVectorize;
   let client: TenantVectorizeClient;
 
@@ -378,7 +378,7 @@ describe("TenantVectorizeClient", () => {
   });
 });
 
-describe("resolveVectorizeBinding", () => {
+describe("src/vector/mock: resolveVectorizeBinding", () => {
   beforeEach(() => {
     resetSharedMockVectorize();
   });

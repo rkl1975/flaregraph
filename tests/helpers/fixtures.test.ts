@@ -30,7 +30,7 @@ import {
 
 const baseEnv = env as unknown as AppEnv;
 
-describe("Shared test fixtures (tests/helpers/*)", () => {
+describe("tests/helpers: shared test fixtures", () => {
   beforeAll(async () => {
     await ensureTestMigrations(baseEnv.DB, baseEnv.TEST_MIGRATIONS);
     // Verify idempotency on repeated invocation

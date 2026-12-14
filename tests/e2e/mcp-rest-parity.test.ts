@@ -374,7 +374,7 @@ async function bootstrapTenantAndKeys(
   return { tenantId, readKey, writeKey, adminKey };
 }
 
-describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
+describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", () => {
   let harness: E2EHarness;
 
   beforeAll(async () => {
