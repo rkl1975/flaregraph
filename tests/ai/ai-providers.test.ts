@@ -718,16 +718,20 @@ describe("src/ai/decisions: DecisionProvider adapters (jev, workers-ai, gemini, 
         questions: {
           q: {
             type: string;
+            instructions: string;
             criteria?: Record<string, string>;
             options?: Record<string, string>;
           };
         };
       };
+      // Enforce exact CreateDecisionRequest top-level keys (blocks Jev 'state' regression)
+      expect(Object.keys(body).sort()).toEqual(["input", "model", "questions"]);
       expect(body.model).toBe("gemini-decision-1");
       expect(body.input).toBe("x");
       expect("state" in body).toBe(false);
 
       if (body.questions.q.type === "noul") {
+        expect(Object.keys(body.questions.q).sort()).toEqual(["criteria", "instructions", "type"]);
         expect(body.questions.q.criteria).toEqual({
           true_description: "Contradicts",
           false_description: "Compatible",
@@ -741,6 +745,8 @@ describe("src/ai/decisions: DecisionProvider adapters (jev, workers-ai, gemini, 
       }
 
       expect(body.questions.q.type).toBe("choice");
+      // Enforce exact ChoiceQuestion keys (blocks 'options' regression)
+      expect(Object.keys(body.questions.q).sort()).toEqual(["criteria", "instructions", "type"]);
       expect(body.questions.q.criteria).toEqual({ a: "Opt A", b: "Opt B" });
       expect("options" in body.questions.q).toBe(false);
       return new Response(
@@ -780,6 +786,34 @@ describe("src/ai/decisions: DecisionProvider adapters (jev, workers-ai, gemini, 
       choice: "b",
       confidence: 0.81,
       probabilities: { a: 0.19, b: 0.81 },
+    });
+  });
+
+  it("propagates Gemini /v1beta/decisions HTTP 400 schema rejections as AIProviderError", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      return new Response(
+        JSON.stringify({
+          error: { message: "Unknown parameter 'state'.", code: "invalid_request" },
+        }),
+        { status: 400 },
+      );
+    });
+
+    const bundle = resolveAIProviders(makeTestEnv(), {
+      decisionProvider: "gemini",
+      fetchImpl: fetchMock,
+    });
+
+    await expect(
+      bundle.decision.decideYesNo({
+        input: "Entity A vs Entity B",
+        instructions: "Are these the same entity?",
+      }),
+    ).rejects.toMatchObject({
+      name: "AIProviderError",
+      code: "provider_request_failed",
+      provider: "gemini",
+      status: 400,
     });
   });
 

@@ -17,6 +17,7 @@ Options:
   --url <url>          Worker base URL (or set WORKER_URL env var)
   --api-key <key>      Least-privilege fg_ read API key (or set API_KEY env var)
   --tenant-id <id>     Optional tenant_id query parameter for /v1/status (or set TENANT_ID env var)
+  --max-dlq <n>        Fail check 3 if counts.dlq_pending exceeds <n> (or set MAX_DLQ env var)
   -h, --help           Show this help message
 
 Optional Cloudflare Access environment variables:
@@ -28,6 +29,7 @@ EOF
 WORKER_URL="${WORKER_URL:-}"
 API_KEY="${API_KEY:-}"
 TENANT_ID="${TENANT_ID:-}"
+MAX_DLQ="${MAX_DLQ:-}"
 CF_ACCESS_CLIENT_ID="${SMOKE_CF_ACCESS_CLIENT_ID:-${CF_ACCESS_CLIENT_ID:-}}"
 CF_ACCESS_CLIENT_SECRET="${SMOKE_CF_ACCESS_CLIENT_SECRET:-${CF_ACCESS_CLIENT_SECRET:-}}"
 
@@ -72,6 +74,18 @@ while [[ $# -gt 0 ]]; do
       ;;
     --tenant-id=*)
       TENANT_ID="${1#*=}"
+      shift
+      ;;
+    --max-dlq)
+      if [[ $# -lt 2 ]]; then
+        echo "ERROR: --max-dlq requires an argument." >&2
+        exit 2
+      fi
+      MAX_DLQ="$2"
+      shift 2
+      ;;
+    --max-dlq=*)
+      MAX_DLQ="${1#*=}"
       shift
       ;;
     --)
@@ -142,6 +156,11 @@ case "$API_KEY" in
     exit 2
     ;;
 esac
+
+if [[ -n "$MAX_DLQ" ]] && [[ ! "$MAX_DLQ" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: MAX_DLQ/--max-dlq must be a non-negative integer (got: ${MAX_DLQ})." >&2
+  exit 2
+fi
 
 if [[ -n "$CF_ACCESS_CLIENT_ID" && -z "$CF_ACCESS_CLIENT_SECRET" ]] || [[ -z "$CF_ACCESS_CLIENT_ID" && -n "$CF_ACCESS_CLIENT_SECRET" ]]; then
   echo "ERROR: CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must both be set together." >&2
@@ -290,12 +309,42 @@ else
   failures=$((failures + 1))
 fi
 
-# 3. Authenticated GET /v1/status -> 200
+extract_dlq_pending() {
+  local body_file="$1"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$body_file" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+except Exception:
+    sys.exit(0)
+
+counts = data.get("counts") if isinstance(data, dict) else None
+val = counts.get("dlq_pending") if isinstance(counts, dict) else None
+if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+    print(val)
+PY
+  fi
+}
+
+# 3. Authenticated GET /v1/status -> 200 (+ DLQ backlog visibility)
 auth_body="${TMP_DIR}/auth_status.body"
 auth_code=""
 if auth_code="$(curl -sS --max-time 15 -o "$auth_body" -w "%{http_code}" -H "Accept: application/json" -K "$ACCESS_CONFIG" -K "$AUTH_CONFIG" "${WORKER_URL}${STATUS_PATH}")"; then
   if [[ "$auth_code" == "200" ]]; then
-    echo "PASS [3/${total_checks}]: Authenticated GET ${STATUS_PATH} returned HTTP 200"
+    dlq_pending="$(extract_dlq_pending "$auth_body")"
+    if [[ -n "$dlq_pending" ]] && [[ -n "$MAX_DLQ" ]] && [[ "$dlq_pending" -gt "$MAX_DLQ" ]]; then
+      echo "FAIL [3/${total_checks}]: Authenticated GET ${STATUS_PATH} reported dlq_pending=${dlq_pending} (exceeds --max-dlq ${MAX_DLQ})" >&2
+      failures=$((failures + 1))
+    else
+      echo "PASS [3/${total_checks}]: Authenticated GET ${STATUS_PATH} returned HTTP 200 (dlq_pending=${dlq_pending:-unknown})"
+      if [[ -n "$dlq_pending" ]] && [[ "$dlq_pending" -gt 0 ]]; then
+        echo "WARN [3/${total_checks}]: Authenticated GET ${STATUS_PATH} reported dlq_pending=${dlq_pending} (inspect /v1/admin/dlq)" >&2
+      fi
+    fi
   else
     echo "FAIL [3/${total_checks}]: Authenticated GET ${STATUS_PATH} expected HTTP 200, got HTTP ${auth_code}" >&2
     failures=$((failures + 1))

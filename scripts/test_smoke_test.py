@@ -28,12 +28,14 @@ class SmokeStubServer:
         mcp_allow: str | None = "POST",
         mcp_tools: list[dict[str, str]] | None = None,
         mcp_mode: str = "json",
+        dlq_pending: int = 0,
     ) -> None:
         self.require_access = require_access
         self.clear_status = clear_status
         self.mcp_allow = mcp_allow
         self.mcp_tools = [{"name": "get_status"}] if mcp_tools is None else mcp_tools
         self.mcp_mode = mcp_mode
+        self.dlq_pending = dlq_pending
         self.requests_seen: list[tuple[str, str, dict[str, str]]] = []
         parent = self
 
@@ -87,7 +89,7 @@ class SmokeStubServer:
                     return
                 if self.path.startswith("/v1/status"):
                     if hdrs.get("authorization") == f"Bearer {TEST_SMOKE_KEY}":
-                        self._send(200, {"status": "ok", "counts": {}})
+                        self._send(200, {"status": "ok", "counts": {"dlq_pending": parent.dlq_pending}})
                     else:
                         self._send(401, {"error": "unauthorized"})
                     return
@@ -254,6 +256,59 @@ class SmokeTestAndDeployWorkflowTests(unittest.TestCase):
             for method, path, hdrs in non_health:
                 self.assertEqual(hdrs.get("cf-access-client-id"), "cid-123", f"{method} {path}")
                 self.assertEqual(hdrs.get("cf-access-client-secret"), "csec-456", f"{method} {path}")
+
+    def test_dlq_pending_warns_and_enforces_max_dlq_threshold(self) -> None:
+        env = self._clean_env()
+        env["API_KEY"] = TEST_SMOKE_KEY
+
+        # 1. Zero DLQ backlog passes cleanly with no warning
+        with SmokeStubServer(dlq_pending=0) as stub:
+            res = subprocess.run(
+                ["bash", str(SMOKE_SCRIPT), "--url", stub.url, "--max-dlq", "0"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+            self.assertIn("dlq_pending=0", res.stdout)
+            self.assertNotIn("WARN [3/6]", res.stderr)
+
+        # 2. Non-zero DLQ backlog without --max-dlq warns on stderr
+        with SmokeStubServer(dlq_pending=5) as stub:
+            res = subprocess.run(
+                ["bash", str(SMOKE_SCRIPT), "--url", stub.url],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+            self.assertIn("WARN [3/6]", res.stderr)
+            self.assertIn("dlq_pending=5", res.stderr)
+
+        # 3. Non-zero DLQ backlog exceeding --max-dlq fails closed on check 3
+        with SmokeStubServer(dlq_pending=5) as stub:
+            res = subprocess.run(
+                ["bash", str(SMOKE_SCRIPT), "--url", stub.url, "--max-dlq", "0"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("FAIL [3/6]", res.stderr)
+            self.assertIn("exceeds --max-dlq 0", res.stderr)
+
+        # 4. Invalid --max-dlq value is rejected with exit code 2
+        res_bad = subprocess.run(
+            ["bash", str(SMOKE_SCRIPT), "--url", "http://127.0.0.1:9", "--max-dlq", "abc"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_bad.returncode, 2)
 
     def test_deploy_yml_static_security_invariants(self) -> None:
         content = DEPLOY_YML.read_text(encoding="utf-8")
