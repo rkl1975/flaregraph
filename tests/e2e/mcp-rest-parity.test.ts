@@ -22,7 +22,7 @@ import { runBuildCommunitiesPipeline } from "../../src/workflows/build-communiti
 import {
   callMcpTool as callMcpToolHelper,
   createTestHarness,
-  type JsonRpcSuccess,
+  type JsonRpcResponse,
   MCP_ACCEPT_HEADER,
   type McpToolResponsePayload,
   restRequest as restRequestHelper,
@@ -1726,7 +1726,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
     );
     expect(mcpConstraintRes.status).toBe(200);
     const mcpConstraintRpc =
-      (await mcpConstraintRes.json()) as JsonRpcSuccess<McpToolResponsePayload>;
+      (await mcpConstraintRes.json()) as JsonRpcResponse<McpToolResponsePayload>;
     expect(mcpConstraintRpc.result.isError).toBe(true);
     const mcpConstraintText = mcpConstraintRpc.result.content[0]?.text ?? "";
     expect(JSON.parse(mcpConstraintText)).toEqual({
@@ -1830,7 +1830,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
       expect(res.status).toBe(200);
       const rawText = await res.text();
       expect(rawText).not.toContain(SENTINEL);
-      const rpc = JSON.parse(rawText) as JsonRpcSuccess<McpToolResponsePayload>;
+      const rpc = JSON.parse(rawText) as JsonRpcResponse<McpToolResponsePayload>;
       expect(rpc.result.isError).toBe(true);
       const payload = JSON.parse(rpc.result.content[0]?.text ?? "{}") as Record<string, unknown>;
       expect(payload).toEqual({

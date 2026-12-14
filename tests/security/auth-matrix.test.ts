@@ -40,12 +40,15 @@ import {
 } from "../../src/security/confirm-token";
 import type { AppEnv } from "../../src/types/env";
 
-import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
+import {
+  DEFAULT_TEST_NOW_ISO,
+  DEFAULT_TEST_NOW_MS,
+  ensureTestMigrations,
+  resetAllTables,
+  seedTenant,
+} from "../helpers/db";
 
 const baseEnv = env as unknown as AppEnv;
-
-const BASE_NOW_MS = 1_796_600_000_000;
-const BASE_NOW_ISO = new Date(BASE_NOW_MS).toISOString();
 
 interface HarnessOptions {
   envOverrides?: Partial<AppEnv>;
@@ -111,7 +114,7 @@ function createSecurityHarness(options: HarnessOptions = {}) {
     const tenant = await createTenant(c.env.DB, {
       id: body.id,
       name: body.name,
-      createdAt: BASE_NOW_ISO,
+      createdAt: DEFAULT_TEST_NOW_ISO,
     });
     return c.json({ tenant }, 201);
   });
@@ -135,7 +138,7 @@ function createSecurityHarness(options: HarnessOptions = {}) {
       keyHash: generated.keyHash,
       scopes: body.scopes,
       allowedGroupIds: body.allowed_group_ids,
-      createdAt: options.nowMs?.() ?? BASE_NOW_MS,
+      createdAt: options.nowMs?.() ?? DEFAULT_TEST_NOW_MS,
       expiresAt: body.expires_at ?? null,
     });
 
@@ -158,7 +161,7 @@ function createSecurityHarness(options: HarnessOptions = {}) {
     }
 
     const targetTenantId = await resolveTargetTenantId(c.env.DB, auth, existing.tenant_id);
-    const nowMs = options.nowMs?.() ?? BASE_NOW_MS;
+    const nowMs = options.nowMs?.() ?? DEFAULT_TEST_NOW_MS;
     const params = { target_key_id: targetKeyId };
     const confirmToken = resolveConfirmTokenFromRequest(
       body.confirm_token,
@@ -261,8 +264,8 @@ function createSecurityHarness(options: HarnessOptions = {}) {
         body.name,
         body.content,
         contentHash,
-        BASE_NOW_ISO,
-        BASE_NOW_ISO,
+        DEFAULT_TEST_NOW_ISO,
+        DEFAULT_TEST_NOW_ISO,
       )
       .run();
 
@@ -304,7 +307,7 @@ function createSecurityHarness(options: HarnessOptions = {}) {
       throw new AuthError(404, "not_found", "Episode not found");
     }
 
-    const nowMs = options.nowMs?.() ?? BASE_NOW_MS;
+    const nowMs = options.nowMs?.() ?? DEFAULT_TEST_NOW_MS;
     const params = { uuid: episodeUuid };
     const confirmToken = resolveConfirmTokenFromRequest(
       parsedBody.confirm_token,
@@ -380,7 +383,7 @@ function createSecurityHarness(options: HarnessOptions = {}) {
       throw new AuthError(403, "group_forbidden", "API key denies all groups");
     }
 
-    const nowMs = options.nowMs?.() ?? BASE_NOW_MS;
+    const nowMs = options.nowMs?.() ?? DEFAULT_TEST_NOW_MS;
     const params: Record<string, unknown> = {
       group_id: body.group_id ?? null,
     };
@@ -529,7 +532,7 @@ async function seedApiKey(params: {
     keyHash: generated.keyHash,
     scopes: params.scopes,
     allowedGroupIds: params.allowedGroupIds,
-    createdAt: BASE_NOW_MS,
+    createdAt: DEFAULT_TEST_NOW_MS,
     expiresAt: params.expiresAt ?? null,
   });
   if (params.revokedAt !== undefined && params.revokedAt !== null) {
@@ -560,8 +563,8 @@ async function seedEpisodeAndEdge(params: {
       `Episode ${params.episodeUuid}`,
       content,
       await sha256Hex(content),
-      BASE_NOW_ISO,
-      BASE_NOW_ISO,
+      DEFAULT_TEST_NOW_ISO,
+      DEFAULT_TEST_NOW_ISO,
     ),
     baseEnv.DB.prepare(
       `INSERT INTO entities (
@@ -575,8 +578,8 @@ async function seedEpisodeAndEdge(params: {
       "source node",
       "Source summary",
       "sha-src",
-      BASE_NOW_ISO,
-      BASE_NOW_ISO,
+      DEFAULT_TEST_NOW_ISO,
+      DEFAULT_TEST_NOW_ISO,
     ),
     baseEnv.DB.prepare(
       `INSERT INTO entities (
@@ -590,8 +593,8 @@ async function seedEpisodeAndEdge(params: {
       "target node",
       "Target summary",
       "sha-tgt",
-      BASE_NOW_ISO,
-      BASE_NOW_ISO,
+      DEFAULT_TEST_NOW_ISO,
+      DEFAULT_TEST_NOW_ISO,
     ),
     baseEnv.DB.prepare(
       `INSERT INTO edges (
@@ -606,8 +609,8 @@ async function seedEpisodeAndEdge(params: {
       `Fact for ${params.tenantId}/${params.edgeUuid}`,
       "sha-edge",
       JSON.stringify([params.episodeUuid]),
-      BASE_NOW_ISO,
-      BASE_NOW_ISO,
+      DEFAULT_TEST_NOW_ISO,
+      DEFAULT_TEST_NOW_ISO,
     ),
   ]);
 }
@@ -628,8 +631,16 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
 
   describe("1. Cross-tenant isolation", () => {
     it("prevents Tenant A from querying, mutating, overwriting, or minting keys for Tenant B", async () => {
-      await seedTenant(baseEnv.DB, { id: "tenant-a", name: "Tenant A", createdAt: BASE_NOW_ISO });
-      await seedTenant(baseEnv.DB, { id: "tenant-b", name: "Tenant B", createdAt: BASE_NOW_ISO });
+      await seedTenant(baseEnv.DB, {
+        id: "tenant-a",
+        name: "Tenant A",
+        createdAt: DEFAULT_TEST_NOW_ISO,
+      });
+      await seedTenant(baseEnv.DB, {
+        id: "tenant-b",
+        name: "Tenant B",
+        createdAt: DEFAULT_TEST_NOW_ISO,
+      });
 
       const tenantAAdmin = await seedApiKey({
         tenantId: "tenant-a",
@@ -660,7 +671,7 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
         content: "Tenant B confidential secret content",
       });
 
-      const { request } = createSecurityHarness({ nowMs: () => BASE_NOW_MS });
+      const { request } = createSecurityHarness({ nowMs: () => DEFAULT_TEST_NOW_MS });
 
       // 1a. Tenant A listing episodes returns only Tenant A's records
       const listRes = await request("/v1/episodes", {
@@ -792,7 +803,7 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
 
   describe("2. Platform admin vs. tenant admin & scope matrix", () => {
     it("enforces BOOTSTRAP_ADMIN_TOKEN vs tenant admin vs write/read scopes and fails closed when unset", async () => {
-      const { request } = createSecurityHarness({ nowMs: () => BASE_NOW_MS });
+      const { request } = createSecurityHarness({ nowMs: () => DEFAULT_TEST_NOW_MS });
 
       // Platform admin creates tenants
       const createA = await request("/v1/admin/tenants", {
@@ -962,7 +973,7 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
       // Unset BOOTSTRAP_ADMIN_TOKEN fails closed (503)
       const unsetHarness = createSecurityHarness({
         envOverrides: { BOOTSTRAP_ADMIN_TOKEN: "" },
-        nowMs: () => BASE_NOW_MS,
+        nowMs: () => DEFAULT_TEST_NOW_MS,
       });
       const unsetRes = await unsetHarness.request("/v1/admin/tenants", {
         method: "POST",
@@ -978,7 +989,11 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
 
   describe("3. API key lifecycle & allowed_group_ids enforcement", () => {
     it("enforces [], [g1], null group ACLs, expired/revoked lifecycle, and missing API_KEY_PEPPER", async () => {
-      await seedTenant(baseEnv.DB, { id: "t-acl", name: "ACL Tenant", createdAt: BASE_NOW_ISO });
+      await seedTenant(baseEnv.DB, {
+        id: "t-acl",
+        name: "ACL Tenant",
+        createdAt: DEFAULT_TEST_NOW_ISO,
+      });
       await seedEpisodeAndEdge({
         tenantId: "t-acl",
         groupId: "g1",
@@ -1015,16 +1030,16 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
         tenantId: "t-acl",
         scopes: ["read"],
         allowedGroupIds: null,
-        expiresAt: BASE_NOW_MS, // expires_at <= nowMs must be rejected
+        expiresAt: DEFAULT_TEST_NOW_MS, // expires_at <= nowMs must be rejected
       });
       const revokedKey = await seedApiKey({
         tenantId: "t-acl",
         scopes: ["read"],
         allowedGroupIds: null,
-        revokedAt: BASE_NOW_MS - 1000,
+        revokedAt: DEFAULT_TEST_NOW_MS - 1000,
       });
 
-      const { request } = createSecurityHarness({ nowMs: () => BASE_NOW_MS });
+      const { request } = createSecurityHarness({ nowMs: () => DEFAULT_TEST_NOW_MS });
 
       // allowed_group_ids: [] denies ALL groups even when group_id is omitted
       expect(
@@ -1188,14 +1203,14 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
       // Unset/empty API_KEY_PEPPER fails closed (503)
       await expect(generateApiKey("")).rejects.toMatchObject({ status: 503 });
       await expect(
-        verifyApiKey(baseEnv.DB, undefined, allGroupKey.rawKey, BASE_NOW_MS),
+        verifyApiKey(baseEnv.DB, undefined, allGroupKey.rawKey, DEFAULT_TEST_NOW_MS),
       ).rejects.toMatchObject({
         status: 503,
       });
 
       const noPepperHarness = createSecurityHarness({
         envOverrides: { API_KEY_PEPPER: "" },
-        nowMs: () => BASE_NOW_MS,
+        nowMs: () => DEFAULT_TEST_NOW_MS,
       });
       expect(
         (
@@ -1212,7 +1227,7 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
       await seedTenant(baseEnv.DB, {
         id: "t-cf",
         name: "CF Access Tenant",
-        createdAt: BASE_NOW_ISO,
+        createdAt: DEFAULT_TEST_NOW_ISO,
       });
       const key = await seedApiKey({
         tenantId: "t-cf",
@@ -1221,7 +1236,7 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
       });
 
       const { kid, privateKey, publicJwk } = await generateRsaSigningPair("cf-kid-1");
-      const nowSec = Math.floor(BASE_NOW_MS / 1000);
+      const nowSec = Math.floor(DEFAULT_TEST_NOW_MS / 1000);
       const teamDomain = "my-team.cloudflareaccess.com";
       const expectedAud = "cf-access-aud-123";
 
@@ -1268,7 +1283,7 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
           CF_ACCESS_AUD: expectedAud,
         },
         fetchImpl: fetchStub,
-        nowMs: () => BASE_NOW_MS,
+        nowMs: () => DEFAULT_TEST_NOW_MS,
       });
 
       const okRes = await accessHarness.request("/v1/status", {
@@ -1395,7 +1410,7 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
           CF_ACCESS_AUD: expectedAud,
         },
         fetchImpl: fetchStub,
-        nowMs: () => BASE_NOW_MS,
+        nowMs: () => DEFAULT_TEST_NOW_MS,
       });
       expect(
         (
@@ -1415,7 +1430,7 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
           CF_ACCESS_AUD: "",
         },
         fetchImpl: fetchStub,
-        nowMs: () => BASE_NOW_MS,
+        nowMs: () => DEFAULT_TEST_NOW_MS,
       });
       expect(
         (
@@ -1439,7 +1454,7 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
         fetchImpl: vi.fn<typeof fetch>(async () => {
           throw new Error("network down");
         }),
-        nowMs: () => BASE_NOW_MS,
+        nowMs: () => DEFAULT_TEST_NOW_MS,
       });
       expect(
         (
@@ -1460,7 +1475,7 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
           CF_ACCESS_AUD: expectedAud,
         },
         fetchImpl: vi.fn<typeof fetch>(async () => new Response("upstream error", { status: 502 })),
-        nowMs: () => BASE_NOW_MS,
+        nowMs: () => DEFAULT_TEST_NOW_MS,
       });
       expect(
         (
@@ -1480,12 +1495,12 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
       await seedTenant(baseEnv.DB, {
         id: "t-ct",
         name: "Confirm Token Tenant",
-        createdAt: BASE_NOW_ISO,
+        createdAt: DEFAULT_TEST_NOW_ISO,
       });
       await seedTenant(baseEnv.DB, {
         id: "t-ct-other",
         name: "Other Tenant",
-        createdAt: BASE_NOW_ISO,
+        createdAt: DEFAULT_TEST_NOW_ISO,
       });
 
       const adminKey1 = await seedApiKey({
@@ -1521,7 +1536,7 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
         edgeUuid: "edge-ct-2",
       });
 
-      let currentNowMs = BASE_NOW_MS;
+      let currentNowMs = DEFAULT_TEST_NOW_MS;
       const { request } = createSecurityHarness({ nowMs: () => currentNowMs });
 
       // 5a. Missing confirm_token when dry_run is omitted or false -> 403
@@ -1557,7 +1572,7 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
       expect(dryBody.dry_run).toBe(true);
       expect(dryBody.confirm_token).toMatch(/^fgct_/);
       expect(Number.isSafeInteger(dryBody.expires_at)).toBe(true);
-      expect(dryBody.expires_at).toBe(BASE_NOW_MS + CONFIRM_TOKEN_TTL_MS);
+      expect(dryBody.expires_at).toBe(DEFAULT_TEST_NOW_MS + CONFIRM_TOKEN_TTL_MS);
       expect(dryBody.impact.episodes).toBe(1);
 
       // 5c. Mismatched params -> 403
@@ -1675,7 +1690,7 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
         confirm_token: string;
       };
 
-      currentNowMs = BASE_NOW_MS + 11 * 60 * 1000;
+      currentNowMs = DEFAULT_TEST_NOW_MS + 11 * 60 * 1000;
       const expiredExecRes = await request("/v1/graph/clear", {
         method: "POST",
         headers: {
@@ -1687,7 +1702,7 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
       expect(expiredExecRes.status).toBe(403);
 
       // 5k. BOOTSTRAP_ADMIN_TOKEN works with keyId: "bootstrap" targeting a valid tenant
-      currentNowMs = BASE_NOW_MS;
+      currentNowMs = DEFAULT_TEST_NOW_MS;
       const bootstrapDryRes = await request(`/v1/admin/keys/${adminKey2.keyId}/revoke`, {
         method: "POST",
         headers: {
@@ -1718,7 +1733,7 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
 
       // Verify key was actually revoked
       const revokedRow = await getApiKeyById(baseEnv.DB, adminKey2.keyId, "t-ct");
-      expect(revokedRow?.revoked_at).toBe(BASE_NOW_MS);
+      expect(revokedRow?.revoked_at).toBe(DEFAULT_TEST_NOW_MS);
 
       // Reject "__platform__" tenant_id in confirm-token service
       await expect(
@@ -1730,14 +1745,14 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
           action: "clear_graph",
           params: {},
           impact: {},
-          nowMs: BASE_NOW_MS,
+          nowMs: DEFAULT_TEST_NOW_MS,
         }),
       ).rejects.toMatchObject({ status: 400 });
 
       // 5l. Unset CONFIRM_TOKEN_SECRET fails closed (503)
       const noSecretHarness = createSecurityHarness({
         envOverrides: { CONFIRM_TOKEN_SECRET: "" },
-        nowMs: () => BASE_NOW_MS,
+        nowMs: () => DEFAULT_TEST_NOW_MS,
       });
       expect(
         (
@@ -1768,7 +1783,11 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
 
   describe("6. Secret redaction & response security headers", () => {
     it("sets Cache-Control: no-store and X-Content-Type-Options: nosniff on /v1/* and /mcp for 200 and error responses", async () => {
-      await seedTenant(baseEnv.DB, { id: "t-hdr", name: "Header Tenant", createdAt: BASE_NOW_ISO });
+      await seedTenant(baseEnv.DB, {
+        id: "t-hdr",
+        name: "Header Tenant",
+        createdAt: DEFAULT_TEST_NOW_ISO,
+      });
       const readKey = await seedApiKey({
         tenantId: "t-hdr",
         scopes: ["read"],
@@ -1780,7 +1799,7 @@ describe("src/auth + src/middleware/auth + src/security: security matrix (cross-
         allowedGroupIds: [],
       });
 
-      const { request } = createSecurityHarness({ nowMs: () => BASE_NOW_MS });
+      const { request } = createSecurityHarness({ nowMs: () => DEFAULT_TEST_NOW_MS });
 
       const cases: Array<{ path: string; init?: RequestInit; expectedStatus: number }> = [
         {

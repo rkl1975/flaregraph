@@ -198,7 +198,7 @@ export interface JsonRpcErrorPayload {
   data?: unknown;
 }
 
-export interface JsonRpcSuccess<T = unknown> {
+export interface JsonRpcResponse<T = unknown> {
   jsonrpc: "2.0";
   id: number | string | null;
   result: T;
@@ -225,7 +225,7 @@ export async function postMcpRpc<T = unknown>(
   env: AppEnv,
   body: Record<string, unknown>,
   options: PostMcpRpcOptions,
-): Promise<{ res: Response; json: JsonRpcSuccess<T> }> {
+): Promise<{ res: Response; json: JsonRpcResponse<T> }> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${options.token}`,
     "Content-Type": "application/json",
@@ -249,9 +249,9 @@ export async function postMcpRpc<T = unknown>(
   );
 
   const text = await res.text();
-  let json: JsonRpcSuccess<T>;
+  let json: JsonRpcResponse<T>;
   try {
-    json = JSON.parse(text) as JsonRpcSuccess<T>;
+    json = JSON.parse(text) as JsonRpcResponse<T>;
   } catch (err) {
     throw new Error(
       `Failed to parse JSON-RPC response from POST /mcp (status ${res.status}): ${err instanceof Error ? err.message : String(err)}\nBody: ${text.slice(0, 300)}`,

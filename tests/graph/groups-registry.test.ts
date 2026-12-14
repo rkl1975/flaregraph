@@ -1,8 +1,8 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createMockAIProviders } from "../../src/ai/provider";
 import { createApp } from "../../src/index";
 import type { AppEnv } from "../../src/types/env";
+import { createTestAIProviders } from "../helpers/ai";
 import { mintTestKey } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
 import { MockVectorize } from "../helpers/mock-vectorize";
@@ -11,7 +11,7 @@ const baseEnv = env as unknown as AppEnv;
 
 describe("src/services/groups: registry (POST/GET /v1/groups, MCP register_group/list_groups, strict write enforcement)", () => {
   let vectorize = new MockVectorize();
-  const mockAi = createMockAIProviders();
+  const mockAi = createTestAIProviders();
   const app = createApp({
     depsFactory: () => ({
       vectorizeBinding: vectorize,

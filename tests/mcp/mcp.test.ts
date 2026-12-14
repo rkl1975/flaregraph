@@ -14,7 +14,7 @@ import type { AppEnv } from "../../src/types/env";
 import { TenantVectorizeClient } from "../../src/vector/client";
 import {
   callMcpTool as callMcpToolHelper,
-  type JsonRpcSuccess,
+  type JsonRpcResponse,
   MCP_ACCEPT_HEADER,
   type McpToolResponsePayload,
   postMcpRpc,
@@ -283,7 +283,7 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
     expect(oversizedChunkedRes.status).toBe(413);
   });
 
-  it("lists all 13 Graphiti tools via tools/list without requiring initialize", async () => {
+  it("lists all 15 Graphiti tools via tools/list without requiring initialize", async () => {
     const { res, json } = await postMcpRpc<{
       tools: Array<{ name: string; inputSchema: { type?: string } }>;
     }>(
@@ -817,7 +817,7 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
       leakyHarness.env,
     );
     expect(leakyRes.status).toBe(200);
-    const leakyJson = (await leakyRes.json()) as JsonRpcSuccess<McpToolResponsePayload>;
+    const leakyJson = (await leakyRes.json()) as JsonRpcResponse<McpToolResponsePayload>;
     expect(leakyJson.result.isError).toBe(true);
     const errText = leakyJson.result.content[0]?.text ?? "";
     const errPayload = JSON.parse(errText) as {

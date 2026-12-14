@@ -7,24 +7,33 @@ import type {
 
 export type { AddEpisodeParams, BuildCommunitiesParams, ReembedGraphParams, WorkflowStepLike };
 
+export interface RecordedWorkflowStep {
+  name: string;
+  result: unknown;
+}
+
 export interface RecordingStepResult {
   step: WorkflowStepLike;
   stepNames: string[];
+  steps: RecordedWorkflowStep[];
 }
 
 /**
  * Creates a `WorkflowStepLike` runner that executes every step callback inline
- * and records the ordered list of step names in `stepNames`.
+ * and records the ordered list of step names (`stepNames`) and `{ name, result }` pairs (`steps`).
  */
 export function createRecordingStep(): RecordingStepResult {
   const stepNames: string[] = [];
+  const steps: RecordedWorkflowStep[] = [];
   const step: WorkflowStepLike = {
     async do<T extends Rpc.Serializable<T>>(name: string, callback: () => Promise<T>): Promise<T> {
       stepNames.push(name);
-      return callback();
+      const result = await callback();
+      steps.push({ name, result });
+      return result;
     },
   };
-  return { step, stepNames };
+  return { step, stepNames, steps };
 }
 
 export interface RecordedWorkflowCall<TParams = unknown> {

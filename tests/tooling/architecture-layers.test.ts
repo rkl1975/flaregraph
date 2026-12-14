@@ -7,6 +7,20 @@ const RAW_SRC_MODULES = import.meta.glob<string>("/src/**/*.ts", {
   eager: true,
 });
 
+const RAW_TEST_MODULES = import.meta.glob<string>("/tests/**/*.ts", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
+
+const STANDALONE_PURE_UNIT_TESTS = [
+  "tests/ai/ai-providers.test.ts",
+  "tests/config/config-env.test.ts",
+  "tests/db/db-batch.test.ts",
+  "tests/security/ingest-hygiene.test.ts",
+  "tests/tooling/architecture-layers.test.ts",
+];
+
 function normalizeModulePath(rawPath: string): string {
   return rawPath.replace(/^\/+/, "");
 }
@@ -74,7 +88,7 @@ const FROM_IMPORT_OR_EXPORT_RE =
 const SIDE_EFFECT_IMPORT_RE = /(?:^|[;\r\n])\s*import\s*["']([^"']+)["']/g;
 const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*(?:["']([^"']+)["']|`([^`${}]+)`)\s*(?:,|\))/g;
 
-function extractRelativeImportSpecifiers(source: string): string[] {
+function extractAllImportSpecifiers(source: string): string[] {
   const cleaned = stripCommentsPreserveStrings(source);
   const specifiers = new Set<string>();
 
@@ -83,7 +97,7 @@ function extractRelativeImportSpecifiers(source: string): string[] {
     let match: RegExpExecArray | null = pattern.exec(cleaned);
     while (match !== null) {
       const spec = match[1] ?? match[2];
-      if (spec?.startsWith(".")) {
+      if (spec) {
         specifiers.add(spec);
       }
       match = pattern.exec(cleaned);
@@ -91,6 +105,56 @@ function extractRelativeImportSpecifiers(source: string): string[] {
   }
 
   return Array.from(specifiers).sort();
+}
+
+function extractRelativeImportSpecifiers(source: string): string[] {
+  return extractAllImportSpecifiers(source).filter((spec) => spec.startsWith("."));
+}
+
+interface CloudflareImportViolation {
+  entry: string;
+  module: string;
+  specifier: string;
+}
+
+function findTransitiveCloudflareImports(
+  rawModules: Record<string, string>,
+  entryPaths: string[],
+): CloudflareImportViolation[] {
+  const normalizedEntries = Object.entries(rawModules).map(
+    ([path, source]) => [normalizeModulePath(path), source] as const,
+  );
+  const sourcesByPath = new Map<string, string>(normalizedEntries);
+  const knownModules = new Set(sourcesByPath.keys());
+  const violations: CloudflareImportViolation[] = [];
+
+  for (const entry of entryPaths) {
+    const visited = new Set<string>();
+    const queue = [entry];
+    while (queue.length > 0) {
+      const current = queue.shift();
+      if (!current || visited.has(current)) {
+        continue;
+      }
+      visited.add(current);
+      const source = sourcesByPath.get(current);
+      if (source === undefined) {
+        continue;
+      }
+      for (const spec of extractAllImportSpecifiers(source)) {
+        if (spec.startsWith("cloudflare:")) {
+          violations.push({ entry, module: current, specifier: spec });
+        } else if (spec.startsWith(".")) {
+          const resolved = resolveRelativeModulePath(current, spec, knownModules);
+          if (!visited.has(resolved)) {
+            queue.push(resolved);
+          }
+        }
+      }
+    }
+  }
+
+  return violations;
 }
 
 function resolveRelativeModulePath(
@@ -457,5 +521,37 @@ describe("src/*: architecture layers & acyclic import graph", () => {
           v.rule === "vector-client-no-mock",
       ),
     ).toBe(true);
+  });
+
+  it("keeps tests/helpers/pure.ts and all pure Node unit tests free of transitive cloudflare:* imports", () => {
+    const combinedModules = { ...RAW_SRC_MODULES, ...RAW_TEST_MODULES };
+    const unitTestEntries = Object.keys(RAW_TEST_MODULES)
+      .map(normalizeModulePath)
+      .filter((p) => p.endsWith(".unit.test.ts") || STANDALONE_PURE_UNIT_TESTS.includes(p))
+      .sort();
+
+    expect(unitTestEntries.length).toBeGreaterThanOrEqual(STANDALONE_PURE_UNIT_TESTS.length);
+
+    const violations = findTransitiveCloudflareImports(combinedModules, [
+      "tests/helpers/pure.ts",
+      ...unitTestEntries,
+    ]);
+    expect(violations).toEqual([]);
+  });
+
+  it("detects transitive cloudflare:* imports in synthetic pure helper graphs", () => {
+    const cfSpecifier = ["cloudflare", "workers"].join(":");
+    const synthetic = {
+      "/tests/helpers/pure.ts": `export { helper } from "./auth";`,
+      "/tests/helpers/auth.ts": `import { env } from "${cfSpecifier}"; export const helper = () => env;`,
+    };
+    const violations = findTransitiveCloudflareImports(synthetic, ["tests/helpers/pure.ts"]);
+    expect(violations).toEqual([
+      {
+        entry: "tests/helpers/pure.ts",
+        module: "tests/helpers/auth.ts",
+        specifier: cfSpecifier,
+      },
+    ]);
   });
 });

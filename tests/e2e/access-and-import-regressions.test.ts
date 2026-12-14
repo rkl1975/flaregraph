@@ -14,7 +14,6 @@ import { makeBasisVector } from "../helpers/vectors";
 import { createRecordingStep } from "../helpers/workflows";
 
 const baseEnv = env as unknown as AppEnv;
-const BASE_NOW_ISO = DEFAULT_TEST_NOW_ISO;
 
 function createRegressionHarness() {
   return createTestHarness({
@@ -110,7 +109,7 @@ describe("src/routes + src/services: group isolation, admin import & key-scoping
             group_id: "secret",
             name: "Confidential Episode",
             content: "Top secret salary data",
-            reference_time: BASE_NOW_ISO,
+            reference_time: DEFAULT_TEST_NOW_ISO,
           },
         ],
         entities: [
@@ -135,7 +134,7 @@ describe("src/routes + src/services: group isolation, admin import & key-scoping
         group_id: "public",
         name: "Hijacked",
         episode_body: "Overwritten by public",
-        reference_time: BASE_NOW_ISO,
+        reference_time: DEFAULT_TEST_NOW_ISO,
       },
     });
 
@@ -149,7 +148,7 @@ describe("src/routes + src/services: group isolation, admin import & key-scoping
           db: h.env.DB,
           vectorize: h.vectorClient,
           ai: h.ai,
-          now: () => BASE_NOW_ISO,
+          now: () => DEFAULT_TEST_NOW_ISO,
         }),
       ).rejects.toThrow();
     } else {
@@ -188,7 +187,7 @@ describe("src/routes + src/services: group isolation, admin import & key-scoping
             group_id: "public",
             name: "Public Episode",
             content: "Public text",
-            reference_time: BASE_NOW_ISO,
+            reference_time: DEFAULT_TEST_NOW_ISO,
           },
         ],
         entities: [

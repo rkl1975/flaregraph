@@ -1,7 +1,5 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { EmbeddingProvider } from "../../src/ai/embeddings";
-import type { ExtractionProvider } from "../../src/ai/extraction";
 import { AIProviderError, setTestAIProvidersHook } from "../../src/ai/provider";
 import { AuthError, sha256Hex } from "../../src/auth/keys";
 import { summarizeSaga } from "../../src/graph/sagas";
@@ -12,8 +10,13 @@ import {
   COMMUNITY_SUMMARIZE_BATCH_SIZE,
   clusterEntitiesWithLabelPropagation,
   runBuildCommunitiesPipeline,
-  type WorkflowStepRunner,
 } from "../../src/workflows/build-communities";
+import {
+  createMockEmbeddingProvider,
+  createMockExtractionProvider,
+  type RecordedMockEmbeddingProvider,
+  type RecordedMockExtractionProvider,
+} from "../helpers/ai";
 import { makeApiKeyAuth, makeBootstrapAuth } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
 import {
@@ -22,45 +25,34 @@ import {
   resetSharedMockVectorize,
 } from "../helpers/mock-vectorize";
 import { makeBasisVector } from "../helpers/vectors";
+import { createRecordingStep } from "../helpers/workflows";
 
 const testEnv = env as unknown as AppEnv;
 const BASE_ISO = "2026-12-06T00:00:00.000Z";
 
-function makeMockEmbedding(): EmbeddingProvider & { calls: string[][] } {
-  const calls: string[][] = [];
-  return {
-    providerName: "mock-embed",
-    model: "mock-768",
-    calls,
-    async embed(texts: string[]): Promise<number[][]> {
-      calls.push([...texts]);
-      return texts.map((text, idx) =>
+function makeMockEmbedding(): RecordedMockEmbeddingProvider {
+  return createMockEmbeddingProvider({
+    embed: (texts: string[]) =>
+      texts.map((text, idx) =>
         makeBasisVector(text.length + idx * 13, text.length + idx * 13 + 7, 0.5),
-      );
-    },
-  };
+      ),
+  });
 }
 
-function makeMockExtraction(): ExtractionProvider & {
-  structuredPrompts: string[];
-  textPrompts: string[];
-} {
-  const structuredPrompts: string[] = [];
-  const textPrompts: string[] = [];
+function makeMockExtraction(): RecordedMockExtractionProvider {
+  let structuredCount = 0;
+  let textCount = 0;
 
-  return {
-    providerName: "mock-extract",
+  return createMockExtractionProvider({
     model: "mock-model",
-    structuredPrompts,
-    textPrompts,
-    async extractStructured<T>(params: {
+    extractStructured<T>(params: {
       system: string;
       prompt: string;
       schema: import("zod").ZodType<T>;
       schemaName: string;
-    }): Promise<T> {
-      structuredPrompts.push(params.prompt);
-      const idx = structuredPrompts.length;
+    }): T {
+      structuredCount += 1;
+      const idx = structuredCount;
       const entityLine = params.prompt
         .split("\n")
         .find((line) => line.startsWith("- ") && !line.startsWith("- (none)"));
@@ -79,26 +71,11 @@ function makeMockExtraction(): ExtractionProvider & {
       }
       return parsed.data;
     },
-    async generateText(params: { system: string; prompt: string }): Promise<string> {
-      textPrompts.push(params.prompt);
-      return `Saga narrative (${textPrompts.length}): ${params.prompt.replace(/\s+/g, " ").slice(0, 140)}`;
+    generateText(params: { system: string; prompt: string }): string {
+      textCount += 1;
+      return `Saga narrative (${textCount}): ${params.prompt.replace(/\s+/g, " ").slice(0, 140)}`;
     },
-  };
-}
-
-function makeStepRecorder(): {
-  step: WorkflowStepRunner;
-  steps: Array<{ name: string; result: unknown }>;
-} {
-  const steps: Array<{ name: string; result: unknown }> = [];
-  const step: WorkflowStepRunner = {
-    async do<T extends Rpc.Serializable<T>>(name: string, callback: () => Promise<T>): Promise<T> {
-      const result = await callback();
-      steps.push({ name, result });
-      return result;
-    },
-  };
-  return { step, steps };
+  });
 }
 
 async function seedEntity(input: {
@@ -283,7 +260,7 @@ describe("src/workflows/build-communities + src/graph/sagas: BuildCommunitiesWor
       const vectorize = new TenantVectorizeClient(mockVec);
       const extraction = makeMockExtraction();
       const embedding = makeMockEmbedding();
-      const { step, steps } = makeStepRecorder();
+      const { step, steps } = createRecordingStep();
 
       const result = await runBuildCommunitiesPipeline(
         {
@@ -315,13 +292,12 @@ describe("src/workflows/build-communities + src/graph/sagas: BuildCommunitiesWor
 
       // Batch sizes: <= 5 per step (5 in batch 0, 2 in batch 1)
       expect(embedding.calls.map((c) => c.length)).toEqual([5, 2]);
-      expect(extraction.structuredPrompts).toHaveLength(7);
+      const structuredPrompts = extraction.structuredCalls.map((c) => c.prompt);
+      expect(structuredPrompts).toHaveLength(7);
       // Prompt for cluster 1 includes the active fact
-      expect(extraction.structuredPrompts[0]).toContain(
-        "Alice builds services on Cloudflare Workers",
-      );
+      expect(structuredPrompts[0]).toContain("Alice builds services on Cloudflare Workers");
       // Invalidated edge must not appear in prompts
-      for (const prompt of extraction.structuredPrompts) {
+      for (const prompt of structuredPrompts) {
         expect(prompt).not.toContain("Historical relationship no longer active");
       }
 
@@ -485,7 +461,7 @@ describe("src/workflows/build-communities + src/graph/sagas: BuildCommunitiesWor
         },
       });
 
-      const { step } = makeStepRecorder();
+      const { step } = createRecordingStep();
       const result = await runBuildCommunitiesPipeline(
         {
           db: dbProxy,
@@ -548,7 +524,7 @@ describe("src/workflows/build-communities + src/graph/sagas: BuildCommunitiesWor
         { kind: "c", uuid: oldCommUuid, values: makeBasisVector(9, 16, 0.5) },
       ]);
 
-      const { step, steps } = makeStepRecorder();
+      const { step, steps } = createRecordingStep();
       const result = await runBuildCommunitiesPipeline(
         {
           db: testEnv.DB,
@@ -591,7 +567,7 @@ describe("src/workflows/build-communities + src/graph/sagas: BuildCommunitiesWor
         Object.create(BuildCommunitiesWorkflow.prototype) as BuildCommunitiesWorkflow,
         { env: testEnv as unknown as AppEnv },
       );
-      const { step } = makeStepRecorder();
+      const { step } = createRecordingStep();
       const res = await workflow.run(
         {
           payload: { tenantId: "tenant-m4-comm", groupId: "wf-group" },
@@ -710,7 +686,7 @@ describe("src/workflows/build-communities + src/graph/sagas: BuildCommunitiesWor
       expect(result.summary).toContain("Saga narrative (1):");
 
       // Verify chronological order in the prompt sent to generateText
-      const prompt = extraction.textPrompts[0] ?? "";
+      const prompt = extraction.textCalls[0]?.prompt ?? "";
       const pos1 = prompt.indexOf("Step one: architecture kickoff.");
       const pos2a = prompt.indexOf("Step two A: deployed to staging.");
       const pos2b = prompt.indexOf("Step two B: verified staging health.");

@@ -18,10 +18,9 @@ import { ensureTestMigrations, resetAllTables } from "../helpers/db";
 import { MockVectorize } from "../helpers/mock-vectorize";
 import { makeBasisVector, VECTOR_DIMENSIONS } from "../helpers/vectors";
 import { createRecordingStep } from "../helpers/workflows";
-import { makeMockAi, seedEntityRow, seedEpisodeRow } from "./fixtures";
+import { makeMockAi, seedEntityRow, seedEpisodeRow, WORKFLOW_TEST_NOW_ISO } from "./fixtures";
 
 const testEnv = env as unknown as AppEnv;
-const NOW_ISO = "2026-12-06T10:00:00.000Z";
 
 describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWorkflow steps 1-3 & entity resolution", () => {
   let mockIndex: MockVectorize;
@@ -83,11 +82,11 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
         name: "Duplicate Episode",
         source: "message",
         content,
-        referenceTime: NOW_ISO,
+        referenceTime: WORKFLOW_TEST_NOW_ISO,
       },
       dupRun.step,
       testEnv,
-      { db: testEnv.DB, vectorize, ai, now: () => NOW_ISO },
+      { db: testEnv.DB, vectorize, ai, now: () => WORKFLOW_TEST_NOW_ISO },
     );
 
     expect(dupRes).toEqual({
@@ -120,12 +119,12 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
         name: "Original Episode Replay",
         source: "message",
         content,
-        referenceTime: NOW_ISO,
+        referenceTime: WORKFLOW_TEST_NOW_ISO,
         replay: true,
       },
       replayRun.step,
       testEnv,
-      { db: testEnv.DB, vectorize, ai, now: () => NOW_ISO },
+      { db: testEnv.DB, vectorize, ai, now: () => WORKFLOW_TEST_NOW_ISO },
     );
 
     expect(replayRes.status).toBe("completed");
@@ -149,11 +148,11 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
         name: "Other Group Episode",
         source: "message",
         content,
-        referenceTime: NOW_ISO,
+        referenceTime: WORKFLOW_TEST_NOW_ISO,
       },
       otherGroupRun.step,
       testEnv,
-      { db: testEnv.DB, vectorize, ai, now: () => NOW_ISO },
+      { db: testEnv.DB, vectorize, ai, now: () => WORKFLOW_TEST_NOW_ISO },
     );
 
     expect(otherGroupRes.status).toBe("completed");
@@ -183,11 +182,11 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
         name: "Chit chat",
         source: "message",
         content: "hey ok sounds good thanks!",
-        referenceTime: NOW_ISO,
+        referenceTime: WORKFLOW_TEST_NOW_ISO,
       },
       noiseRun.step,
       { ...testEnv, ENABLE_NOISE_TRIAGE: "true" },
-      { db: testEnv.DB, vectorize, ai: noiseAi, now: () => NOW_ISO },
+      { db: testEnv.DB, vectorize, ai: noiseAi, now: () => WORKFLOW_TEST_NOW_ISO },
     );
 
     expect(noiseRes).toEqual({
@@ -224,11 +223,11 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
         name: "Technical note",
         source: "message",
         content: "Deployed on Cloudflare Workers",
-        referenceTime: NOW_ISO,
+        referenceTime: WORKFLOW_TEST_NOW_ISO,
       },
       lowConfRun.step,
       { ...testEnv, ENABLE_NOISE_TRIAGE: "true" },
-      { db: testEnv.DB, vectorize, ai: lowConfAi, now: () => NOW_ISO },
+      { db: testEnv.DB, vectorize, ai: lowConfAi, now: () => WORKFLOW_TEST_NOW_ISO },
     );
 
     expect(lowConfRes.status).toBe("completed");
@@ -281,7 +280,7 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
         name: "Team Sync",
         source: "message",
         content: "Alice Smith shared Graphiti updates.",
-        referenceTime: NOW_ISO,
+        referenceTime: WORKFLOW_TEST_NOW_ISO,
       },
       step,
       testEnv,
@@ -289,7 +288,7 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
         db: testEnv.DB,
         vectorize,
         ai,
-        now: () => NOW_ISO,
+        now: () => WORKFLOW_TEST_NOW_ISO,
         hooks: { resolveAndInvalidateEdges: async () => {} },
       },
     );
@@ -426,7 +425,7 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
         tenantId: "tenant-a",
         groupId: "main",
         episodeUuid,
-        nowIso: NOW_ISO,
+        nowIso: WORKFLOW_TEST_NOW_ISO,
         entities: [
           // Unchanged summary on merge -> text_sha256 unchanged -> skip vector upsert
           { name: "CF Workers", labels: ["Platform"], summary: "Serverless edge compute" },
@@ -507,7 +506,7 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
         tenantId: "tenant-a",
         groupId: "main",
         episodeUuid,
-        nowIso: NOW_ISO,
+        nowIso: WORKFLOW_TEST_NOW_ISO,
         entities: [
           { name: "CF Workers", labels: ["Platform"], summary: "Serverless edge compute" },
           { name: "Acme Corp", labels: ["Vendor"], summary: "Enterprise cloud software vendor" },
@@ -548,11 +547,11 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
         name: "Large Batch Episode",
         source: "document",
         content: "A document mentioning 25 entities.",
-        referenceTime: NOW_ISO,
+        referenceTime: WORKFLOW_TEST_NOW_ISO,
       },
       run1.step,
       testEnv,
-      { db: testEnv.DB, vectorize, ai, now: () => NOW_ISO },
+      { db: testEnv.DB, vectorize, ai, now: () => WORKFLOW_TEST_NOW_ISO },
     );
 
     expect(res1.status).toBe("completed");
@@ -593,12 +592,12 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
         name: "Large Batch Episode",
         source: "document",
         content: "A document mentioning 25 entities.",
-        referenceTime: NOW_ISO,
+        referenceTime: WORKFLOW_TEST_NOW_ISO,
         replay: true,
       },
       run2.step,
       testEnv,
-      { db: testEnv.DB, vectorize, ai, now: () => NOW_ISO },
+      { db: testEnv.DB, vectorize, ai, now: () => WORKFLOW_TEST_NOW_ISO },
     );
 
     expect(res2.entityNameToUuid).toEqual(res1.entityNameToUuid);
@@ -643,7 +642,7 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
       name: "Saga Episode",
       source: "message",
       content: "Alice works at Acme",
-      referenceTime: NOW_ISO,
+      referenceTime: WORKFLOW_TEST_NOW_ISO,
       saga: "onboarding-saga",
     };
 
@@ -652,7 +651,7 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
       db: testEnv.DB,
       vectorize,
       ai,
-      now: () => NOW_ISO,
+      now: () => WORKFLOW_TEST_NOW_ISO,
       hooks: {
         resolveAndInvalidateEdges: resolveEdgesSpy,
         updateSaga: updateSagaSpy,
@@ -690,7 +689,7 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
           db: testEnv.DB,
           vectorize,
           ai: failingAi.ai,
-          now: () => NOW_ISO,
+          now: () => WORKFLOW_TEST_NOW_ISO,
           hooks: { recordDlq: recordDlqSpy },
         },
       ),

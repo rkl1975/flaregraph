@@ -1,6 +1,5 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createMockAIProviders } from "../../src/ai/provider";
 import { createApp } from "../../src/index";
 import type { AppEnv } from "../../src/types/env";
 import type { AddEpisodeParams } from "../../src/workflows/add-episode";
@@ -9,6 +8,7 @@ import {
   deriveIngestWorkflowId,
   handleIngestQueueBatch,
 } from "../../src/workflows/ingest-queue";
+import { createTestAIProviders } from "../helpers/ai";
 import { mintTestKey } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
 import { MockVectorize } from "../helpers/mock-vectorize";
@@ -17,7 +17,7 @@ const baseEnv = env as unknown as AppEnv;
 
 describe("src/workflows/ingest-queue: Cloudflare Ingest Queue (250-message burst, batch endpoint, idempotency, backoff)", () => {
   let vectorize = new MockVectorize();
-  const mockAi = createMockAIProviders();
+  const mockAi = createTestAIProviders();
   let queuedMessages: AddEpisodeParams[] = [];
   let sendBatchCallSizes: number[] = [];
   let writeKey = "";
