@@ -1,0 +1,141 @@
+import type {
+  AddEpisodeParams,
+  BuildCommunitiesParams,
+  ReembedGraphParams,
+  WorkflowStepLike,
+} from "../../src/types/workflows";
+
+export type { AddEpisodeParams, BuildCommunitiesParams, ReembedGraphParams, WorkflowStepLike };
+
+export interface RecordingStepResult {
+  step: WorkflowStepLike;
+  stepNames: string[];
+}
+
+/**
+ * Creates a `WorkflowStepLike` runner that executes every step callback inline
+ * and records the ordered list of step names in `stepNames`.
+ */
+export function createRecordingStep(): RecordingStepResult {
+  const stepNames: string[] = [];
+  const step: WorkflowStepLike = {
+    async do<T extends Rpc.Serializable<T>>(name: string, callback: () => Promise<T>): Promise<T> {
+      stepNames.push(name);
+      return callback();
+    },
+  };
+  return { step, stepNames };
+}
+
+export interface RecordedWorkflowCall<TParams = unknown> {
+  id: string;
+  params: TParams | undefined;
+}
+
+export interface StubWorkflowOptions<TParams> {
+  idPrefix?: string;
+  onCreate?: (options?: { id?: string; params?: TParams }) => Promise<void> | void;
+}
+
+export interface StubWorkflowBinding<TParams> {
+  workflow: Workflow<TParams>;
+  calls: Array<RecordedWorkflowCall<TParams>>;
+  reset: () => void;
+}
+
+/**
+ * Creates a deterministic in-memory Cloudflare `Workflow<TParams>` stub that records
+ * every `create()` invocation.
+ */
+export function createStubWorkflow<TParams>(
+  options: StubWorkflowOptions<TParams> = {},
+): StubWorkflowBinding<TParams> {
+  const idPrefix = options.idPrefix ?? "wf";
+  const calls: Array<RecordedWorkflowCall<TParams>> = [];
+  let seq = 0;
+
+  const workflow = {
+    async create(createOptions?: { id?: string; params?: TParams }): Promise<WorkflowInstance> {
+      seq += 1;
+      const id = createOptions?.id ?? `${idPrefix}-${seq}`;
+      if (options.onCreate) {
+        await options.onCreate(createOptions);
+      }
+      calls.push({ id, params: createOptions?.params });
+      return { id } as WorkflowInstance;
+    },
+    async get(id: string): Promise<WorkflowInstance> {
+      return { id } as WorkflowInstance;
+    },
+  } as unknown as Workflow<TParams>;
+
+  return {
+    workflow,
+    calls,
+    reset: () => {
+      calls.length = 0;
+      seq = 0;
+    },
+  };
+}
+
+export function createStubAddEpisodeWorkflow(
+  options: StubWorkflowOptions<AddEpisodeParams> = {},
+): StubWorkflowBinding<AddEpisodeParams> {
+  return createStubWorkflow<AddEpisodeParams>({
+    idPrefix: "wf-ep",
+    ...options,
+  });
+}
+
+export function createStubBuildCommunitiesWorkflow(
+  options: StubWorkflowOptions<BuildCommunitiesParams> = {},
+): StubWorkflowBinding<BuildCommunitiesParams> {
+  return createStubWorkflow<BuildCommunitiesParams>({
+    idPrefix: "wf-comm",
+    ...options,
+  });
+}
+
+export function createStubReembedGraphWorkflow(
+  options: StubWorkflowOptions<ReembedGraphParams> = {},
+): StubWorkflowBinding<ReembedGraphParams> {
+  return createStubWorkflow<ReembedGraphParams>({
+    idPrefix: "wf-reembed",
+    ...options,
+  });
+}
+
+export interface StubWorkflowBindings {
+  addEpisode: StubWorkflowBinding<AddEpisodeParams>;
+  buildCommunities: StubWorkflowBinding<BuildCommunitiesParams>;
+  reembedGraph: StubWorkflowBinding<ReembedGraphParams>;
+  envBindings: {
+    ADD_EPISODE_WORKFLOW: Workflow<AddEpisodeParams>;
+    BUILD_COMMUNITIES_WORKFLOW: Workflow<BuildCommunitiesParams>;
+    REEMBED_GRAPH_WORKFLOW: Workflow<ReembedGraphParams>;
+  };
+  resetAll: () => void;
+}
+
+export function createStubWorkflowBindings(): StubWorkflowBindings {
+  const addEpisode = createStubAddEpisodeWorkflow();
+  const buildCommunities = createStubBuildCommunitiesWorkflow();
+  const reembedGraph = createStubReembedGraphWorkflow();
+
+  return {
+    addEpisode,
+    buildCommunities,
+    reembedGraph,
+    envBindings: {
+      ADD_EPISODE_WORKFLOW: addEpisode.workflow,
+      BUILD_COMMUNITIES_WORKFLOW: buildCommunities.workflow,
+      REEMBED_GRAPH_WORKFLOW: reembedGraph.workflow,
+    },
+    resetAll: () => {
+      addEpisode.reset();
+      buildCommunities.reset();
+      reembedGraph.reset();
+    },
+  };
+}
