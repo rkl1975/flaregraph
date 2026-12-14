@@ -1,8 +1,7 @@
-import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AuthContext, generateApiKey } from "../../src/auth/keys";
-import { createTenant, insertApiKey } from "../../src/db/tenants";
+import { insertApiKey } from "../../src/db/tenants";
 import { createApp } from "../../src/index";
 import { clearJwksCache, verifyCloudflareAccessJwt } from "../../src/middleware/auth";
 import { redactText } from "../../src/observability/logger";
@@ -14,26 +13,19 @@ import {
 } from "../../src/services/graphiti";
 import type { AppEnv } from "../../src/types/env";
 import { TenantVectorizeClient } from "../../src/vector/client";
+import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
 import { MockVectorize } from "../helpers/mock-vectorize";
 
 const testEnv = env as unknown as AppEnv;
 
 describe("M8 Pre-Deploy Security Hardening", () => {
   beforeAll(async () => {
-    if (testEnv.TEST_MIGRATIONS) {
-      await applyD1Migrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
-    }
+    await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
   });
 
   beforeEach(async () => {
     clearJwksCache();
-    await testEnv.DB.batch([
-      testEnv.DB.prepare("DELETE FROM confirm_tokens"),
-      testEnv.DB.prepare("DELETE FROM api_keys"),
-      testEnv.DB.prepare("DELETE FROM episodes"),
-      testEnv.DB.prepare("DELETE FROM entities"),
-      testEnv.DB.prepare("DELETE FROM tenants"),
-    ]);
+    await resetAllTables(testEnv.DB);
   });
 
   it("fails closed with 503 when VECTORIZE is missing outside test mode", () => {
@@ -48,7 +40,7 @@ describe("M8 Pre-Deploy Security Hardening", () => {
   });
 
   it("prevents group-restricted admin keys from revoking unrestricted or other-group keys", async () => {
-    await createTenant(testEnv.DB, { id: "t-sec", name: "Sec Tenant" });
+    await seedTenant(testEnv.DB, { id: "t-sec", name: "Sec Tenant" });
     const pepper = "test-pepper-32-bytes-minimum-value";
     const unrestricted = await generateApiKey(pepper);
     const otherGroup = await generateApiKey(pepper);
@@ -93,7 +85,7 @@ describe("M8 Pre-Deploy Security Hardening", () => {
   });
 
   it("scopes /v1/status counts to allowedGroupIds for group-restricted keys", async () => {
-    await createTenant(testEnv.DB, { id: "t-sec", name: "Sec Tenant" });
+    await seedTenant(testEnv.DB, { id: "t-sec", name: "Sec Tenant" });
     await testEnv.DB.batch([
       testEnv.DB.prepare(
         `INSERT INTO entities (tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, created_at, updated_at)

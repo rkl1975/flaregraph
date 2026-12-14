@@ -1,17 +1,17 @@
-import { applyD1Migrations, env } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { env } from "cloudflare:workers";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createMockAIProviders } from "../src/ai/provider";
-import { generateApiKey } from "../src/auth/keys";
-import { createTenant, insertApiKey } from "../src/db/tenants";
 import { createApp } from "../src/index";
 import type { AppEnv } from "../src/types/env";
-import { MockVectorize } from "../src/vector/mock";
 import type { AddEpisodeParams } from "../src/workflows/add-episode";
 import {
   computeRetryDelaySeconds,
   deriveIngestWorkflowId,
   handleIngestQueueBatch,
 } from "../src/workflows/ingest-queue";
+import { mintTestKey } from "./helpers/auth";
+import { ensureTestMigrations, resetAllTables, seedTenant } from "./helpers/db";
+import { MockVectorize } from "./helpers/mock-vectorize";
 
 const baseEnv = env as unknown as AppEnv;
 
@@ -66,26 +66,25 @@ describe("Cloudflare Ingest Queue (250-message burst, batch endpoint, idempotenc
     );
   }
 
+  beforeAll(async () => {
+    await ensureTestMigrations(baseEnv.DB, baseEnv.TEST_MIGRATIONS);
+  });
+
   beforeEach(async () => {
-    await applyD1Migrations(baseEnv.DB, baseEnv.TEST_MIGRATIONS ?? []);
-    await baseEnv.DB.prepare("DELETE FROM tenants").run();
+    await resetAllTables(baseEnv.DB);
     vectorize = new MockVectorize();
     queuedMessages = [];
     sendBatchCallSizes = [];
 
-    await createTenant(baseEnv.DB, { id: "t-queue", name: "Queue Tenant" });
-    const generated = await generateApiKey(baseEnv.API_KEY_PEPPER);
-    await insertApiKey(baseEnv.DB, {
-      id: generated.keyId,
-      tenantId: "t-queue",
-      keyHash: generated.keyHash,
-      label: "queue-test",
-      scopes: ["read", "write"],
-      allowedGroupIds: null,
-      createdAt: Date.now(),
-      expiresAt: null,
-    });
-    writeKey = generated.rawKey;
+    await seedTenant(baseEnv.DB, { id: "t-queue", name: "Queue Tenant" });
+    writeKey = (
+      await mintTestKey(baseEnv, {
+        tenantId: "t-queue",
+        label: "queue-test",
+        scopes: ["read", "write"],
+        allowedGroupIds: null,
+      })
+    ).rawKey;
   });
 
   it("computes exponential backoff with jitter capped at 300 seconds", () => {

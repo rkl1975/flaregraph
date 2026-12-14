@@ -1,4 +1,3 @@
-import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionProvider } from "../../src/ai/decisions";
@@ -20,39 +19,14 @@ import {
 } from "../../src/graph/entity-resolution";
 import type { AppEnv } from "../../src/types/env";
 import { TenantVectorizeClient, toVectorId, VECTOR_DIMENSIONS } from "../../src/vector/client";
-import { MockVectorize } from "../../src/vector/mock";
-import { runAddEpisodePipeline, type WorkflowStepLike } from "../../src/workflows/add-episode";
+import { runAddEpisodePipeline } from "../../src/workflows/add-episode";
+import { ensureTestMigrations, resetAllTables } from "../helpers/db";
+import { MockVectorize } from "../helpers/mock-vectorize";
+import { makeBasisVector } from "../helpers/vectors";
+import { createRecordingStep } from "../helpers/workflows";
 
 const testEnv = env as unknown as AppEnv;
 const NOW_ISO = "2026-12-06T12:00:00.000Z";
-
-function makeBasisVector(
-  primaryIndex: number,
-  secondaryIndex?: number,
-  secondaryWeight = 0,
-): number[] {
-  const vec = new Array<number>(VECTOR_DIMENSIONS).fill(0);
-  vec[primaryIndex] = 1;
-  if (secondaryIndex !== undefined) {
-    vec[secondaryIndex] = secondaryWeight;
-  }
-  const norm = Math.sqrt(vec.reduce((acc, v) => acc + v * v, 0)) || 1;
-  return vec.map((v) => v / norm);
-}
-
-function createRecordingStep(): {
-  step: WorkflowStepLike;
-  stepNames: string[];
-} {
-  const stepNames: string[] = [];
-  const step: WorkflowStepLike = {
-    async do<T extends Rpc.Serializable<T>>(name: string, callback: () => Promise<T>): Promise<T> {
-      stepNames.push(name);
-      return callback();
-    },
-  };
-  return { step, stepNames };
-}
 
 function makeMockAi(overrides?: {
   extract?: (params: ExtractStructuredParams<unknown>) => Promise<EpisodeExtraction>;
@@ -257,14 +231,14 @@ describe("M4 S4.2: Edge invalidation, saga append, and D1 DLQ", () => {
 
   beforeAll(async () => {
     expect(testEnv.TEST_MIGRATIONS).toBeDefined();
-    await applyD1Migrations(testEnv.DB, testEnv.TEST_MIGRATIONS ?? []);
+    await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
   });
 
   beforeEach(async () => {
     mockIndex = new MockVectorize({ indexedMetadataKeys: ["tenant_id", "group_id", "kind"] });
     vectorize = new TenantVectorizeClient(mockIndex);
 
-    await testEnv.DB.prepare("DELETE FROM tenants").run();
+    await resetAllTables(testEnv.DB);
     await ensureTenantExists(testEnv.DB, "tenant-a", "Tenant A");
     await ensureTenantExists(testEnv.DB, "tenant-b", "Tenant B");
   });

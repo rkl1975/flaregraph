@@ -1,11 +1,11 @@
-import { applyD1Migrations, env } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { env } from "cloudflare:workers";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createMockAIProviders } from "../src/ai/provider";
-import { generateApiKey } from "../src/auth/keys";
-import { createTenant, insertApiKey } from "../src/db/tenants";
 import { createApp } from "../src/index";
 import type { AppEnv } from "../src/types/env";
-import { MockVectorize } from "../src/vector/mock";
+import { mintTestKey } from "./helpers/auth";
+import { ensureTestMigrations, resetAllTables, seedTenant } from "./helpers/db";
+import { MockVectorize } from "./helpers/mock-vectorize";
 
 const baseEnv = env as unknown as AppEnv;
 
@@ -23,30 +23,37 @@ describe("Groups registry (POST/GET /v1/groups, MCP register_group/list_groups, 
   let readKey = "";
   let restrictedWriteKey = "";
 
+  beforeAll(async () => {
+    await ensureTestMigrations(baseEnv.DB, baseEnv.TEST_MIGRATIONS);
+  });
+
   beforeEach(async () => {
-    await applyD1Migrations(baseEnv.DB, baseEnv.TEST_MIGRATIONS ?? []);
-    await baseEnv.DB.prepare("DELETE FROM tenants").run();
+    await resetAllTables(baseEnv.DB);
     vectorize = new MockVectorize();
 
-    await createTenant(baseEnv.DB, { id: "t-groups", name: "Groups Tenant" });
+    await seedTenant(baseEnv.DB, { id: "t-groups", name: "Groups Tenant" });
 
-    const mint = async (scopes: Array<"read" | "write">, allowedGroupIds: string[] | null) => {
-      const generated = await generateApiKey(baseEnv.API_KEY_PEPPER);
-      await insertApiKey(baseEnv.DB, {
-        id: generated.keyId,
+    writeKey = (
+      await mintTestKey(baseEnv, {
         tenantId: "t-groups",
-        keyHash: generated.keyHash,
-        scopes,
-        allowedGroupIds,
-        createdAt: Date.now(),
-        expiresAt: null,
-      });
-      return generated.rawKey;
-    };
-
-    writeKey = await mint(["read", "write"], null);
-    readKey = await mint(["read"], null);
-    restrictedWriteKey = await mint(["read", "write"], ["personal"]);
+        scopes: ["read", "write"],
+        allowedGroupIds: null,
+      })
+    ).rawKey;
+    readKey = (
+      await mintTestKey(baseEnv, {
+        tenantId: "t-groups",
+        scopes: ["read"],
+        allowedGroupIds: null,
+      })
+    ).rawKey;
+    restrictedWriteKey = (
+      await mintTestKey(baseEnv, {
+        tenantId: "t-groups",
+        scopes: ["read", "write"],
+        allowedGroupIds: ["personal"],
+      })
+    ).rawKey;
   });
 
   async function req(path: string, key: string, init?: RequestInit): Promise<Response> {

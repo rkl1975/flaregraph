@@ -1,9 +1,7 @@
-import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { type EmbeddingProvider, EXPECTED_EMBEDDING_DIMENSIONS } from "../src/ai/embeddings";
+import type { EmbeddingProvider } from "../src/ai/embeddings";
 import { type AuthContext, sha256Hex } from "../src/auth/keys";
-import { createTenant } from "../src/db/tenants";
 import { createApp } from "../src/index";
 import { reembedGraphService, resolveServiceDeps } from "../src/services/graphiti";
 import type { AppEnv } from "../src/types/env";
@@ -13,15 +11,11 @@ import {
   runReembedGraphPipeline,
   type WorkflowStepRunner,
 } from "../src/workflows/reembed-graph";
+import { ensureTestMigrations, resetAllTables, seedTenant } from "./helpers/db";
 import { MockVectorize } from "./helpers/mock-vectorize";
+import { makeDeterministicVector } from "./helpers/vectors";
 
 const testEnv = env as unknown as AppEnv;
-
-function makeVector(seed: number): number[] {
-  const vec = new Array<number>(EXPECTED_EMBEDDING_DIMENSIONS).fill(0);
-  vec[Math.abs(seed) % EXPECTED_EMBEDDING_DIMENSIONS] = 1;
-  return vec;
-}
 
 function makeMockEmbedding(): EmbeddingProvider & { calls: string[][] } {
   const calls: string[][] = [];
@@ -31,30 +25,22 @@ function makeMockEmbedding(): EmbeddingProvider & { calls: string[][] } {
     calls,
     async embed(texts: string[]): Promise<number[][]> {
       calls.push([...texts]);
-      return texts.map((t, i) => makeVector(t.length + i * 7));
+      return texts.map((t, i) => makeDeterministicVector(t.length + i * 7));
     },
   };
 }
 
 describe("S7.3 feature-flagged bulk re-embedding Workflow & /v1/admin/reembed", () => {
   beforeAll(async () => {
-    if (testEnv.TEST_MIGRATIONS) {
-      await applyD1Migrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
-    }
+    await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
   });
 
   beforeEach(async () => {
-    await testEnv.DB.batch([
-      testEnv.DB.prepare("DELETE FROM confirm_tokens"),
-      testEnv.DB.prepare("DELETE FROM communities"),
-      testEnv.DB.prepare("DELETE FROM edges"),
-      testEnv.DB.prepare("DELETE FROM entities"),
-      testEnv.DB.prepare("DELETE FROM tenants"),
-    ]);
+    await resetAllTables(testEnv.DB);
   });
 
   it("returns 403 feature_disabled when FEATURE_BULK_REEMBED is false", async () => {
-    await createTenant(testEnv.DB, { id: "t-reembed", name: "Reembed Tenant" });
+    await seedTenant(testEnv.DB, { id: "t-reembed", name: "Reembed Tenant" });
     const app = createApp();
     const res = await app.fetch(
       new Request("https://example.test/v1/admin/reembed?dry_run=true", {
@@ -80,7 +66,7 @@ describe("S7.3 feature-flagged bulk re-embedding Workflow & /v1/admin/reembed", 
   });
 
   it("enforces two-phase dry_run -> confirm_token and enqueues ReembedGraphWorkflow when enabled", async () => {
-    await createTenant(testEnv.DB, { id: "t-reembed", name: "Reembed Tenant" });
+    await seedTenant(testEnv.DB, { id: "t-reembed", name: "Reembed Tenant" });
     await testEnv.DB.batch([
       testEnv.DB.prepare(
         `INSERT INTO entities (tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, created_at, updated_at)
@@ -154,7 +140,7 @@ describe("S7.3 feature-flagged bulk re-embedding Workflow & /v1/admin/reembed", 
   });
 
   it("re-embeds entities, edges, and communities in batches and updates text_sha256", async () => {
-    await createTenant(testEnv.DB, { id: "t-reembed", name: "Reembed Tenant" });
+    await seedTenant(testEnv.DB, { id: "t-reembed", name: "Reembed Tenant" });
     await testEnv.DB.batch([
       testEnv.DB.prepare(
         `INSERT INTO entities (tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, created_at, updated_at)
@@ -223,7 +209,7 @@ describe("S7.3 feature-flagged bulk re-embedding Workflow & /v1/admin/reembed", 
   });
 
   it("enforces admin scope before feature flag and uses keyset pagination across >50 entities", async () => {
-    await createTenant(testEnv.DB, { id: "t-reembed", name: "Reembed Tenant" });
+    await seedTenant(testEnv.DB, { id: "t-reembed", name: "Reembed Tenant" });
 
     // Non-admin caller gets insufficient_scope even when FEATURE_BULK_REEMBED is false (no oracle)
     const readAuth: AuthContext = {

@@ -13,7 +13,7 @@ import {
   MAX_VECTORIZE_BATCH_SIZE,
   VECTOR_DIMENSIONS,
 } from "../src/vector/constants";
-import { VECTOR_DIMENSIONS as MOCK_VECTOR_DIMENSIONS } from "../src/vector/mock";
+import { VECTOR_DIMENSIONS as MOCK_VECTOR_DIMENSIONS } from "./helpers/mock-vectorize";
 
 describe("src/config/env parsing helpers", () => {
   it("parses boolean Wrangler vars with fallback defaults", () => {

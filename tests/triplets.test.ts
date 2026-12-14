@@ -1,16 +1,16 @@
-import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { EmbeddingProvider } from "../src/ai/embeddings";
-import { type AuthContext, AuthError, sha256Hex } from "../src/auth/keys";
+import { AuthError, sha256Hex } from "../src/auth/keys";
 import { addTriplet, normalizeEntityName } from "../src/graph/triplets";
 import { searchEdgesFts, searchEntitiesFts } from "../src/search/fts";
 import type { AppEnv } from "../src/types/env";
 import { TenantVectorizeClient, toVectorId, VECTOR_DIMENSIONS } from "../src/vector/client";
+import { makeApiKeyAuth, makeBootstrapAuth } from "./helpers/auth";
+import { ensureTestMigrations, resetAllTables, seedTenant } from "./helpers/db";
 import { MockVectorize } from "./helpers/mock-vectorize";
 
 const testEnv = env as unknown as AppEnv;
-const NOW_ISO = "2026-12-06T00:00:00.000Z";
 
 interface CountingEmbeddingMock {
   provider: EmbeddingProvider;
@@ -47,39 +47,19 @@ function createCountingEmbeddingProvider(): CountingEmbeddingMock {
   };
 }
 
-function makeApiKeyAuth(tenantId: string, allowedGroupIds: string[] | null = null): AuthContext {
-  return {
-    kind: "api_key",
-    tenantId,
-    keyId: `key-${tenantId}`,
-    scopes: ["read", "write"],
-    allowedGroupIds,
-  };
-}
-
-async function seedTenant(db: D1Database, tenantId: string): Promise<void> {
-  await db
-    .prepare(
-      "INSERT INTO tenants (id, name, created_at) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING",
-    )
-    .bind(tenantId, `Tenant ${tenantId}`, NOW_ISO)
-    .run();
-}
-
 describe("S4.3 synchronous addTriplet", () => {
   let mockVectorize: MockVectorize;
   let vectorize: TenantVectorizeClient;
   let embeddingMock: CountingEmbeddingMock;
 
   beforeAll(async () => {
-    await applyD1Migrations(testEnv.DB, testEnv.TEST_MIGRATIONS ?? []);
-    await seedTenant(testEnv.DB, "tenant-alpha");
-    await seedTenant(testEnv.DB, "tenant-beta");
+    await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
   });
 
   beforeEach(async () => {
-    await testEnv.DB.prepare("DELETE FROM edges").run();
-    await testEnv.DB.prepare("DELETE FROM entities").run();
+    await resetAllTables(testEnv.DB);
+    await seedTenant(testEnv.DB, { id: "tenant-alpha" });
+    await seedTenant(testEnv.DB, { id: "tenant-beta" });
     mockVectorize = new MockVectorize({
       indexedMetadataKeys: ["tenant_id", "group_id", "kind"],
     });
@@ -88,7 +68,7 @@ describe("S4.3 synchronous addTriplet", () => {
   });
 
   it("persists entities + edge in D1, FTS5, and Vectorize (kind e & f) in a single batched embed call with zero LLM extraction", async () => {
-    const auth = makeApiKeyAuth("tenant-alpha");
+    const auth = makeApiKeyAuth({ tenantId: "tenant-alpha" });
 
     const result = await addTriplet(
       { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
@@ -233,7 +213,7 @@ describe("S4.3 synchronous addTriplet", () => {
   });
 
   it("reuses existing entities by normalized_name or uuid and skips re-embedding when text_sha256 is unchanged", async () => {
-    const auth = makeApiKeyAuth("tenant-alpha");
+    const auth = makeApiKeyAuth({ tenantId: "tenant-alpha" });
 
     const first = await addTriplet(
       { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
@@ -371,7 +351,7 @@ describe("S4.3 synchronous addTriplet", () => {
   });
 
   it("handles self-loop triplets without duplicate entity rows or duplicate embeddings", async () => {
-    const auth = makeApiKeyAuth("tenant-alpha");
+    const auth = makeApiKeyAuth({ tenantId: "tenant-alpha" });
 
     const result = await addTriplet(
       { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
@@ -398,7 +378,7 @@ describe("S4.3 synchronous addTriplet", () => {
   });
 
   it("enforces allowed_group_ids: [], restricted groups, group_id byte cap, and tenant isolation", async () => {
-    const denyAllAuth = makeApiKeyAuth("tenant-alpha", []);
+    const denyAllAuth = makeApiKeyAuth({ tenantId: "tenant-alpha", allowedGroupIds: [] });
     await expect(
       addTriplet({ db: testEnv.DB, vectorize, embedding: embeddingMock.provider }, denyAllAuth, {
         groupId: "g1",
@@ -417,7 +397,10 @@ describe("S4.3 synchronous addTriplet", () => {
       }),
     ).rejects.toMatchObject({ status: 403, code: "group_forbidden" });
 
-    const restrictedAuth = makeApiKeyAuth("tenant-alpha", ["allowed-group"]);
+    const restrictedAuth = makeApiKeyAuth({
+      tenantId: "tenant-alpha",
+      allowedGroupIds: ["allowed-group"],
+    });
     await expect(
       addTriplet({ db: testEnv.DB, vectorize, embedding: embeddingMock.provider }, restrictedAuth, {
         groupId: "forbidden-group",
@@ -431,7 +414,7 @@ describe("S4.3 synchronous addTriplet", () => {
     await expect(
       addTriplet(
         { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
-        makeApiKeyAuth("tenant-alpha"),
+        makeApiKeyAuth({ tenantId: "tenant-alpha" }),
         {
           groupId: "🚀".repeat(17),
           sourceEntity: { name: "A" },
@@ -445,7 +428,7 @@ describe("S4.3 synchronous addTriplet", () => {
     await expect(
       addTriplet(
         { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
-        makeApiKeyAuth("tenant-alpha"),
+        makeApiKeyAuth({ tenantId: "tenant-alpha" }),
         {
           tenantId: "tenant-beta",
           groupId: "g1",
@@ -460,8 +443,8 @@ describe("S4.3 synchronous addTriplet", () => {
     expect(embeddingMock.calls).toHaveLength(0);
 
     // Tenant isolation: same entity name/uuid & group in alpha vs beta remain isolated
-    const alphaAuth = makeApiKeyAuth("tenant-alpha");
-    const betaAuth = makeApiKeyAuth("tenant-beta");
+    const alphaAuth = makeApiKeyAuth({ tenantId: "tenant-alpha" });
+    const betaAuth = makeApiKeyAuth({ tenantId: "tenant-beta" });
 
     const alphaRes = await addTriplet(
       { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
@@ -493,7 +476,7 @@ describe("S4.3 synchronous addTriplet", () => {
     await expect(
       addTriplet(
         { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
-        makeApiKeyAuth("tenant-alpha", ["other-group"]),
+        makeApiKeyAuth({ tenantId: "tenant-alpha", allowedGroupIds: ["other-group"] }),
         {
           groupId: "other-group",
           sourceEntity: { uuid: "shared-ent-1", name: "Hijack" },
@@ -504,13 +487,7 @@ describe("S4.3 synchronous addTriplet", () => {
     ).rejects.toThrow(AuthError);
 
     // Bootstrap auth requires valid tenantId
-    const bootstrapAuth: AuthContext = {
-      kind: "bootstrap",
-      tenantId: "__platform__",
-      keyId: "bootstrap",
-      scopes: ["read", "write", "admin"],
-      allowedGroupIds: null,
-    };
+    const bootstrapAuth = makeBootstrapAuth();
     await expect(
       addTriplet({ db: testEnv.DB, vectorize, embedding: embeddingMock.provider }, bootstrapAuth, {
         groupId: "g1",

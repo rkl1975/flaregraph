@@ -1,18 +1,16 @@
-import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/index";
 import type { StructuredLogger } from "../src/observability/logger";
 import { type RerankerBinding, rerankWithCrossEncoder } from "../src/search/rerank";
 import type { AppEnv } from "../src/types/env";
+import { ensureTestMigrations } from "./helpers/db";
 
 const testEnv = env as unknown as AppEnv;
 
 describe("S8.3 Cloudflare Troubleshooting Observability", () => {
   beforeAll(async () => {
-    if (testEnv.TEST_MIGRATIONS) {
-      await applyD1Migrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
-    }
+    await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
   });
 
   it("propagates or generates X-Request-Id and logs structured JSON on /v1/* requests", async () => {

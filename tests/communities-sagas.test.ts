@@ -1,10 +1,9 @@
-import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { type EmbeddingProvider, EXPECTED_EMBEDDING_DIMENSIONS } from "../src/ai/embeddings";
+import type { EmbeddingProvider } from "../src/ai/embeddings";
 import type { ExtractionProvider } from "../src/ai/extraction";
 import { AIProviderError, setTestAIProvidersHook } from "../src/ai/provider";
-import { type AuthContext, AuthError, sha256Hex } from "../src/auth/keys";
+import { AuthError, sha256Hex } from "../src/auth/keys";
 import { summarizeSaga } from "../src/graph/sagas";
 import type { AppEnv } from "../src/types/env";
 import { TenantVectorizeClient, toVectorId } from "../src/vector/client";
@@ -15,21 +14,17 @@ import {
   runBuildCommunitiesPipeline,
   type WorkflowStepRunner,
 } from "../src/workflows/build-communities";
+import { makeApiKeyAuth, makeBootstrapAuth } from "./helpers/auth";
+import { ensureTestMigrations, resetAllTables, seedTenant } from "./helpers/db";
 import {
   getSharedMockVectorize,
   MockVectorize,
   resetSharedMockVectorize,
 } from "./helpers/mock-vectorize";
+import { makeBasisVector } from "./helpers/vectors";
 
 const testEnv = env as unknown as AppEnv;
 const BASE_ISO = "2026-12-06T00:00:00.000Z";
-
-function makeVector(seed: number): number[] {
-  const vec = new Array<number>(EXPECTED_EMBEDDING_DIMENSIONS).fill(0);
-  vec[Math.abs(seed) % EXPECTED_EMBEDDING_DIMENSIONS] = 1;
-  vec[(Math.abs(seed) + 7) % EXPECTED_EMBEDDING_DIMENSIONS] = 0.5;
-  return vec;
-}
 
 function makeMockEmbedding(): EmbeddingProvider & { calls: string[][] } {
   const calls: string[][] = [];
@@ -39,7 +34,9 @@ function makeMockEmbedding(): EmbeddingProvider & { calls: string[][] } {
     calls,
     async embed(texts: string[]): Promise<number[][]> {
       calls.push([...texts]);
-      return texts.map((text, idx) => makeVector(text.length + idx * 13));
+      return texts.map((text, idx) =>
+        makeBasisVector(text.length + idx * 13, text.length + idx * 13 + 7, 0.5),
+      );
     },
   };
 }
@@ -104,25 +101,6 @@ function makeStepRecorder(): {
   return { step, steps };
 }
 
-function makeAuth(overrides: Partial<AuthContext> = {}): AuthContext {
-  return {
-    kind: "api_key",
-    tenantId: "tenant-m4-comm",
-    keyId: "key-m4-comm",
-    scopes: ["read", "write"],
-    allowedGroupIds: null,
-    ...overrides,
-  };
-}
-
-async function seedTenant(tenantId: string): Promise<void> {
-  await testEnv.DB.prepare(
-    "INSERT INTO tenants (id, name, created_at) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING",
-  )
-    .bind(tenantId, `Tenant ${tenantId}`, BASE_ISO)
-    .run();
-}
-
 async function seedEntity(input: {
   tenantId: string;
   uuid: string;
@@ -183,20 +161,15 @@ async function seedEdge(input: {
     .run();
 }
 
-async function clearTenantData(tenantId: string): Promise<void> {
-  await testEnv.DB.prepare("DELETE FROM tenants WHERE id = ?").bind(tenantId).run();
-}
-
 describe("M4 S4.4 BuildCommunitiesWorkflow & summarizeSaga", () => {
   beforeAll(async () => {
-    await applyD1Migrations(testEnv.DB, testEnv.TEST_MIGRATIONS ?? []);
+    await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
   });
 
   beforeEach(async () => {
-    await clearTenantData("tenant-m4-comm");
-    await clearTenantData("tenant-m4-other");
-    await seedTenant("tenant-m4-comm");
-    await seedTenant("tenant-m4-other");
+    await resetAllTables(testEnv.DB);
+    await seedTenant(testEnv.DB, { id: "tenant-m4-comm", createdAt: BASE_ISO });
+    await seedTenant(testEnv.DB, { id: "tenant-m4-other", createdAt: BASE_ISO });
   });
 
   afterEach(() => {
@@ -381,9 +354,9 @@ describe("M4 S4.4 BuildCommunitiesWorkflow & summarizeSaga", () => {
       // Verify Vectorize has 7 community vectors with kind "community"
       expect((await vectorize.describe()).vectorCount).toBe(7);
       const queryMatches = await vectorize.queryScoped(
-        makeAuth({ tenantId: "tenant-m4-comm", allowedGroupIds: ["g1"] }),
+        makeApiKeyAuth({ tenantId: "tenant-m4-comm", allowedGroupIds: ["g1"] }),
         {
-          vector: makeVector(10),
+          vector: makeBasisVector(10, 17, 0.5),
           kind: "community",
           topK: 10,
         },
@@ -456,13 +429,13 @@ describe("M4 S4.4 BuildCommunitiesWorkflow & summarizeSaga", () => {
       const mockVec = new MockVectorize();
       const vectorize = new TenantVectorizeClient(mockVec);
       await vectorize.upsertRecords("tenant-m4-comm", "g1", [
-        { kind: "c", uuid: oldCommUuid, values: makeVector(1) },
+        { kind: "c", uuid: oldCommUuid, values: makeBasisVector(1, 8, 0.5) },
       ]);
       await vectorize.upsertRecords("tenant-m4-comm", "g2", [
-        { kind: "c", uuid: otherGroupCommUuid, values: makeVector(2) },
+        { kind: "c", uuid: otherGroupCommUuid, values: makeBasisVector(2, 9, 0.5) },
       ]);
       await vectorize.upsertRecords("tenant-m4-other", "g1", [
-        { kind: "c", uuid: otherTenantCommUuid, values: makeVector(3) },
+        { kind: "c", uuid: otherTenantCommUuid, values: makeBasisVector(3, 10, 0.5) },
       ]);
 
       const events: string[] = [];
@@ -572,7 +545,7 @@ describe("M4 S4.4 BuildCommunitiesWorkflow & summarizeSaga", () => {
       const mockVec = new MockVectorize();
       const vectorize = new TenantVectorizeClient(mockVec);
       await vectorize.upsertRecords("tenant-m4-comm", "empty-group", [
-        { kind: "c", uuid: oldCommUuid, values: makeVector(9) },
+        { kind: "c", uuid: oldCommUuid, values: makeBasisVector(9, 16, 0.5) },
       ]);
 
       const { step, steps } = makeStepRecorder();
@@ -726,7 +699,7 @@ describe("M4 S4.4 BuildCommunitiesWorkflow & summarizeSaga", () => {
           extraction,
           now: () => new Date(updatedIso),
         },
-        makeAuth({ tenantId: "tenant-m4-comm", allowedGroupIds: ["g1"] }),
+        makeApiKeyAuth({ tenantId: "tenant-m4-comm", allowedGroupIds: ["g1"] }),
         { groupId: "g1", sagaName: "release-saga" },
       );
 
@@ -772,7 +745,7 @@ describe("M4 S4.4 BuildCommunitiesWorkflow & summarizeSaga", () => {
       await expect(
         summarizeSaga(
           { db: testEnv.DB, extraction },
-          makeAuth({ tenantId: "tenant-m4-comm", allowedGroupIds: null }),
+          makeApiKeyAuth({ tenantId: "tenant-m4-comm", allowedGroupIds: null }),
           { groupId: "g1", sagaName: "secret-saga" },
         ),
       ).rejects.toMatchObject({
@@ -785,7 +758,7 @@ describe("M4 S4.4 BuildCommunitiesWorkflow & summarizeSaga", () => {
       await expect(
         summarizeSaga(
           { db: testEnv.DB, extraction },
-          makeAuth({ tenantId: "tenant-m4-comm", allowedGroupIds: ["g2"] }),
+          makeApiKeyAuth({ tenantId: "tenant-m4-comm", allowedGroupIds: ["g2"] }),
           { groupId: "g1", sagaName: "secret-saga" },
         ),
       ).rejects.toMatchObject({
@@ -798,7 +771,7 @@ describe("M4 S4.4 BuildCommunitiesWorkflow & summarizeSaga", () => {
       await expect(
         summarizeSaga(
           { db: testEnv.DB, extraction },
-          makeAuth({ tenantId: "tenant-m4-comm", allowedGroupIds: [] }),
+          makeApiKeyAuth({ tenantId: "tenant-m4-comm", allowedGroupIds: [] }),
           { groupId: "g1", sagaName: "secret-saga" },
         ),
       ).rejects.toMatchObject({
@@ -811,7 +784,7 @@ describe("M4 S4.4 BuildCommunitiesWorkflow & summarizeSaga", () => {
       await expect(
         summarizeSaga(
           { db: testEnv.DB, extraction },
-          makeAuth({ tenantId: "tenant-m4-comm", allowedGroupIds: null }),
+          makeApiKeyAuth({ tenantId: "tenant-m4-comm", allowedGroupIds: null }),
           { tenantId: "tenant-m4-other", groupId: "g1", sagaName: "secret-saga" },
         ),
       ).rejects.toMatchObject({
@@ -821,13 +794,7 @@ describe("M4 S4.4 BuildCommunitiesWorkflow & summarizeSaga", () => {
       });
 
       // Bootstrap admin can target tenant-m4-other explicitly
-      const bootstrapAuth: AuthContext = {
-        kind: "bootstrap",
-        tenantId: "__platform__",
-        keyId: "bootstrap",
-        scopes: ["read", "write", "admin"],
-        allowedGroupIds: null,
-      };
+      const bootstrapAuth = makeBootstrapAuth();
       const bootRes = await summarizeSaga({ db: testEnv.DB, extraction }, bootstrapAuth, {
         tenantId: "tenant-m4-other",
         groupId: "g1",

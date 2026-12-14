@@ -1,8 +1,6 @@
-import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
-import type { EmbeddingProvider } from "../src/ai/embeddings";
-import { type AuthContext, AuthError } from "../src/auth/keys";
+import { AuthError } from "../src/auth/keys";
 import {
   computeRrfScore,
   type HybridSearchFactsParams,
@@ -10,73 +8,15 @@ import {
   searchNodes,
 } from "../src/search/hybrid";
 import type { AppEnv } from "../src/types/env";
-import { TenantVectorizeClient, VECTOR_DIMENSIONS } from "../src/vector/client";
+import { TenantVectorizeClient } from "../src/vector/client";
+import { createMockEmbeddingProvider } from "./helpers/ai";
+import { makeApiKeyAuth, makeBootstrapAuth } from "./helpers/auth";
+import { ensureTestMigrations, seedTenant } from "./helpers/db";
 import { MockVectorize } from "./helpers/mock-vectorize";
+import { makeWeightedVector } from "./helpers/vectors";
 
 const testEnv = env as unknown as AppEnv;
 const NOW_ISO = "2026-12-06T00:00:00.000Z";
-
-function makeApiKeyAuth(tenantId: string, allowedGroupIds: string[] | null = null): AuthContext {
-  return {
-    kind: "api_key",
-    tenantId,
-    keyId: `key-${tenantId}`,
-    scopes: ["read", "write"],
-    allowedGroupIds,
-  };
-}
-
-function makeBootstrapAuth(): AuthContext {
-  return {
-    kind: "bootstrap",
-    tenantId: "__platform__",
-    keyId: "bootstrap",
-    scopes: ["read", "write", "admin"],
-    allowedGroupIds: null,
-  };
-}
-
-function makeBasisVector(weights: Record<number, number>): number[] {
-  const vec = new Array<number>(VECTOR_DIMENSIONS).fill(0);
-  for (const [idxStr, weight] of Object.entries(weights)) {
-    const idx = Number(idxStr);
-    vec[idx] = weight;
-  }
-  let normSq = 0;
-  for (const v of vec) {
-    normSq += v * v;
-  }
-  const norm = Math.sqrt(normSq) || 1;
-  return vec.map((v) => v / norm);
-}
-
-function createDeterministicEmbeddingProvider(
-  queryVectors: Record<string, number[]>,
-): EmbeddingProvider {
-  const fallback = makeBasisVector({ 767: 1 });
-  return {
-    providerName: "mock-deterministic",
-    model: "mock-768",
-    async embed(texts: string[]): Promise<number[][]> {
-      return texts.map((text) => {
-        const mapped = queryVectors[text];
-        if (mapped) {
-          return [...mapped];
-        }
-        return [...fallback];
-      });
-    },
-  };
-}
-
-async function seedTenant(db: D1Database, tenantId: string): Promise<void> {
-  await db
-    .prepare(
-      "INSERT INTO tenants (id, name, created_at) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING",
-    )
-    .bind(tenantId, `Tenant ${tenantId}`, NOW_ISO)
-    .run();
-}
 
 async function insertEntity(
   db: D1Database,
@@ -150,7 +90,7 @@ async function insertEdge(
 describe("M3 S3.4 RRF hybrid search (searchMemoryFacts & searchNodes)", () => {
   beforeAll(async () => {
     expect(testEnv.TEST_MIGRATIONS).toBeDefined();
-    await applyD1Migrations(testEnv.DB, testEnv.TEST_MIGRATIONS ?? []);
+    await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
   });
 
   describe("computeRrfScore", () => {
@@ -167,33 +107,37 @@ describe("M3 S3.4 RRF hybrid search (searchMemoryFacts & searchNodes)", () => {
   describe("searchMemoryFacts and searchNodes core RRF fusion, filtering, and isolation", () => {
     const tenantA = "hybrid-tenant-a";
     const tenantB = "hybrid-tenant-b";
-    const authA = makeApiKeyAuth(tenantA);
-    const authAGroup1 = makeApiKeyAuth(tenantA, ["group-1"]);
-    const authADenyAll = makeApiKeyAuth(tenantA, []);
-    const authB = makeApiKeyAuth(tenantB);
+    const authA = makeApiKeyAuth({ tenantId: tenantA });
+    const authAGroup1 = makeApiKeyAuth({ tenantId: tenantA, allowedGroupIds: ["group-1"] });
+    const authADenyAll = makeApiKeyAuth({ tenantId: tenantA, allowedGroupIds: [] });
+    const authB = makeApiKeyAuth({ tenantId: tenantB });
 
     const mockVectorize = new MockVectorize();
     const vectorize = new TenantVectorizeClient(mockVectorize);
 
     // Orthogonal vector axes for deterministic semantic vs BM25 control
-    const queryVecHybrid = makeBasisVector({ 0: 1 });
-    const queryVecProximity = makeBasisVector({ 1: 1 });
-    const queryVecFilter = makeBasisVector({ 2: 1 });
-    const queryVecTie = makeBasisVector({ 3: 1 });
-    const orthogonalVec = makeBasisVector({ 500: 1 });
+    const queryVecHybrid = makeWeightedVector({ 0: 1 });
+    const queryVecProximity = makeWeightedVector({ 1: 1 });
+    const queryVecFilter = makeWeightedVector({ 2: 1 });
+    const queryVecTie = makeWeightedVector({ 3: 1 });
+    const orthogonalVec = makeWeightedVector({ 500: 1 });
 
-    const embedding = createDeterministicEmbeddingProvider({
-      phoenix: queryVecHybrid,
-      proximitycheck: queryVecProximity,
-      filterprobe: queryVecFilter,
-      tieprobe: queryVecTie,
-      capprobe: makeBasisVector({ 4: 1 }),
+    const embedding = createMockEmbeddingProvider({
+      providerName: "mock-deterministic",
+      vectors: {
+        phoenix: queryVecHybrid,
+        proximitycheck: queryVecProximity,
+        filterprobe: queryVecFilter,
+        tieprobe: queryVecTie,
+        capprobe: makeWeightedVector({ 4: 1 }),
+      },
+      fallbackVector: makeWeightedVector({ 767: 1 }),
     });
 
     beforeAll(async () => {
       mockVectorize.clear();
-      await seedTenant(testEnv.DB, tenantA);
-      await seedTenant(testEnv.DB, tenantB);
+      await seedTenant(testEnv.DB, { id: tenantA, createdAt: NOW_ISO });
+      await seedTenant(testEnv.DB, { id: tenantB, createdAt: NOW_ISO });
 
       // Entities for Tenant A (group-1 and group-2)
       await insertEntity(testEnv.DB, {
@@ -290,7 +234,7 @@ describe("M3 S3.4 RRF hybrid search (searchMemoryFacts & searchNodes)", () => {
       // Upsert entity vectors
       await vectorize.upsertRecords(tenantA, "group-1", [
         { kind: "e", uuid: "ent-sem-only", values: queryVecHybrid }, // rank 1 semantic for "phoenix"
-        { kind: "e", uuid: "ent-dual", values: makeBasisVector({ 0: 0.8, 10: 0.6 }) }, // rank 2 semantic for "phoenix"
+        { kind: "e", uuid: "ent-dual", values: makeWeightedVector({ 0: 0.8, 10: 0.6 }) }, // rank 2 semantic for "phoenix"
         { kind: "e", uuid: "ent-bm25-only", values: orthogonalVec }, // zero similarity for "phoenix"
         { kind: "e", uuid: "ent-hop1", values: queryVecProximity },
         { kind: "e", uuid: "ent-hop2", values: queryVecProximity },
@@ -437,14 +381,14 @@ describe("M3 S3.4 RRF hybrid search (searchMemoryFacts & searchNodes)", () => {
       // Upsert fact vectors
       await vectorize.upsertRecords(tenantA, "group-1", [
         { kind: "f", uuid: "edge-sem-only", values: queryVecHybrid }, // semantic rank 1
-        { kind: "f", uuid: "edge-dual", values: makeBasisVector({ 0: 0.85, 10: 0.5 }) }, // semantic rank 2
+        { kind: "f", uuid: "edge-dual", values: makeWeightedVector({ 0: 0.85, 10: 0.5 }) }, // semantic rank 2
         { kind: "f", uuid: "edge-bm25-only", values: orthogonalVec }, // orthogonal
         // Give edge-prox-unreached slightly higher vector similarity than hop1 & hop2 to prove proximity re-ranks
         { kind: "f", uuid: "edge-prox-unreached", values: queryVecProximity },
-        { kind: "f", uuid: "edge-prox-hop2", values: makeBasisVector({ 1: 0.9, 11: 0.43 }) },
-        { kind: "f", uuid: "edge-prox-hop1", values: makeBasisVector({ 1: 0.8, 11: 0.6 }) },
+        { kind: "f", uuid: "edge-prox-hop2", values: makeWeightedVector({ 1: 0.9, 11: 0.43 }) },
+        { kind: "f", uuid: "edge-prox-hop1", values: makeWeightedVector({ 1: 0.8, 11: 0.6 }) },
         // Filter probe vectors (all match queryVecFilter semantically, zero lexical match)
-        { kind: "f", uuid: "edge-filt-active", values: makeBasisVector({ 2: 0.9, 12: 0.4 }) },
+        { kind: "f", uuid: "edge-filt-active", values: makeWeightedVector({ 2: 0.9, 12: 0.4 }) },
         { kind: "f", uuid: "edge-filt-expired", values: queryVecFilter },
         // Stale vector in Vectorize whose D1 row does not exist
         { kind: "f", uuid: "edge-stale-deleted", values: queryVecFilter },
@@ -662,9 +606,9 @@ describe("M3 S3.4 RRF hybrid search (searchMemoryFacts & searchNodes)", () => {
 
     it("caps results at maxFacts <= 50 and maxNodes <= 50 (default 10)", async () => {
       const tenantCap = "hybrid-tenant-cap";
-      const authCap = makeApiKeyAuth(tenantCap);
-      const capVec = makeBasisVector({ 4: 1 });
-      await seedTenant(testEnv.DB, tenantCap);
+      const authCap = makeApiKeyAuth({ tenantId: tenantCap });
+      const capVec = makeWeightedVector({ 4: 1 });
+      await seedTenant(testEnv.DB, { id: tenantCap, createdAt: NOW_ISO });
 
       const entityStmts: D1PreparedStatement[] = [];
       const edgeStmts: D1PreparedStatement[] = [];

@@ -1,32 +1,14 @@
-import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
-import { type AuthContext, AuthError } from "../src/auth/keys";
+import { AuthError } from "../src/auth/keys";
 import { sanitizeFtsQuery, searchEdgesFts, searchEntitiesFts } from "../src/search/fts";
 import { traverseGraphFromCenter } from "../src/search/traversal";
 import type { AppEnv } from "../src/types/env";
+import { makeApiKeyAuth } from "./helpers/auth";
+import { ensureTestMigrations, seedTenant } from "./helpers/db";
 
 const testEnv = env as unknown as AppEnv;
 const NOW_ISO = "2026-12-06T00:00:00.000Z";
-
-function makeApiKeyAuth(tenantId: string, allowedGroupIds: string[] | null = null): AuthContext {
-  return {
-    kind: "api_key",
-    tenantId,
-    keyId: `key-${tenantId}`,
-    scopes: ["read", "write"],
-    allowedGroupIds,
-  };
-}
-
-async function seedTenant(db: D1Database, tenantId: string): Promise<void> {
-  await db
-    .prepare(
-      "INSERT INTO tenants (id, name, created_at) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING",
-    )
-    .bind(tenantId, `Tenant ${tenantId}`, NOW_ISO)
-    .run();
-}
 
 async function insertEntity(
   db: D1Database,
@@ -100,7 +82,7 @@ async function insertEdge(
 describe("M3 S3.3 FTS5 sanitizer, BM25 search, and cycle-safe graph traversal", () => {
   beforeAll(async () => {
     expect(testEnv.TEST_MIGRATIONS).toBeDefined();
-    await applyD1Migrations(testEnv.DB, testEnv.TEST_MIGRATIONS ?? []);
+    await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
   });
 
   describe("sanitizeFtsQuery", () => {
@@ -137,13 +119,13 @@ describe("M3 S3.3 FTS5 sanitizer, BM25 search, and cycle-safe graph traversal", 
   describe("D1 FTS5 BM25 search & cross-tenant LIMIT starvation protection", () => {
     const tenantA = "fts-tenant-a";
     const tenantB = "fts-tenant-b";
-    const authA = makeApiKeyAuth(tenantA);
-    const authAGroup1 = makeApiKeyAuth(tenantA, ["group-1"]);
-    const authADenyAll = makeApiKeyAuth(tenantA, []);
+    const authA = makeApiKeyAuth({ tenantId: tenantA });
+    const authAGroup1 = makeApiKeyAuth({ tenantId: tenantA, allowedGroupIds: ["group-1"] });
+    const authADenyAll = makeApiKeyAuth({ tenantId: tenantA, allowedGroupIds: [] });
 
     beforeAll(async () => {
-      await seedTenant(testEnv.DB, tenantA);
-      await seedTenant(testEnv.DB, tenantB);
+      await seedTenant(testEnv.DB, { id: tenantA, createdAt: NOW_ISO });
+      await seedTenant(testEnv.DB, { id: tenantB, createdAt: NOW_ISO });
 
       // Tenant B: 10 highly relevant matching entities + edges with repeated "quantum"
       for (let i = 1; i <= 10; i++) {
@@ -289,13 +271,13 @@ describe("M3 S3.3 FTS5 sanitizer, BM25 search, and cycle-safe graph traversal", 
   describe("Cycle-safe recursive CTE graph traversal", () => {
     const tenantCycle = "trav-tenant-a";
     const tenantOther = "trav-tenant-b";
-    const authCycle = makeApiKeyAuth(tenantCycle);
-    const authOther = makeApiKeyAuth(tenantOther);
-    const authGroup1 = makeApiKeyAuth(tenantCycle, ["group-1"]);
+    const authCycle = makeApiKeyAuth({ tenantId: tenantCycle });
+    const authOther = makeApiKeyAuth({ tenantId: tenantOther });
+    const authGroup1 = makeApiKeyAuth({ tenantId: tenantCycle, allowedGroupIds: ["group-1"] });
 
     beforeAll(async () => {
-      await seedTenant(testEnv.DB, tenantCycle);
-      await seedTenant(testEnv.DB, tenantOther);
+      await seedTenant(testEnv.DB, { id: tenantCycle, createdAt: NOW_ISO });
+      await seedTenant(testEnv.DB, { id: tenantOther, createdAt: NOW_ISO });
 
       // Cycle: A -> B -> C -> A (all in group-1)
       for (const id of ["cyc-a", "cyc-b", "cyc-c"]) {
