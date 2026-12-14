@@ -1,4 +1,3 @@
-import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
@@ -17,11 +16,8 @@ import {
 import { assertSafeExternalUrl, buildAllowedAiHosts, safeFetch } from "../../src/ai/ssrf";
 import type { AppEnv } from "../../src/types/env";
 
-const baseEnv = env as unknown as AppEnv;
-
 function makeTestEnv(overrides: Partial<AppEnv> = {}): AppEnv {
   return {
-    ...baseEnv,
     DEFAULT_EMBEDDING_PROVIDER: "workers-ai",
     DEFAULT_EXTRACTION_PROVIDER: "gemini",
     DEFAULT_DECISION_PROVIDER: "workers-ai",
@@ -33,7 +29,7 @@ function makeTestEnv(overrides: Partial<AppEnv> = {}): AppEnv {
     OPENAI_COMPAT_MODEL: "",
     ALLOWED_AI_HOSTS: "",
     ...overrides,
-  };
+  } as AppEnv;
 }
 
 function makeVector(seed = 0.01, dims = EXPECTED_EMBEDDING_DIMENSIONS): number[] {
