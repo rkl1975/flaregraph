@@ -4,7 +4,7 @@ import { AddMemorySchema, GroupIdSchema } from "../../src/schemas/graphiti";
 import { detectSecretInText, normalizeEpisodeContent } from "../../src/security/ingest-hygiene";
 import type { AppEnv } from "../../src/types/env";
 
-describe("Ingest hygiene normalizers and secret guardrail", () => {
+describe("src/security/ingest-hygiene: normalizers and secret guardrail", () => {
   it("canonicalizes group_id by trimming and lowercasing and rejects non-slug values", () => {
     expect(GroupIdSchema.parse("  Graphiti-CF  ")).toBe("graphiti-cf");
     expect(GroupIdSchema.parse("_Smoke_Test.1")).toBe("_smoke_test.1");

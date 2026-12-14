@@ -1,7 +1,5 @@
 import { createLogger, type StructuredLogger } from "../observability/logger";
 
-export { isFeatureFlagEnabled } from "../config/flags";
-
 export const DEFAULT_MMR_LAMBDA = 0.7;
 export const MAX_RERANK_CANDIDATES = 30;
 export const MAX_RERANK_TEXT_CHARS = 2000;

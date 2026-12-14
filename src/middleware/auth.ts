@@ -4,8 +4,6 @@ import { type AuthContext, AuthError } from "../auth/scopes";
 import type { AppEnv } from "../types/env";
 
 export {
-  type AuthContext,
-  AuthError,
   assertCanMintKey,
   requireBootstrapAdmin,
   requireScope,

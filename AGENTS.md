@@ -5,7 +5,7 @@ FlareGraph (`flaregraph.dev`) is a Cloudflare-native TypeScript bi-temporal know
 ## Commands
 
 ```bash
-npm run verify:fast     # Fast gate: typecheck, lint, types:check, invariants, invariants:test
+npm run verify:fast     # Fast gate: typecheck, lint, types:check, invariants, invariants:test, test:unit
 npm run verify          # Full CI-parity gate (+ check:licenses + npm test)
 npm run typecheck       # Strict TypeScript check (tsc --noEmit)
 npm run lint            # Biome lint & format check (npm run lint:fix to auto-fix)
@@ -14,7 +14,11 @@ npm run types:check     # Verify worker-configuration.d.ts matches wrangler.json
 npm run invariants      # Deterministic repo invariant checks (scripts/lint-invariants.py)
 npm run invariants:test # Stdlib Python unit tests for scripts/* tooling
 npm run check:licenses  # SPDX dependency license allowlist audit (package-lock.json)
-npm test                # Offline Vitest + Miniflare suite (zero network calls)
+npm run test:unit       # Fast pure-TypeScript Node unit suites (zero Miniflare boot)
+npm run test:workers    # Offline Miniflare Workers/D1 integration suites
+npm run test:related    # Run suites covering specific files (e.g. npm run test:related -- src/routes/core.ts)
+npm run test:changed    # Run suites affected vs origin/main (fallback: npx vitest run --changed HEAD~1)
+npm test                # Full offline Vitest suite (Node unit + Miniflare workers projects)
 npm run dev:local       # Local Wrangler dev server using gitignored wrangler.local.jsonc
 npm run deploy:local    # Deploy Worker using gitignored wrangler.local.jsonc
 ```
@@ -25,7 +29,7 @@ npm run deploy:local    # Deploy Worker using gitignored wrangler.local.jsonc
 - `src/index.ts`: Worker entrypoint (`fetch`, `queue`, `scheduled`, Workflow class exports, unauthenticated `GET /health`).
 - `src/routes/`: Hono REST route handlers (`core.ts`, `synthesis.ts`, `admin.ts`) and shared route helpers (`_shared.ts`).
 - `src/mcp/`: Stateless Streamable HTTP MCP server (`server.ts`) and 15 tool bindings (`tools.ts`).
-- `src/services/`: Acyclic shared domain services invoked by both REST and MCP (`errors.ts` <- `runtime.ts` <- `groups.ts` <- `episodes.ts`, `search.ts`, `synthesis.ts`, `admin.ts`, `clear.ts`, `import.ts` <- `graphiti.ts` thin barrel re-export).
+- `src/services/`: Acyclic shared domain services invoked by both REST and MCP (`errors.ts` <- `runtime.ts` <- `groups.ts` <- `episodes.ts`, `search.ts`, `synthesis.ts`, `admin.ts`, `clear.ts`, `import.ts` <- `graphiti.ts`, which stays as the permanent service barrel).
 - `src/schemas/`: Zod input/request validation schemas and identifier/payload bounds (`graphiti.ts`).
 - `src/types/`: Worker environment bindings (`env.ts`: `AppEnv` extending generated `Cloudflare.Env`) and shared workflow payload/step types (`workflows.ts`).
 - `src/config/`: Feature-flag parser (`flags.ts`: `isFeatureFlagEnabled`) and typed environment/numeric config parsers (`env.ts`).
@@ -41,7 +45,7 @@ npm run deploy:local    # Deploy Worker using gitignored wrangler.local.jsonc
 - `src/vector/`: Shared 768-dim vector constants (`constants.ts`), Vectorize client (`client.ts`), and offline `MockVectorize` (`mock.ts`).
 
 ### `tests/`, `migrations/`, `scripts/`, `docs/`
-- `tests/`: Offline Miniflare Vitest suite (`*.test.ts`, `workflows/`, `security/`, `e2e/mcp-rest-parity.test.ts`, `helpers/`).
+- `tests/`: Domain-aligned offline Vitest suite (`ai/`, `config/`, `db/`, `e2e/`, `graph/`, `helpers/`, `mcp/`, `observability/`, `routes/`, `search/`, `security/`, `tooling/`, `vector/`, `workflows/`, plus [`tests/README.md`](tests/README.md)) split into Node `unit` and Miniflare `workers` projects.
 - `migrations/`: Forward-only D1 SQL migrations (`0001_initial.sql` through `0004_query_indexes.sql`) plus raw-byte SHA-256 lockfile `migrations/CHECKSUMS`.
 - `scripts/`: `lint-invariants.py`, `check-licenses.py`, `verify.mjs`, `tenant-global-allowlist.txt`, `test_*.py` stdlib suites, `migrate-from-orbstack.ts`, and `smoke-test.sh`.
 - `docs/`: `architecture-and-design.md`, `client-integration.md` (external MCP/CI setup), `reference/api-and-mcp.md`, `reference/schema.md`, `runbooks/01..03`, and `adr/0001..0009` (immutable accepted ADRs).
@@ -61,8 +65,8 @@ Run `npm run verify:fast` (or `npm run invariants`) before every commit. The rat
 
 - **Shared Domain Services**: Both REST routes (`src/routes/*`) and MCP tools (`src/mcp/tools.ts`) delegate to `src/services/*` (re-exported via `src/services/graphiti.ts`, with unified error mapping in `src/services/errors.ts`) so auth, tenant/group isolation, secret hygiene, and two-phase `confirm_token` guardrails stay identical across transports.
 - **REST-Only vs MCP Parity Surface**: FlareGraph exposes 24 `/v1/*` routes + `GET /health`. Fifteen routes have 1:1 MCP tool parity; 9 routes are intentionally REST-only: `POST /v1/episodes/batch`, `GET /v1/communities`, and the 7 `/v1/admin/*` operational routes (`tenants`, `keys`, `keys/:id/revoke`, `dlq`, `dlq/:id/replay`, `import`, `reembed`).
-- **Adding an MCP Tool**: Implement or reuse the domain service in the appropriate `src/services/*.ts` module and re-export it from `src/services/graphiti.ts`, add the tool name to `GRAPHITI_MCP_TOOL_NAMES` and register its schema/handler in `src/mcp/tools.ts`, update `tests/mcp.test.ts` and `tests/e2e/mcp-rest-parity.test.ts`, and document it in `docs/reference/api-and-mcp.md`.
-- **Test Harness Overrides (`vitest.config.ts`)**: Vitest runs offline in Miniflare (`remoteBindings: false`) and overrides `FEATURE_INGEST_QUEUE: "false"` (using direct workflow dispatch instead of queue buffering unless a test opts in) plus `CF_ACCESS_ENABLED: "false"`, `TEST_MIGRATIONS`, and synthetic test secrets.
+- **Adding an MCP Tool**: Implement or reuse the domain service in the appropriate `src/services/*.ts` module and re-export it from `src/services/graphiti.ts`, add the tool name to `GRAPHITI_MCP_TOOL_NAMES` and register its schema/handler in `src/mcp/tools.ts`, update `tests/mcp/mcp.test.ts` and `tests/e2e/mcp-rest-parity.test.ts`, and document it in `docs/reference/api-and-mcp.md`.
+- **Vitest Projects & Harness Overrides (`vitest.config.ts`)**: Vitest defines two disjoint offline projects (`unit` in Node for `*.unit.test.ts` and audited pure-TS suites with zero `cloudflare:*` imports, run automatically by `npm run verify:fast`; `workers` in Miniflare with `remoteBindings: false` and `exclude` mirroring `unit` so no test runs twice). The `workers` project overrides `FEATURE_INGEST_QUEUE: "false"` (so `add_memory`/episode routes dispatch `AddEpisodeWorkflow` synchronously and deterministically unless a test opts in) plus `CF_ACCESS_ENABLED: "false"`, `TEST_MIGRATIONS`, and synthetic test secrets. In worktrees without `origin/main`, use `npx vitest run --changed HEAD~1` instead of `npm run test:changed`.
 
 ## Do Not Read (Token Budget)
 

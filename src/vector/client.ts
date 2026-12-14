@@ -13,8 +13,6 @@ import {
   VECTOR_DIMENSIONS,
 } from "./constants";
 
-export { MAX_VECTOR_ID_BYTES, MAX_VECTORIZE_BATCH_SIZE, VECTOR_DIMENSIONS };
-
 export type VectorKind = "e" | "f" | "c";
 export type VectorKindLabel = "entity" | "fact" | "community";
 

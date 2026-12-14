@@ -1,11 +1,5 @@
-import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DecisionProvider } from "../../src/ai/decisions";
-import type { EmbeddingProvider } from "../../src/ai/embeddings";
-import type { ExtractionProvider, ExtractStructuredParams } from "../../src/ai/extraction";
-import type { AIProviderBundle } from "../../src/ai/provider";
-import { sha256Hex } from "../../src/auth/keys";
 import { claimDlqEntryForReplay, listIngestionDlq, recordIngestionDlq } from "../../src/db/dlq";
 import { type EdgeRecord, ensureTenantExists } from "../../src/db/tenants";
 import {
@@ -13,186 +7,18 @@ import {
   EDGE_RESOLUTION_BATCH_SIZE,
   resolveAndInvalidateEdgeBatch,
 } from "../../src/graph/edge-invalidation";
-import {
-  computeEntityTextSha256,
-  type EpisodeExtraction,
-  normalizeEntityName,
-} from "../../src/graph/entity-resolution";
 import type { AppEnv } from "../../src/types/env";
-import { TenantVectorizeClient, toVectorId, VECTOR_DIMENSIONS } from "../../src/vector/client";
-import { MockVectorize } from "../../src/vector/mock";
-import { runAddEpisodePipeline, type WorkflowStepLike } from "../../src/workflows/add-episode";
+import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
+import { VECTOR_DIMENSIONS } from "../../src/vector/constants";
+import { runAddEpisodePipeline } from "../../src/workflows/add-episode";
+import { ensureTestMigrations, resetAllTables } from "../helpers/db";
+import { MockVectorize } from "../helpers/mock-vectorize";
+import { makeBasisVector } from "../helpers/vectors";
+import { createRecordingStep } from "../helpers/workflows";
+import { makeMockAi, seedEntityRow, seedEpisodeRow } from "./fixtures";
 
 const testEnv = env as unknown as AppEnv;
 const NOW_ISO = "2026-12-06T12:00:00.000Z";
-
-function makeBasisVector(
-  primaryIndex: number,
-  secondaryIndex?: number,
-  secondaryWeight = 0,
-): number[] {
-  const vec = new Array<number>(VECTOR_DIMENSIONS).fill(0);
-  vec[primaryIndex] = 1;
-  if (secondaryIndex !== undefined) {
-    vec[secondaryIndex] = secondaryWeight;
-  }
-  const norm = Math.sqrt(vec.reduce((acc, v) => acc + v * v, 0)) || 1;
-  return vec.map((v) => v / norm);
-}
-
-function createRecordingStep(): {
-  step: WorkflowStepLike;
-  stepNames: string[];
-} {
-  const stepNames: string[] = [];
-  const step: WorkflowStepLike = {
-    async do<T extends Rpc.Serializable<T>>(name: string, callback: () => Promise<T>): Promise<T> {
-      stepNames.push(name);
-      return callback();
-    },
-  };
-  return { step, stepNames };
-}
-
-function makeMockAi(overrides?: {
-  extract?: (params: ExtractStructuredParams<unknown>) => Promise<EpisodeExtraction>;
-  embed?: EmbeddingProvider["embed"];
-  decideYesNo?: DecisionProvider["decideYesNo"];
-}): {
-  ai: AIProviderBundle;
-  extractSpy: ReturnType<typeof vi.fn>;
-  embedSpy: ReturnType<typeof vi.fn>;
-  decideYesNoSpy: ReturnType<typeof vi.fn>;
-} {
-  const extractSpy = vi.fn(
-    overrides?.extract ??
-      (async () => ({
-        entities: [],
-        facts: [],
-      })),
-  );
-  const embedSpy = vi.fn(
-    overrides?.embed ??
-      (async (texts: string[]) => texts.map((_, idx) => makeBasisVector(idx % VECTOR_DIMENSIONS))),
-  );
-  const decideYesNoSpy = vi.fn(
-    overrides?.decideYesNo ??
-      (async () => ({
-        answer: false,
-        confidence: 0.75,
-        yesProbability: 0.25,
-      })),
-  );
-
-  const ai: AIProviderBundle = {
-    extraction: {
-      providerName: "mock-extraction",
-      model: "mock-extract-1",
-      extractStructured: (async <T>(params: ExtractStructuredParams<T>): Promise<T> => {
-        const raw = await extractSpy(params as ExtractStructuredParams<unknown>);
-        return params.schema.parse(raw);
-      }) as ExtractionProvider["extractStructured"],
-      generateText: async () => "summary",
-    },
-    embedding: {
-      providerName: "mock-embedding",
-      model: "mock-embed-768",
-      embed: embedSpy as unknown as EmbeddingProvider["embed"],
-    },
-    decision: {
-      providerName: "mock-decision",
-      model: "mock-decision-1",
-      decideYesNo: decideYesNoSpy as unknown as DecisionProvider["decideYesNo"],
-      decideChoice: async (params) => {
-        const keys = Object.keys(params.options);
-        const first = keys[0] as keyof typeof params.options;
-        const probs = {} as Record<keyof typeof params.options, number>;
-        for (const k of keys) {
-          probs[k as keyof typeof params.options] = 1 / keys.length;
-        }
-        return { choice: first, confidence: 1 / keys.length, probabilities: probs };
-      },
-    },
-  };
-
-  return { ai, extractSpy, embedSpy, decideYesNoSpy };
-}
-
-async function seedEpisodeRow(
-  db: D1Database,
-  input: {
-    tenantId: string;
-    groupId: string;
-    episodeUuid: string;
-    content: string;
-    referenceTime?: string;
-  },
-): Promise<void> {
-  const contentSha256 = await sha256Hex(input.content);
-  await db
-    .prepare(
-      `INSERT INTO episodes (
-        tenant_id, uuid, group_id, name, source, source_description,
-        content, content_sha256, reference_time, saga, saga_previous_episode_uuid, created_at
-      ) VALUES (?, ?, ?, 'Seed Episode', 'message', NULL, ?, ?, ?, NULL, NULL, ?)
-      ON CONFLICT(tenant_id, uuid) DO NOTHING`,
-    )
-    .bind(
-      input.tenantId,
-      input.episodeUuid,
-      input.groupId,
-      input.content,
-      contentSha256,
-      input.referenceTime ?? NOW_ISO,
-      NOW_ISO,
-    )
-    .run();
-}
-
-async function seedEntityRow(
-  db: D1Database,
-  vectorize: TenantVectorizeClient,
-  input: {
-    tenantId: string;
-    groupId: string;
-    uuid: string;
-    name: string;
-    summary?: string;
-    vector?: number[];
-  },
-): Promise<void> {
-  const normalizedName = normalizeEntityName(input.name);
-  const summary = input.summary ?? "";
-  const textSha256 = await computeEntityTextSha256(input.name, summary);
-  await db
-    .prepare(
-      `INSERT INTO entities (
-        tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, attributes, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, '["Entity"]', ?, ?, NULL, ?, ?)
-      ON CONFLICT(tenant_id, uuid) DO UPDATE SET
-        summary = excluded.summary,
-        text_sha256 = excluded.text_sha256,
-        updated_at = excluded.updated_at`,
-    )
-    .bind(
-      input.tenantId,
-      input.uuid,
-      input.groupId,
-      input.name,
-      normalizedName,
-      summary,
-      textSha256,
-      NOW_ISO,
-      NOW_ISO,
-    )
-    .run();
-
-  if (input.vector) {
-    await vectorize.upsertRecords(input.tenantId, input.groupId, [
-      { kind: "e", uuid: input.uuid, values: input.vector },
-    ]);
-  }
-}
 
 async function seedEdgeRow(
   db: D1Database,
@@ -251,20 +77,20 @@ async function seedEdgeRow(
   }
 }
 
-describe("M4 S4.2: Edge invalidation, saga append, and D1 DLQ", () => {
+describe("src/workflows/add-episode + src/graph/edge-invalidation: edge invalidation, saga append, and D1 DLQ", () => {
   let mockIndex: MockVectorize;
   let vectorize: TenantVectorizeClient;
 
   beforeAll(async () => {
     expect(testEnv.TEST_MIGRATIONS).toBeDefined();
-    await applyD1Migrations(testEnv.DB, testEnv.TEST_MIGRATIONS ?? []);
+    await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
   });
 
   beforeEach(async () => {
     mockIndex = new MockVectorize({ indexedMetadataKeys: ["tenant_id", "group_id", "kind"] });
     vectorize = new TenantVectorizeClient(mockIndex);
 
-    await testEnv.DB.prepare("DELETE FROM tenants").run();
+    await resetAllTables(testEnv.DB);
     await ensureTenantExists(testEnv.DB, "tenant-a", "Tenant A");
     await ensureTenantExists(testEnv.DB, "tenant-b", "Tenant B");
   });
@@ -682,8 +508,7 @@ describe("M4 S4.2: Edge invalidation, saga append, and D1 DLQ", () => {
         entities: [{ name: "Alice", labels: ["Person"], summary: "Engineer" }],
         facts,
       }),
-      embed: async (texts) =>
-        texts.map((_, idx) => makeBasisVector((50 + idx) % VECTOR_DIMENSIONS)),
+      embed: async (texts) => texts.map((_, idx) => makeBasisVector(50 + idx)),
     });
 
     const { step, stepNames } = createRecordingStep();

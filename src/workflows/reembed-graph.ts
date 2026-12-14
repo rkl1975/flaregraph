@@ -10,12 +10,6 @@ import type { ReembedGraphParams, WorkflowStepLike } from "../types/workflows";
 import { TenantVectorizeClient, type VectorUpsertRecord } from "../vector/client";
 import { getSharedMockVectorize, resolveVectorizeBinding } from "../vector/mock";
 
-export type {
-  ReembedGraphParams,
-  WorkflowStepLike,
-  WorkflowStepLike as WorkflowStepRunner,
-} from "../types/workflows";
-
 export const REEMBED_BATCH_SIZE = 50;
 const MAX_REEMBED_BATCHES_PER_KIND = 500;
 

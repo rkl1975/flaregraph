@@ -1,219 +1,38 @@
-import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DecisionProvider } from "../../src/ai/decisions";
-import type { EmbeddingProvider } from "../../src/ai/embeddings";
-import type { ExtractionProvider, ExtractStructuredParams } from "../../src/ai/extraction";
-import type { AIProviderBundle } from "../../src/ai/provider";
-import { sha256Hex } from "../../src/auth/keys";
 import { ensureTenantExists } from "../../src/db/tenants";
 import {
   computeEntityTextSha256,
   ENTITY_RESOLUTION_BATCH_SIZE,
-  type EpisodeExtraction,
   normalizeEntityName,
   resolveEntityBatch,
 } from "../../src/graph/entity-resolution";
 import type { AppEnv } from "../../src/types/env";
-import { TenantVectorizeClient, toVectorId, VECTOR_DIMENSIONS } from "../../src/vector/client";
-import { MockVectorize } from "../../src/vector/mock";
-import {
-  type AddEpisodeHooks,
-  type AddEpisodeParams,
-  runAddEpisodePipeline,
-  type WorkflowStepLike,
-} from "../../src/workflows/add-episode";
+import type { AddEpisodeParams } from "../../src/types/workflows";
+import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
+import { type AddEpisodeHooks, runAddEpisodePipeline } from "../../src/workflows/add-episode";
+import { ensureTestMigrations, resetAllTables } from "../helpers/db";
+import { MockVectorize } from "../helpers/mock-vectorize";
+import { makeBasisVector, VECTOR_DIMENSIONS } from "../helpers/vectors";
+import { createRecordingStep } from "../helpers/workflows";
+import { makeMockAi, seedEntityRow, seedEpisodeRow, WORKFLOW_TEST_NOW_ISO } from "./fixtures";
 
 const testEnv = env as unknown as AppEnv;
-const NOW_ISO = "2026-12-06T10:00:00.000Z";
 
-function makeBasisVector(
-  primaryIndex: number,
-  secondaryIndex?: number,
-  secondaryWeight = 0,
-): number[] {
-  const vec = new Array<number>(VECTOR_DIMENSIONS).fill(0);
-  vec[primaryIndex] = 1;
-  if (secondaryIndex !== undefined) {
-    vec[secondaryIndex] = secondaryWeight;
-  }
-  const norm = Math.sqrt(vec.reduce((acc, v) => acc + v * v, 0)) || 1;
-  return vec.map((v) => v / norm);
-}
-
-function createRecordingStep(): {
-  step: WorkflowStepLike;
-  stepNames: string[];
-} {
-  const stepNames: string[] = [];
-  const step: WorkflowStepLike = {
-    async do<T extends Rpc.Serializable<T>>(name: string, callback: () => Promise<T>): Promise<T> {
-      stepNames.push(name);
-      return callback();
-    },
-  };
-  return { step, stepNames };
-}
-
-function makeMockAi(overrides?: {
-  extract?: (params: ExtractStructuredParams<unknown>) => Promise<EpisodeExtraction>;
-  embed?: EmbeddingProvider["embed"];
-  decideYesNo?: DecisionProvider["decideYesNo"];
-}): {
-  ai: AIProviderBundle;
-  extractSpy: ReturnType<typeof vi.fn>;
-  embedSpy: ReturnType<typeof vi.fn>;
-  decideYesNoSpy: ReturnType<typeof vi.fn>;
-} {
-  const extractSpy = vi.fn(
-    overrides?.extract ??
-      (async () => ({
-        entities: [],
-        facts: [],
-      })),
-  );
-  const embedSpy = vi.fn(
-    overrides?.embed ??
-      (async (texts: string[]) => texts.map((_, idx) => makeBasisVector(idx % 768))),
-  );
-  const decideYesNoSpy = vi.fn(
-    overrides?.decideYesNo ??
-      (async () => ({
-        answer: false,
-        confidence: 0.75,
-        yesProbability: 0.25,
-      })),
-  );
-
-  const ai: AIProviderBundle = {
-    extraction: {
-      providerName: "mock-extraction",
-      model: "mock-extract-1",
-      extractStructured: (async <T>(params: ExtractStructuredParams<T>): Promise<T> => {
-        const raw = await extractSpy(params as ExtractStructuredParams<unknown>);
-        return params.schema.parse(raw);
-      }) as ExtractionProvider["extractStructured"],
-      generateText: async () => "summary",
-    },
-    embedding: {
-      providerName: "mock-embedding",
-      model: "mock-embed-768",
-      embed: embedSpy as unknown as EmbeddingProvider["embed"],
-    },
-    decision: {
-      providerName: "mock-decision",
-      model: "mock-decision-1",
-      decideYesNo: decideYesNoSpy as unknown as DecisionProvider["decideYesNo"],
-      decideChoice: async (params) => {
-        const keys = Object.keys(params.options);
-        const first = keys[0] as keyof typeof params.options;
-        const probs = {} as Record<keyof typeof params.options, number>;
-        for (const k of keys) {
-          probs[k as keyof typeof params.options] = 1 / keys.length;
-        }
-        return { choice: first, confidence: 1 / keys.length, probabilities: probs };
-      },
-    },
-  };
-
-  return { ai, extractSpy, embedSpy, decideYesNoSpy };
-}
-
-async function seedEpisodeRow(
-  db: D1Database,
-  input: {
-    tenantId: string;
-    groupId: string;
-    episodeUuid: string;
-    name?: string;
-    content: string;
-  },
-): Promise<void> {
-  const contentSha256 = await sha256Hex(input.content);
-  await db
-    .prepare(
-      `INSERT INTO episodes (
-        tenant_id, uuid, group_id, name, source, source_description,
-        content, content_sha256, reference_time, saga, saga_previous_episode_uuid, created_at
-      ) VALUES (?, ?, ?, ?, 'message', NULL, ?, ?, ?, NULL, NULL, ?)
-      ON CONFLICT(tenant_id, uuid) DO NOTHING`,
-    )
-    .bind(
-      input.tenantId,
-      input.episodeUuid,
-      input.groupId,
-      input.name ?? "Seed Episode",
-      input.content,
-      contentSha256,
-      NOW_ISO,
-      NOW_ISO,
-    )
-    .run();
-}
-
-async function seedEntityRow(
-  db: D1Database,
-  vectorize: TenantVectorizeClient,
-  input: {
-    tenantId: string;
-    groupId: string;
-    uuid: string;
-    name: string;
-    summary: string;
-    labels?: string[];
-    vector?: number[];
-  },
-): Promise<void> {
-  const normalizedName = normalizeEntityName(input.name);
-  const textSha256 = await computeEntityTextSha256(input.name, input.summary);
-  const labels = JSON.stringify(input.labels ?? ["Entity"]);
-
-  await db
-    .prepare(
-      `INSERT INTO entities (
-        tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, attributes, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
-      ON CONFLICT(tenant_id, uuid) DO UPDATE SET
-        summary = excluded.summary,
-        labels = excluded.labels,
-        text_sha256 = excluded.text_sha256,
-        updated_at = excluded.updated_at`,
-    )
-    .bind(
-      input.tenantId,
-      input.uuid,
-      input.groupId,
-      input.name,
-      normalizedName,
-      labels,
-      input.summary,
-      textSha256,
-      NOW_ISO,
-      NOW_ISO,
-    )
-    .run();
-
-  if (input.vector) {
-    await vectorize.upsertRecords(input.tenantId, input.groupId, [
-      { kind: "e", uuid: input.uuid, values: input.vector },
-    ]);
-  }
-}
-
-describe("M4 S4.1: AddEpisodeWorkflow steps 1-3 & entity resolution", () => {
+describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWorkflow steps 1-3 & entity resolution", () => {
   let mockIndex: MockVectorize;
   let vectorize: TenantVectorizeClient;
 
   beforeAll(async () => {
     expect(testEnv.TEST_MIGRATIONS).toBeDefined();
-    await applyD1Migrations(testEnv.DB, testEnv.TEST_MIGRATIONS ?? []);
+    await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
   });
 
   beforeEach(async () => {
     mockIndex = new MockVectorize({ indexedMetadataKeys: ["tenant_id", "group_id", "kind"] });
     vectorize = new TenantVectorizeClient(mockIndex);
 
-    await testEnv.DB.prepare("DELETE FROM tenants").run();
+    await resetAllTables(testEnv.DB);
     await ensureTenantExists(testEnv.DB, "tenant-a", "Tenant A");
     await ensureTenantExists(testEnv.DB, "tenant-b", "Tenant B");
   });
@@ -260,11 +79,11 @@ describe("M4 S4.1: AddEpisodeWorkflow steps 1-3 & entity resolution", () => {
         name: "Duplicate Episode",
         source: "message",
         content,
-        referenceTime: NOW_ISO,
+        referenceTime: WORKFLOW_TEST_NOW_ISO,
       },
       dupRun.step,
       testEnv,
-      { db: testEnv.DB, vectorize, ai, now: () => NOW_ISO },
+      { db: testEnv.DB, vectorize, ai, now: () => WORKFLOW_TEST_NOW_ISO },
     );
 
     expect(dupRes).toEqual({
@@ -297,12 +116,12 @@ describe("M4 S4.1: AddEpisodeWorkflow steps 1-3 & entity resolution", () => {
         name: "Original Episode Replay",
         source: "message",
         content,
-        referenceTime: NOW_ISO,
+        referenceTime: WORKFLOW_TEST_NOW_ISO,
         replay: true,
       },
       replayRun.step,
       testEnv,
-      { db: testEnv.DB, vectorize, ai, now: () => NOW_ISO },
+      { db: testEnv.DB, vectorize, ai, now: () => WORKFLOW_TEST_NOW_ISO },
     );
 
     expect(replayRes.status).toBe("completed");
@@ -326,11 +145,11 @@ describe("M4 S4.1: AddEpisodeWorkflow steps 1-3 & entity resolution", () => {
         name: "Other Group Episode",
         source: "message",
         content,
-        referenceTime: NOW_ISO,
+        referenceTime: WORKFLOW_TEST_NOW_ISO,
       },
       otherGroupRun.step,
       testEnv,
-      { db: testEnv.DB, vectorize, ai, now: () => NOW_ISO },
+      { db: testEnv.DB, vectorize, ai, now: () => WORKFLOW_TEST_NOW_ISO },
     );
 
     expect(otherGroupRes.status).toBe("completed");
@@ -360,11 +179,11 @@ describe("M4 S4.1: AddEpisodeWorkflow steps 1-3 & entity resolution", () => {
         name: "Chit chat",
         source: "message",
         content: "hey ok sounds good thanks!",
-        referenceTime: NOW_ISO,
+        referenceTime: WORKFLOW_TEST_NOW_ISO,
       },
       noiseRun.step,
       { ...testEnv, ENABLE_NOISE_TRIAGE: "true" },
-      { db: testEnv.DB, vectorize, ai: noiseAi, now: () => NOW_ISO },
+      { db: testEnv.DB, vectorize, ai: noiseAi, now: () => WORKFLOW_TEST_NOW_ISO },
     );
 
     expect(noiseRes).toEqual({
@@ -401,11 +220,11 @@ describe("M4 S4.1: AddEpisodeWorkflow steps 1-3 & entity resolution", () => {
         name: "Technical note",
         source: "message",
         content: "Deployed on Cloudflare Workers",
-        referenceTime: NOW_ISO,
+        referenceTime: WORKFLOW_TEST_NOW_ISO,
       },
       lowConfRun.step,
       { ...testEnv, ENABLE_NOISE_TRIAGE: "true" },
-      { db: testEnv.DB, vectorize, ai: lowConfAi, now: () => NOW_ISO },
+      { db: testEnv.DB, vectorize, ai: lowConfAi, now: () => WORKFLOW_TEST_NOW_ISO },
     );
 
     expect(lowConfRes.status).toBe("completed");
@@ -458,7 +277,7 @@ describe("M4 S4.1: AddEpisodeWorkflow steps 1-3 & entity resolution", () => {
         name: "Team Sync",
         source: "message",
         content: "Alice Smith shared Graphiti updates.",
-        referenceTime: NOW_ISO,
+        referenceTime: WORKFLOW_TEST_NOW_ISO,
       },
       step,
       testEnv,
@@ -466,7 +285,7 @@ describe("M4 S4.1: AddEpisodeWorkflow steps 1-3 & entity resolution", () => {
         db: testEnv.DB,
         vectorize,
         ai,
-        now: () => NOW_ISO,
+        now: () => WORKFLOW_TEST_NOW_ISO,
         hooks: { resolveAndInvalidateEdges: async () => {} },
       },
     );
@@ -603,7 +422,7 @@ describe("M4 S4.1: AddEpisodeWorkflow steps 1-3 & entity resolution", () => {
         tenantId: "tenant-a",
         groupId: "main",
         episodeUuid,
-        nowIso: NOW_ISO,
+        nowIso: WORKFLOW_TEST_NOW_ISO,
         entities: [
           // Unchanged summary on merge -> text_sha256 unchanged -> skip vector upsert
           { name: "CF Workers", labels: ["Platform"], summary: "Serverless edge compute" },
@@ -684,7 +503,7 @@ describe("M4 S4.1: AddEpisodeWorkflow steps 1-3 & entity resolution", () => {
         tenantId: "tenant-a",
         groupId: "main",
         episodeUuid,
-        nowIso: NOW_ISO,
+        nowIso: WORKFLOW_TEST_NOW_ISO,
         entities: [
           { name: "CF Workers", labels: ["Platform"], summary: "Serverless edge compute" },
           { name: "Acme Corp", labels: ["Vendor"], summary: "Enterprise cloud software vendor" },
@@ -711,7 +530,7 @@ describe("M4 S4.1: AddEpisodeWorkflow steps 1-3 & entity resolution", () => {
       }),
       embed: async (texts) => {
         expect(texts.length).toBeLessThanOrEqual(ENTITY_RESOLUTION_BATCH_SIZE);
-        return texts.map(() => makeBasisVector(embedCounter++ % VECTOR_DIMENSIONS));
+        return texts.map(() => makeBasisVector(embedCounter++));
       },
     });
 
@@ -725,11 +544,11 @@ describe("M4 S4.1: AddEpisodeWorkflow steps 1-3 & entity resolution", () => {
         name: "Large Batch Episode",
         source: "document",
         content: "A document mentioning 25 entities.",
-        referenceTime: NOW_ISO,
+        referenceTime: WORKFLOW_TEST_NOW_ISO,
       },
       run1.step,
       testEnv,
-      { db: testEnv.DB, vectorize, ai, now: () => NOW_ISO },
+      { db: testEnv.DB, vectorize, ai, now: () => WORKFLOW_TEST_NOW_ISO },
     );
 
     expect(res1.status).toBe("completed");
@@ -770,12 +589,12 @@ describe("M4 S4.1: AddEpisodeWorkflow steps 1-3 & entity resolution", () => {
         name: "Large Batch Episode",
         source: "document",
         content: "A document mentioning 25 entities.",
-        referenceTime: NOW_ISO,
+        referenceTime: WORKFLOW_TEST_NOW_ISO,
         replay: true,
       },
       run2.step,
       testEnv,
-      { db: testEnv.DB, vectorize, ai, now: () => NOW_ISO },
+      { db: testEnv.DB, vectorize, ai, now: () => WORKFLOW_TEST_NOW_ISO },
     );
 
     expect(res2.entityNameToUuid).toEqual(res1.entityNameToUuid);
@@ -820,7 +639,7 @@ describe("M4 S4.1: AddEpisodeWorkflow steps 1-3 & entity resolution", () => {
       name: "Saga Episode",
       source: "message",
       content: "Alice works at Acme",
-      referenceTime: NOW_ISO,
+      referenceTime: WORKFLOW_TEST_NOW_ISO,
       saga: "onboarding-saga",
     };
 
@@ -829,7 +648,7 @@ describe("M4 S4.1: AddEpisodeWorkflow steps 1-3 & entity resolution", () => {
       db: testEnv.DB,
       vectorize,
       ai,
-      now: () => NOW_ISO,
+      now: () => WORKFLOW_TEST_NOW_ISO,
       hooks: {
         resolveAndInvalidateEdges: resolveEdgesSpy,
         updateSaga: updateSagaSpy,
@@ -867,7 +686,7 @@ describe("M4 S4.1: AddEpisodeWorkflow steps 1-3 & entity resolution", () => {
           db: testEnv.DB,
           vectorize,
           ai: failingAi.ai,
-          now: () => NOW_ISO,
+          now: () => WORKFLOW_TEST_NOW_ISO,
           hooks: { recordDlq: recordDlqSpy },
         },
       ),

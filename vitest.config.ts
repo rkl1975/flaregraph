@@ -4,7 +4,17 @@ import path from "node:path";
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
-const PURE_NODE_UNIT_TESTS = ["tests/security/ingest-hygiene.test.ts"];
+// Audited pure-TypeScript unit suites with zero `cloudflare:*` or Miniflare dependencies.
+// Any new `*.unit.test.ts` file is automatically routed to the fast Node `unit` project
+// and excluded from the Miniflare `workers` project below so no test runs twice.
+const PURE_NODE_UNIT_TESTS = [
+  "tests/**/*.unit.test.ts",
+  "tests/ai/ai-providers.test.ts",
+  "tests/config/config-env.test.ts",
+  "tests/db/db-batch.test.ts",
+  "tests/security/ingest-hygiene.test.ts",
+  "tests/tooling/architecture-layers.test.ts",
+];
 
 function resolveMaxWorkers(): number | undefined {
   const explicit = process.env.VITEST_MAX_WORKERS;
@@ -56,6 +66,9 @@ export default defineConfig(async () => {
                   API_KEY_PEPPER: "test-api-key-pepper-32-bytes-minimum!!",
                   CONFIRM_TOKEN_SECRET: "test-confirm-secret-32-bytes-minimum!!",
                   CF_ACCESS_ENABLED: "false",
+                  // Override wrangler.jsonc's production queue flag so add_memory / episode
+                  // routes dispatch AddEpisodeWorkflow synchronously and deterministically in
+                  // tests; queue-specific suites opt back into FEATURE_INGEST_QUEUE: "true".
                   FEATURE_INGEST_QUEUE: "false",
                 },
               },

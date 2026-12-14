@@ -1,6 +1,4 @@
-import { applyD1Migrations } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import type { Hono } from "hono";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { DecisionProvider } from "../../src/ai/decisions";
@@ -14,36 +12,33 @@ import {
 import { AuthError } from "../../src/auth/scopes";
 import { createApp } from "../../src/index";
 import { GRAPHITI_MCP_TOOL_NAMES, type GraphitiMcpToolName } from "../../src/mcp/tools";
-import type { HonoAppEnv } from "../../src/middleware/auth";
 import { redactText } from "../../src/observability/logger";
 import { ServiceError as DirectServiceError, toErrorEnvelope } from "../../src/services/errors";
 import { ServiceError as ReexportedServiceError } from "../../src/services/graphiti";
 import type { AppEnv } from "../../src/types/env";
-import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
+import type { AddEpisodeParams } from "../../src/types/workflows";
+import { toVectorId } from "../../src/vector/client";
+import { runAddEpisodePipeline } from "../../src/workflows/add-episode";
+import { runBuildCommunitiesPipeline } from "../../src/workflows/build-communities";
 import {
-  type AddEpisodeParams,
-  runAddEpisodePipeline,
-  type WorkflowStepLike,
-} from "../../src/workflows/add-episode";
+  callMcpTool as callMcpToolHelper,
+  createTestHarness,
+  type JsonRpcResponse,
+  MCP_ACCEPT_HEADER,
+  type McpToolResponsePayload,
+  restRequest as restRequestHelper,
+  type TestHarness,
+} from "../helpers/app";
 import {
-  type BuildCommunitiesParams,
-  runBuildCommunitiesPipeline,
-} from "../../src/workflows/build-communities";
-import { MockVectorize } from "../helpers/mock-vectorize";
+  DEFAULT_TEST_NOW_ISO,
+  DEFAULT_TEST_NOW_MS,
+  ensureTestMigrations,
+  resetAllTables,
+} from "../helpers/db";
+import { normalizeUnitVector } from "../helpers/vectors";
+import { createRecordingStep } from "../helpers/workflows";
 
 const baseEnv = env as unknown as AppEnv;
-const BASE_NOW_MS = 1_796_600_000_000;
-const BASE_NOW_ISO = new Date(BASE_NOW_MS).toISOString();
-const MCP_ACCEPT = "application/json, text/event-stream";
-
-function normalizeUnitVector(vec: number[]): number[] {
-  let normSq = 0;
-  for (const v of vec) {
-    normSq += v * v;
-  }
-  const norm = Math.sqrt(normSq) || 1;
-  return vec.map((v) => v / norm);
-}
 
 /**
  * Deterministic 768-dim topic-aligned embedding helper:
@@ -124,7 +119,7 @@ function createE2EMockAIProviders(): AIProviderBundle {
           content?: string;
         };
         const content = payload.content ?? "";
-        const refTime = payload.reference_time ?? BASE_NOW_ISO;
+        const refTime = payload.reference_time ?? DEFAULT_TEST_NOW_ISO;
 
         if (content.includes("fail-extraction")) {
           throw new AIProviderError(
@@ -272,139 +267,8 @@ function createE2EMockAIProviders(): AIProviderBundle {
   return createMockAIProviders({ embedding, extraction, decision });
 }
 
-interface QueuedAddEpisodeJob {
-  id: string;
-  params: AddEpisodeParams;
-}
-
-interface QueuedBuildCommunitiesJob {
-  id: string;
-  params: BuildCommunitiesParams;
-}
-
-interface E2EHarness {
-  app: Hono<HonoAppEnv>;
-  env: AppEnv;
-  vectorize: MockVectorize;
-  vectorClient: TenantVectorizeClient;
-  ai: AIProviderBundle;
-  queuedEpisodes: QueuedAddEpisodeJob[];
-  queuedCommunities: QueuedBuildCommunitiesJob[];
-  nowMs: () => number;
-  setNowMs: (next: number) => void;
-  setAiOverrides: (overrides: Partial<AIProviderBundle>) => void;
-  resetAi: () => void;
-}
-
-function createE2EHarness(): E2EHarness {
-  let currentNowMs = BASE_NOW_MS;
-  const vectorize = new MockVectorize({
-    indexedMetadataKeys: ["tenant_id", "group_id", "kind"],
-  });
-  const vectorClient = new TenantVectorizeClient(vectorize);
-  let ai = createE2EMockAIProviders();
-  const queuedEpisodes: QueuedAddEpisodeJob[] = [];
-  const queuedCommunities: QueuedBuildCommunitiesJob[] = [];
-  let seq = 0;
-
-  const testEnv: AppEnv = {
-    ...baseEnv,
-    ADD_EPISODE_WORKFLOW: {
-      async create(options?: { id?: string; params?: AddEpisodeParams }) {
-        seq += 1;
-        const id = options?.id ?? `wf-ep-${seq}`;
-        if (!options?.params) {
-          throw new Error("ADD_EPISODE_WORKFLOW.create called without params");
-        }
-        queuedEpisodes.push({ id, params: options.params });
-        return { id } as WorkflowInstance;
-      },
-      async get(id: string) {
-        return { id } as WorkflowInstance;
-      },
-    } as unknown as Workflow,
-    BUILD_COMMUNITIES_WORKFLOW: {
-      async create(options?: { id?: string; params?: BuildCommunitiesParams }) {
-        seq += 1;
-        const id = options?.id ?? `wf-comm-${seq}`;
-        if (!options?.params) {
-          throw new Error("BUILD_COMMUNITIES_WORKFLOW.create called without params");
-        }
-        queuedCommunities.push({ id, params: options.params });
-        return { id } as WorkflowInstance;
-      },
-      async get(id: string) {
-        return { id } as WorkflowInstance;
-      },
-    } as unknown as Workflow,
-  };
-
-  const app = createApp({
-    authOptions: {
-      nowMs: () => currentNowMs,
-    },
-    depsFactory: (runtimeEnv) => ({
-      db: runtimeEnv.DB,
-      vectorize: vectorClient,
-      ai,
-      nowMs: () => currentNowMs,
-    }),
-  });
-
-  return {
-    app,
-    env: testEnv,
-    vectorize,
-    vectorClient,
-    ai,
-    queuedEpisodes,
-    queuedCommunities,
-    nowMs: () => currentNowMs,
-    setNowMs: (next: number) => {
-      currentNowMs = next;
-    },
-    setAiOverrides: (overrides) => {
-      ai = createMockAIProviders({
-        embedding: overrides.embedding ?? ai.embedding,
-        extraction: overrides.extraction ?? ai.extraction,
-        decision: overrides.decision ?? ai.decision,
-      });
-    },
-    resetAi: () => {
-      ai = createE2EMockAIProviders();
-    },
-  };
-}
-
-function createStepRunner(): { step: WorkflowStepLike; stepNames: string[] } {
-  const stepNames: string[] = [];
-  const step: WorkflowStepLike = {
-    async do<T extends Rpc.Serializable<T>>(name: string, callback: () => Promise<T>): Promise<T> {
-      stepNames.push(name);
-      return callback();
-    },
-  };
-  return { step, stepNames };
-}
-
-async function resetDatabase(): Promise<void> {
-  await baseEnv.DB.batch([
-    baseEnv.DB.prepare("DELETE FROM ingestion_dlq"),
-    baseEnv.DB.prepare("DELETE FROM confirm_tokens"),
-    baseEnv.DB.prepare("DELETE FROM sagas"),
-    baseEnv.DB.prepare("DELETE FROM communities"),
-    baseEnv.DB.prepare("DELETE FROM edges"),
-    baseEnv.DB.prepare("DELETE FROM episode_entities"),
-    baseEnv.DB.prepare("DELETE FROM entities"),
-    baseEnv.DB.prepare("DELETE FROM episodes"),
-    baseEnv.DB.prepare("DELETE FROM groups"),
-    baseEnv.DB.prepare("DELETE FROM api_keys"),
-    baseEnv.DB.prepare("DELETE FROM tenants"),
-  ]);
-}
-
 async function restRequest<T = Record<string, unknown>>(
-  harness: E2EHarness,
+  harness: TestHarness,
   path: string,
   options: {
     method?: string;
@@ -413,77 +277,30 @@ async function restRequest<T = Record<string, unknown>>(
     headers?: Record<string, string>;
   } = {},
 ): Promise<{ res: Response; data: T }> {
-  const headers: Record<string, string> = {
-    ...(options.headers ?? {}),
-  };
-  if (options.token) {
-    headers.Authorization = `Bearer ${options.token}`;
-  }
-  if (options.body !== undefined && !headers["Content-Type"]) {
-    headers["Content-Type"] = "application/json";
-  }
-
-  const res = await harness.app.fetch(
-    new Request(`https://graphiti.test${path}`, {
-      method: options.method ?? "GET",
-      headers,
-      ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
-    }),
-    harness.env,
-  );
-  const data = (await res.json()) as T;
-  return { res, data };
-}
-
-interface JsonRpcResponse<T = unknown> {
-  jsonrpc: "2.0";
-  id: number | string | null;
-  result: T;
-}
-
-interface McpToolResultPayload {
-  content: Array<{ type: string; text: string }>;
-  isError?: boolean;
+  return restRequestHelper<T>(harness.app, harness.env, path, options);
 }
 
 async function callMcpTool<T = Record<string, unknown>>(
-  harness: E2EHarness,
+  harness: TestHarness,
   token: string,
   name: string,
   args: Record<string, unknown> = {},
   id = 1,
   extraHeaders: Record<string, string> = {},
-): Promise<{ res: Response; raw: McpToolResultPayload; data: T }> {
-  const res = await harness.app.fetch(
-    new Request("https://graphiti.test/mcp", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: MCP_ACCEPT,
-        "Content-Type": "application/json",
-        ...extraHeaders,
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id,
-        method: "tools/call",
-        params: { name, arguments: args },
-      }),
-    }),
-    harness.env,
-  );
-  expect(res.status).toBe(200);
-  expect(res.headers.get("Cache-Control")).toBe("no-store");
-  expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
-
-  const rpc = (await res.json()) as JsonRpcResponse<McpToolResultPayload>;
-  const text = rpc.result.content[0]?.text ?? "{}";
-  const data = JSON.parse(text) as T;
-  return { res, raw: rpc.result, data };
+): Promise<{ res: Response; raw: McpToolResponsePayload; data: T }> {
+  const result = await callMcpToolHelper<T>(harness.app, harness.env, name, args, {
+    token,
+    id,
+    headers: extraHeaders,
+  });
+  expect(result.res.status).toBe(200);
+  expect(result.res.headers.get("Cache-Control")).toBe("no-store");
+  expect(result.res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+  return result;
 }
 
 async function bootstrapTenantAndKeys(
-  harness: E2EHarness,
+  harness: TestHarness,
   tenantId = "tenant-e2e",
 ): Promise<{
   tenantId: string;
@@ -541,16 +358,20 @@ async function bootstrapTenantAndKeys(
   return { tenantId, readKey, writeKey, adminKey };
 }
 
-describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
-  let harness: E2EHarness;
+describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", () => {
+  let harness: TestHarness;
 
   beforeAll(async () => {
-    await applyD1Migrations(baseEnv.DB, baseEnv.TEST_MIGRATIONS ?? []);
+    await ensureTestMigrations(baseEnv.DB, baseEnv.TEST_MIGRATIONS);
   });
 
   beforeEach(async () => {
-    await resetDatabase();
-    harness = createE2EHarness();
+    await resetAllTables(baseEnv.DB);
+    harness = createTestHarness({
+      baseEnv,
+      nowMs: DEFAULT_TEST_NOW_MS,
+      ai: createE2EMockAIProviders(),
+    });
   });
 
   it("1 & 7: bootstraps tenant + mints scoped keys via BOOTSTRAP_ADMIN_TOKEN, serves /health, and enforces 405 Allow: POST + security headers on GET/DELETE /mcp", async () => {
@@ -604,7 +425,7 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
           method,
           headers: {
             Authorization: `Bearer ${writeKey}`,
-            Accept: MCP_ACCEPT,
+            Accept: MCP_ACCEPT_HEADER,
           },
         }),
         harness.env,
@@ -785,17 +606,20 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
     expect(restAddEp.res.status).toBe(202);
     expect(restAddEp.data.status).toBe("queued");
     expect(restAddEp.data.episode_uuid).toBe(ep2Uuid);
-    expect(harness.queuedEpisodes).toHaveLength(2);
+    expect(harness.workflows.addEpisode.calls).toHaveLength(2);
 
     // Execute AddEpisodeWorkflow pipeline sequentially for both queued episodes
-    for (const job of harness.queuedEpisodes) {
-      const { step } = createStepRunner();
+    for (const job of harness.workflows.addEpisode.calls) {
+      if (!job.params) {
+        throw new Error("Expected queued episode params");
+      }
+      const { step } = createRecordingStep();
       const wfResult = await runAddEpisodePipeline(job.params, step, harness.env, {
         db: harness.env.DB,
         vectorize: harness.vectorClient,
         ai: harness.ai,
         workflowId: job.id,
-        now: () => BASE_NOW_ISO,
+        now: () => DEFAULT_TEST_NOW_ISO,
       });
       expect(wfResult.status).toBe("completed");
       expect(wfResult.extractedFactsCount).toBe(1);
@@ -926,14 +750,14 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
     );
     expect(mcpBuildComm.raw.isError).toBeUndefined();
     expect(mcpBuildComm.data.status).toBe("queued");
-    expect(harness.queuedCommunities).toHaveLength(2);
+    expect(harness.workflows.buildCommunities.calls).toHaveLength(2);
 
-    const commJob = harness.queuedCommunities[0];
-    expect(commJob).toBeDefined();
-    if (!commJob) {
+    const commJob = harness.workflows.buildCommunities.calls[0];
+    expect(commJob?.params).toBeDefined();
+    if (!commJob?.params) {
       throw new Error("Expected queued build_communities job");
     }
-    const { step: commStep } = createStepRunner();
+    const { step: commStep } = createRecordingStep();
     const commResult = await runBuildCommunitiesPipeline(
       {
         db: harness.env.DB,
@@ -941,7 +765,7 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
         extraction: harness.ai.extraction,
         embedding: harness.ai.embedding,
         step: commStep,
-        now: () => new Date(BASE_NOW_MS),
+        now: () => new Date(DEFAULT_TEST_NOW_MS),
       },
       commJob.params,
     );
@@ -978,7 +802,7 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
     expect(mcpSaga.data.episodeCount).toBe(2);
     expect(mcpSaga.data.summary).toContain("Saga Summary:");
 
-    harness.setNowMs(BASE_NOW_MS + 5_000);
+    harness.setNowMs(DEFAULT_TEST_NOW_MS + 5_000);
     const restSaga = await restRequest<{
       uuid: string;
       name: string;
@@ -1020,19 +844,19 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
         name: "Bob D1 Episode",
         episode_body: "Bob uses Cloudflare D1.",
         group_id: "group-del",
-        reference_time: BASE_NOW_ISO,
+        reference_time: DEFAULT_TEST_NOW_ISO,
       },
     });
-    const epJob = harness.queuedEpisodes.shift();
-    expect(epJob).toBeDefined();
-    if (!epJob) {
+    const epJob = harness.workflows.addEpisode.calls.shift();
+    expect(epJob?.params).toBeDefined();
+    if (!epJob?.params) {
       throw new Error("Expected episode job");
     }
-    await runAddEpisodePipeline(epJob.params, createStepRunner().step, harness.env, {
+    await runAddEpisodePipeline(epJob.params, createRecordingStep().step, harness.env, {
       db: harness.env.DB,
       vectorize: harness.vectorClient,
       ai: harness.ai,
-      now: () => BASE_NOW_ISO,
+      now: () => DEFAULT_TEST_NOW_ISO,
     });
 
     const epEntitiesRes = await restRequest<{ entities: Array<{ uuid: string }> }>(
@@ -1256,22 +1080,22 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
         name: "Failing Episode",
         episode_body: "fail-extraction Bob uses Cloudflare D1",
         group_id: "ops",
-        reference_time: BASE_NOW_ISO,
+        reference_time: DEFAULT_TEST_NOW_ISO,
       },
     });
-    const failedJob = harness.queuedEpisodes.shift();
-    expect(failedJob).toBeDefined();
-    if (!failedJob) {
+    const failedJob = harness.workflows.addEpisode.calls.shift();
+    expect(failedJob?.params).toBeDefined();
+    if (!failedJob?.params) {
       throw new Error("Expected queued failing job");
     }
 
     await expect(
-      runAddEpisodePipeline(failedJob.params, createStepRunner().step, harness.env, {
+      runAddEpisodePipeline(failedJob.params, createRecordingStep().step, harness.env, {
         db: harness.env.DB,
         vectorize: harness.vectorClient,
         ai: harness.ai,
         workflowId: failedJob.id,
-        now: () => BASE_NOW_ISO,
+        now: () => DEFAULT_TEST_NOW_ISO,
       }),
     ).rejects.toThrow(/Simulated extraction failure/);
 
@@ -1320,9 +1144,9 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
     expect(doubleReplay.data.error).toBe("dlq_already_replayed");
 
     // Execute replayed workflow job with repaired content (via healthy extraction mock override)
-    const replayedJob = harness.queuedEpisodes.shift();
-    expect(replayedJob).toBeDefined();
-    if (!replayedJob) {
+    const replayedJob = harness.workflows.addEpisode.calls.shift();
+    expect(replayedJob?.params).toBeDefined();
+    if (!replayedJob?.params) {
       throw new Error("Expected replayed workflow job");
     }
     expect(replayedJob.params.replay).toBe(true);
@@ -1333,14 +1157,14 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
     };
     const replayedOutcome = await runAddEpisodePipeline(
       repairedParams,
-      createStepRunner().step,
+      createRecordingStep().step,
       harness.env,
       {
         db: harness.env.DB,
         vectorize: harness.vectorClient,
         ai: healthyAi,
         workflowId: replayedJob.id,
-        now: () => BASE_NOW_ISO,
+        now: () => DEFAULT_TEST_NOW_ISO,
       },
     );
     expect(replayedOutcome.status).toBe("completed");
@@ -1424,7 +1248,7 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
           group_id: "imported",
           name: `Ep ${i}`,
           content: `Body ${i}`,
-          reference_time: BASE_NOW_ISO,
+          reference_time: DEFAULT_TEST_NOW_ISO,
         })),
       },
     });
@@ -1859,12 +1683,12 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
       },
     } as unknown as D1Database;
     const constraintApp = createApp({
-      authOptions: { nowMs: () => BASE_NOW_MS },
+      authOptions: { nowMs: () => DEFAULT_TEST_NOW_MS },
       depsFactory: () => ({
         db: constraintDb,
         vectorize: harness.vectorClient,
         ai: harness.ai,
-        nowMs: () => BASE_NOW_MS,
+        nowMs: () => DEFAULT_TEST_NOW_MS,
       }),
     });
 
@@ -1889,7 +1713,7 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
         method: "POST",
         headers: {
           Authorization: `Bearer ${writeKey}`,
-          Accept: MCP_ACCEPT,
+          Accept: MCP_ACCEPT_HEADER,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
@@ -1903,7 +1727,7 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
     );
     expect(mcpConstraintRes.status).toBe(200);
     const mcpConstraintRpc =
-      (await mcpConstraintRes.json()) as JsonRpcResponse<McpToolResultPayload>;
+      (await mcpConstraintRes.json()) as JsonRpcResponse<McpToolResponsePayload>;
     expect(mcpConstraintRpc.result.isError).toBe(true);
     const mcpConstraintText = mcpConstraintRpc.result.content[0]?.text ?? "";
     expect(JSON.parse(mcpConstraintText)).toEqual({
@@ -1950,13 +1774,13 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
     };
 
     const sentinelApp = createApp({
-      authOptions: { nowMs: () => BASE_NOW_MS },
+      authOptions: { nowMs: () => DEFAULT_TEST_NOW_MS },
       depsFactory: () => ({
         db: throwingDb,
         vectorize: harness.vectorClient,
         ai: harness.ai,
         env: sentinelEnv,
-        nowMs: () => BASE_NOW_MS,
+        nowMs: () => DEFAULT_TEST_NOW_MS,
       }),
     });
 
@@ -1991,7 +1815,7 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
           method: "POST",
           headers: {
             Authorization: `Bearer ${adminKey}`,
-            Accept: MCP_ACCEPT,
+            Accept: MCP_ACCEPT_HEADER,
             "Content-Type": "application/json",
             "X-Request-Id": reqId,
           },
@@ -2007,7 +1831,7 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
       expect(res.status).toBe(200);
       const rawText = await res.text();
       expect(rawText).not.toContain(SENTINEL);
-      const rpc = JSON.parse(rawText) as JsonRpcResponse<McpToolResultPayload>;
+      const rpc = JSON.parse(rawText) as JsonRpcResponse<McpToolResponsePayload>;
       expect(rpc.result.isError).toBe(true);
       const payload = JSON.parse(rpc.result.content[0]?.text ?? "{}") as Record<string, unknown>;
       expect(payload).toEqual({
@@ -2196,7 +2020,7 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
 
     // 10c. app.onError delegates to handleRouteError even when depsFactory throws directly
     const throwingFactoryApp = createApp({
-      authOptions: { nowMs: () => BASE_NOW_MS },
+      authOptions: { nowMs: () => DEFAULT_TEST_NOW_MS },
       depsFactory: () => {
         throw new Error(SENTINEL);
       },
@@ -2457,7 +2281,7 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
     // Seed 6 episodes, 3 communities, and 3 DLQ entries (2 pending + 1 replayed)
     const statements: D1PreparedStatement[] = [];
     for (let i = 1; i <= 6; i++) {
-      const iso = new Date(BASE_NOW_MS + i * 1000).toISOString();
+      const iso = new Date(DEFAULT_TEST_NOW_MS + i * 1000).toISOString();
       statements.push(
         baseEnv.DB.prepare(
           `INSERT INTO episodes (
@@ -2482,7 +2306,7 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
     }
 
     for (let i = 1; i <= 3; i++) {
-      const iso = new Date(BASE_NOW_MS + i * 1000).toISOString();
+      const iso = new Date(DEFAULT_TEST_NOW_MS + i * 1000).toISOString();
       statements.push(
         baseEnv.DB.prepare(
           `INSERT INTO communities (
@@ -2504,9 +2328,13 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
     }
 
     const dlqRows = [
-      { id: "dlq-q-1", createdAt: BASE_NOW_MS + 1000, replayedAt: null },
-      { id: "dlq-q-2", createdAt: BASE_NOW_MS + 2000, replayedAt: null },
-      { id: "dlq-q-3", createdAt: BASE_NOW_MS + 3000, replayedAt: BASE_NOW_MS + 4000 },
+      { id: "dlq-q-1", createdAt: DEFAULT_TEST_NOW_MS + 1000, replayedAt: null },
+      { id: "dlq-q-2", createdAt: DEFAULT_TEST_NOW_MS + 2000, replayedAt: null },
+      {
+        id: "dlq-q-3",
+        createdAt: DEFAULT_TEST_NOW_MS + 3000,
+        replayedAt: DEFAULT_TEST_NOW_MS + 4000,
+      },
     ];
     for (const row of dlqRows) {
       statements.push(
@@ -2655,5 +2483,352 @@ describe("M5 S5.4: End-to-End Miniflare Worker MCP & REST Parity", () => {
     });
     expect(dlqBadLimit.res.status).toBe(400);
     expect(dlqBadLimit.data.error).toBe("validation_error");
+  });
+
+  it("13: enforces MCP & REST parity for add_triplet, delete_episode, register_group, and list_groups (completing 15/15 GRAPHITI_MCP_TOOL_NAMES coverage)", async () => {
+    const bootstrapToken = baseEnv.BOOTSTRAP_ADMIN_TOKEN ?? "";
+    const { tenantId, readKey, writeKey } = await bootstrapTenantAndKeys(
+      harness,
+      "tenant-parity-15",
+    );
+
+    // 13a. register_group & list_groups parity: MCP register_group vs REST POST /v1/groups, MCP list_groups vs REST GET /v1/groups
+    const mcpRegAlpha = await callMcpTool<{
+      tenant_id: string;
+      group_id: string;
+      description: string | null;
+      created: boolean;
+    }>(harness, writeKey, "register_group", {
+      group_id: "Alpha-Team",
+      description: "Core alpha memory",
+    });
+    expect(mcpRegAlpha.raw.isError).toBeUndefined();
+    expect(mcpRegAlpha.data.tenant_id).toBe(tenantId);
+    expect(mcpRegAlpha.data.group_id).toBe("alpha-team");
+    expect(mcpRegAlpha.data.description).toBe("Core alpha memory");
+    expect(mcpRegAlpha.data.created).toBe(true);
+
+    // Re-registering via REST updates description idempotently (200, created: false)
+    const restUpdateAlpha = await restRequest<{
+      tenant_id: string;
+      group_id: string;
+      description: string | null;
+      created: boolean;
+    }>(harness, "/v1/groups", {
+      method: "POST",
+      token: writeKey,
+      body: { group_id: "alpha-team", description: "Updated alpha memory" },
+    });
+    expect(restUpdateAlpha.res.status).toBe(200);
+    expect(restUpdateAlpha.data).toMatchObject({
+      tenant_id: tenantId,
+      group_id: "alpha-team",
+      description: "Updated alpha memory",
+      created: false,
+    });
+
+    // Register a second group via REST POST /v1/groups (201, created: true)
+    const restRegBeta = await restRequest<{
+      tenant_id: string;
+      group_id: string;
+      description: string | null;
+      created: boolean;
+    }>(harness, "/v1/groups", {
+      method: "POST",
+      token: writeKey,
+      body: { group_id: "Beta-Team", description: "Beta workspace" },
+    });
+    expect(restRegBeta.res.status).toBe(201);
+    expect(restRegBeta.data).toMatchObject({
+      tenant_id: tenantId,
+      group_id: "beta-team",
+      description: "Beta workspace",
+      created: true,
+    });
+
+    // Updating second group via MCP register_group returns created: false
+    const mcpUpdateBeta = await callMcpTool<{
+      tenant_id: string;
+      group_id: string;
+      description: string | null;
+      created: boolean;
+    }>(harness, writeKey, "register_group", {
+      group_id: "beta-team",
+      description: "Updated beta workspace",
+    });
+    expect(mcpUpdateBeta.raw.isError).toBeUndefined();
+    expect(mcpUpdateBeta.data).toMatchObject({
+      tenant_id: tenantId,
+      group_id: "beta-team",
+      description: "Updated beta workspace",
+      created: false,
+    });
+
+    // list_groups parity: unrestricted read key sees identical payload across REST & MCP
+    const restListGroups = await restRequest<{
+      tenant_id: string;
+      count: number;
+      groups: Array<{ group_id: string; description: string | null }>;
+    }>(harness, "/v1/groups", { token: readKey });
+    const mcpListGroups = await callMcpTool<typeof restListGroups.data>(
+      harness,
+      readKey,
+      "list_groups",
+      {},
+    );
+    expect(restListGroups.res.status).toBe(200);
+    expect(mcpListGroups.raw.isError).toBeUndefined();
+    expect(mcpListGroups.data).toEqual(restListGroups.data);
+    expect(restListGroups.data.count).toBe(2);
+    expect(restListGroups.data.groups.map((g) => g.group_id)).toEqual(["alpha-team", "beta-team"]);
+
+    // Group-restricted key sees only allowed groups identically on REST & MCP
+    const restrictedKeyRes = await restRequest<{ api_key: string }>(harness, "/v1/admin/keys", {
+      method: "POST",
+      token: bootstrapToken,
+      body: {
+        tenant_id: tenantId,
+        scopes: ["read"],
+        allowed_group_ids: ["alpha-team"],
+      },
+    });
+    expect(restrictedKeyRes.res.status).toBe(201);
+    const restrictedReadKey = restrictedKeyRes.data.api_key;
+
+    const restScopedGroups = await restRequest<typeof restListGroups.data>(harness, "/v1/groups", {
+      token: restrictedReadKey,
+    });
+    const mcpScopedGroups = await callMcpTool<typeof restListGroups.data>(
+      harness,
+      restrictedReadKey,
+      "list_groups",
+      {},
+    );
+    expect(restScopedGroups.res.status).toBe(200);
+    expect(mcpScopedGroups.raw.isError).toBeUndefined();
+    expect(mcpScopedGroups.data).toEqual(restScopedGroups.data);
+    expect(restScopedGroups.data.groups.map((g) => g.group_id)).toEqual(["alpha-team"]);
+
+    // 13b. add_triplet parity: MCP add_triplet vs REST POST /v1/triplets
+    const mcpSrcUuid = "e1111111-1111-4111-8111-111111111111";
+    const mcpTgtUuid = "e2222222-2222-4222-8222-222222222222";
+    const mcpEdgeUuid = "e3333333-3333-4333-8333-333333333333";
+
+    const mcpAddTriplet = await callMcpTool<{
+      tenant_id: string;
+      group_id: string;
+      source_entity: { uuid: string; name: string; created: boolean };
+      target_entity: { uuid: string; name: string; created: boolean };
+      edge: { uuid: string; name: string; fact: string; created: boolean };
+      embedded_count: number;
+      vector_ids: string[];
+    }>(harness, writeKey, "add_triplet", {
+      group_id: "alpha-team",
+      source_entity: {
+        uuid: mcpSrcUuid,
+        name: "Alice",
+        labels: ["Person"],
+        summary: "Distributed systems architect",
+      },
+      target_entity: {
+        uuid: mcpTgtUuid,
+        name: "Cloudflare",
+        labels: ["Organization"],
+        summary: "Edge compute platform",
+      },
+      edge: {
+        uuid: mcpEdgeUuid,
+        name: "WORKS_AT",
+        fact: "Alice works at Cloudflare on Workers",
+        valid_at: "2026-02-01T00:00:00.000Z",
+      },
+    });
+    expect(mcpAddTriplet.raw.isError).toBeUndefined();
+    expect(mcpAddTriplet.data.tenant_id).toBe(tenantId);
+    expect(mcpAddTriplet.data.group_id).toBe("alpha-team");
+    expect(mcpAddTriplet.data.source_entity).toMatchObject({ uuid: mcpSrcUuid, created: true });
+    expect(mcpAddTriplet.data.target_entity).toMatchObject({ uuid: mcpTgtUuid, created: true });
+    expect(mcpAddTriplet.data.edge).toMatchObject({ uuid: mcpEdgeUuid, created: true });
+    expect(mcpAddTriplet.data.embedded_count).toBe(3);
+    expect(mcpAddTriplet.data.vector_ids).toHaveLength(3);
+
+    // Same triplet payload via REST POST /v1/triplets into beta-team produces matching structural shape
+    const restSrcUuid = "f1111111-1111-4111-8111-111111111111";
+    const restTgtUuid = "f2222222-2222-4222-8222-222222222222";
+    const restEdgeUuid = "f3333333-3333-4333-8333-333333333333";
+
+    const restAddTriplet = await restRequest<typeof mcpAddTriplet.data>(harness, "/v1/triplets", {
+      method: "POST",
+      token: writeKey,
+      body: {
+        group_id: "beta-team",
+        source_entity: {
+          uuid: restSrcUuid,
+          name: "Alice",
+          labels: ["Person"],
+          summary: "Distributed systems architect",
+        },
+        target_entity: {
+          uuid: restTgtUuid,
+          name: "Cloudflare",
+          labels: ["Organization"],
+          summary: "Edge compute platform",
+        },
+        edge: {
+          uuid: restEdgeUuid,
+          name: "WORKS_AT",
+          fact: "Alice works at Cloudflare on Workers",
+          valid_at: "2026-02-01T00:00:00.000Z",
+        },
+      },
+    });
+    expect(restAddTriplet.res.status).toBe(200);
+    expect(Object.keys(mcpAddTriplet.data).sort()).toEqual(Object.keys(restAddTriplet.data).sort());
+    expect(restAddTriplet.data.embedded_count).toBe(mcpAddTriplet.data.embedded_count);
+    expect(restAddTriplet.data.vector_ids).toHaveLength(3);
+
+    // Cross-transport readback: MCP-created triplet is identically readable via REST GET /v1/edges/:uuid
+    const restReadMcpEdge = await restRequest<{ uuid: string; fact: string }>(
+      harness,
+      `/v1/edges/${mcpEdgeUuid}`,
+      { token: readKey },
+    );
+    const mcpReadMcpEdge = await callMcpTool<{ uuid: string; fact: string }>(
+      harness,
+      readKey,
+      "get_entity_edge",
+      { uuid: mcpEdgeUuid },
+    );
+    expect(restReadMcpEdge.res.status).toBe(200);
+    expect(mcpReadMcpEdge.data).toEqual(restReadMcpEdge.data);
+    expect(restReadMcpEdge.data.fact).toBe("Alice works at Cloudflare on Workers");
+
+    // 13c. delete_episode parity: MCP delete_episode (two-phase dry_run -> confirm_token -> replay) vs REST DELETE /v1/episodes/:uuid
+    const mcpDelEpUuid = "cccccccc-1111-4111-8111-cccccccccccc";
+    const restDelEpUuid = "cccccccc-2222-4222-8222-cccccccccccc";
+
+    await callMcpTool(harness, writeKey, "add_memory", {
+      uuid: mcpDelEpUuid,
+      name: "MCP Delete Episode",
+      episode_body: "Bob uses D1 for MCP delete parity.",
+      group_id: "alpha-team",
+      reference_time: DEFAULT_TEST_NOW_ISO,
+    });
+    await restRequest(harness, "/v1/episodes", {
+      method: "POST",
+      token: writeKey,
+      body: {
+        uuid: restDelEpUuid,
+        name: "REST Delete Episode",
+        episode_body: "Bob uses D1 for REST delete parity.",
+        group_id: "beta-team",
+        reference_time: DEFAULT_TEST_NOW_ISO,
+      },
+    });
+
+    expect(harness.workflows.addEpisode.calls).toHaveLength(2);
+    for (const job of harness.workflows.addEpisode.calls) {
+      if (!job.params) {
+        throw new Error("Expected queued episode params");
+      }
+      await runAddEpisodePipeline(job.params, createRecordingStep().step, harness.env, {
+        db: harness.env.DB,
+        vectorize: harness.vectorClient,
+        ai: harness.ai,
+        now: () => DEFAULT_TEST_NOW_ISO,
+      });
+    }
+
+    // Missing confirm_token on MCP delete_episode returns isError: true with 403 confirm_token_required
+    const mcpMissingToken = await callMcpTool<{ error: string; status: number }>(
+      harness,
+      writeKey,
+      "delete_episode",
+      { uuid: mcpDelEpUuid },
+    );
+    expect(mcpMissingToken.raw.isError).toBe(true);
+    expect(mcpMissingToken.data.error).toBe("confirm_token_required");
+    expect(mcpMissingToken.data.status).toBe(403);
+
+    // Dry-run parity between MCP delete_episode and REST DELETE /v1/episodes/:uuid?dry_run=true
+    const mcpDryDel = await callMcpTool<{
+      dry_run: true;
+      confirm_token: string;
+      impact: { episodes: number; deleted_edges: number; deleted_entities: number };
+    }>(harness, writeKey, "delete_episode", { uuid: mcpDelEpUuid, dry_run: true });
+    const restDryDel = await restRequest<typeof mcpDryDel.data>(
+      harness,
+      `/v1/episodes/${restDelEpUuid}?dry_run=true`,
+      { method: "DELETE", token: writeKey },
+    );
+    expect(mcpDryDel.raw.isError).toBeUndefined();
+    expect(restDryDel.res.status).toBe(200);
+    expect(Object.keys(mcpDryDel.data).sort()).toEqual(Object.keys(restDryDel.data).sort());
+    expect(mcpDryDel.data.impact).toEqual(restDryDel.data.impact);
+    expect(mcpDryDel.data.impact).toMatchObject({
+      episodes: 1,
+      deleted_edges: 1,
+      deleted_entities: 2,
+    });
+
+    // Execute delete via MCP delete_episode and REST DELETE /v1/episodes/:uuid
+    const mcpExecDel = await callMcpTool<{ deleted: true; uuid: string }>(
+      harness,
+      writeKey,
+      "delete_episode",
+      { uuid: mcpDelEpUuid, confirm_token: mcpDryDel.data.confirm_token },
+    );
+    const restExecDel = await restRequest<{ deleted: true; uuid: string }>(
+      harness,
+      `/v1/episodes/${restDelEpUuid}`,
+      {
+        method: "DELETE",
+        token: writeKey,
+        headers: { "X-Confirm-Token": restDryDel.data.confirm_token },
+      },
+    );
+    expect(mcpExecDel.raw.isError).toBeUndefined();
+    expect(restExecDel.res.status).toBe(200);
+    expect(Object.keys(mcpExecDel.data).sort()).toEqual(Object.keys(restExecDel.data).sort());
+    expect(mcpExecDel.data).toMatchObject({ deleted: true, uuid: mcpDelEpUuid });
+    expect(restExecDel.data).toMatchObject({ deleted: true, uuid: restDelEpUuid });
+
+    // Replaying MCP delete_episode after deletion returns isError: true with 404
+    const mcpReplayDel = await callMcpTool<{ error: string; status: number }>(
+      harness,
+      writeKey,
+      "delete_episode",
+      { uuid: mcpDelEpUuid, confirm_token: mcpDryDel.data.confirm_token },
+    );
+    expect(mcpReplayDel.raw.isError).toBe(true);
+    expect(mcpReplayDel.data.status).toBe(404);
+
+    // Verify D1 episodes deleted for both MCP and REST
+    const remaining = await baseEnv.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM episodes WHERE tenant_id = ? AND uuid IN (?, ?)",
+    )
+      .bind(tenantId, mcpDelEpUuid, restDelEpUuid)
+      .first<{ cnt: number }>();
+    expect(remaining?.cnt).toBe(0);
+
+    // 13d. Guardrail: every tool in GRAPHITI_MCP_TOOL_NAMES (all 15) is accounted for in this parity suite
+    const parityExercisedTools: readonly GraphitiMcpToolName[] = [
+      "add_memory",
+      "search_memory_facts",
+      "search_nodes",
+      "add_triplet",
+      "get_episodes",
+      "delete_episode",
+      "get_entity_edge",
+      "delete_entity_edge",
+      "get_episode_entities",
+      "build_communities",
+      "summarize_saga",
+      "clear_graph",
+      "get_status",
+      "register_group",
+      "list_groups",
+    ];
+    expect([...parityExercisedTools].sort()).toEqual([...GRAPHITI_MCP_TOOL_NAMES].sort());
   });
 });

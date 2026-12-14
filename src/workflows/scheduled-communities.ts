@@ -1,13 +1,7 @@
-import {
-  DEFAULT_SCHEDULED_COMMUNITIES_MAX_GROUPS,
-  MAX_SCHEDULED_COMMUNITIES_GROUPS,
-  readScheduledCommunitiesConfig,
-} from "../config/env";
+import { readScheduledCommunitiesConfig } from "../config/env";
 import { createLogger, type StructuredLogger } from "../observability/logger";
 import type { AppEnv } from "../types/env";
 import type { BuildCommunitiesParams } from "../types/workflows";
-
-export { DEFAULT_SCHEDULED_COMMUNITIES_MAX_GROUPS, MAX_SCHEDULED_COMMUNITIES_GROUPS };
 
 export interface ScheduledGroupEntry {
   tenantId: string;
