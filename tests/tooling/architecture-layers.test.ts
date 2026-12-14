@@ -13,13 +13,32 @@ const RAW_TEST_MODULES = import.meta.glob<string>("/tests/**/*.ts", {
   eager: true,
 });
 
-const STANDALONE_PURE_UNIT_TESTS = [
-  "tests/ai/ai-providers.test.ts",
-  "tests/config/config-env.test.ts",
-  "tests/db/db-batch.test.ts",
-  "tests/security/ingest-hygiene.test.ts",
-  "tests/tooling/architecture-layers.test.ts",
-];
+const RAW_SCRIPT_MODULES = import.meta.glob<string>("/scripts/**/*.ts", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
+
+const RAW_VITEST_CONFIG = import.meta.glob<string>("/vitest.config.ts", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
+
+function parsePureNodeUnitTestsFromVitestConfig(source: string): string[] {
+  const cleaned = stripCommentsPreserveStrings(source);
+  const match = /\bconst\s+PURE_NODE_UNIT_TESTS\s*=\s*\[([\s\S]*?)\]/.exec(cleaned);
+  if (!match?.[1]) {
+    throw new Error("Could not find PURE_NODE_UNIT_TESTS array in vitest.config.ts");
+  }
+  const entries: string[] = [];
+  for (const literal of match[1].matchAll(/["']([^"']+)["']/g)) {
+    if (literal[1]) {
+      entries.push(literal[1]);
+    }
+  }
+  return entries;
+}
 
 function normalizeModulePath(rawPath: string): string {
   return rawPath.replace(/^\/+/, "");
@@ -524,13 +543,40 @@ describe("src/*: architecture layers & acyclic import graph", () => {
   });
 
   it("keeps tests/helpers/pure.ts and all pure Node unit tests free of transitive cloudflare:* imports", () => {
-    const combinedModules = { ...RAW_SRC_MODULES, ...RAW_TEST_MODULES };
-    const unitTestEntries = Object.keys(RAW_TEST_MODULES)
-      .map(normalizeModulePath)
-      .filter((p) => p.endsWith(".unit.test.ts") || STANDALONE_PURE_UNIT_TESTS.includes(p))
+    const vitestConfigSource = RAW_VITEST_CONFIG["/vitest.config.ts"];
+    expect(vitestConfigSource).toBeTruthy();
+
+    const configuredPureEntries = parsePureNodeUnitTestsFromVitestConfig(vitestConfigSource ?? "");
+    expect(configuredPureEntries).toContain("tests/**/*.unit.test.ts");
+    const standalonePureTests = configuredPureEntries.filter((p) => !p.includes("*"));
+    expect(standalonePureTests.length).toBeGreaterThan(0);
+
+    const combinedModules = {
+      ...RAW_SRC_MODULES,
+      ...RAW_TEST_MODULES,
+      ...RAW_SCRIPT_MODULES,
+    };
+    const allTestPaths = new Set(Object.keys(RAW_TEST_MODULES).map(normalizeModulePath));
+    // Vite's import.meta.glob excludes the calling module itself to prevent self-import cycles.
+    const selfTestPath = "tests/tooling/architecture-layers.test.ts";
+    const missingStandalone = standalonePureTests.filter(
+      (p) => p !== selfTestPath && !allTestPaths.has(p),
+    );
+    expect(missingStandalone).toEqual([]);
+
+    const unitTestEntries = Array.from(allTestPaths)
+      .filter((p) => p.endsWith(".unit.test.ts") || standalonePureTests.includes(p))
       .sort();
 
-    expect(unitTestEntries.length).toBeGreaterThanOrEqual(STANDALONE_PURE_UNIT_TESTS.length);
+    expect(unitTestEntries.length).toBeGreaterThanOrEqual(
+      standalonePureTests.filter((p) => p !== selfTestPath).length,
+    );
+
+    const pureHelperGraph = buildDependencyGraph(combinedModules);
+    const pureDirectDeps = pureHelperGraph.get("tests/helpers/pure.ts") ?? [];
+    expect(pureDirectDeps).not.toContain("tests/helpers/auth.ts");
+    expect(pureDirectDeps).not.toContain("tests/helpers/db.ts");
+    expect(pureDirectDeps).not.toContain("tests/helpers/app.ts");
 
     const violations = findTransitiveCloudflareImports(combinedModules, [
       "tests/helpers/pure.ts",

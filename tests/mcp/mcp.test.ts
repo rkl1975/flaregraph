@@ -41,12 +41,9 @@ interface McpTestHarness {
   env: AppEnv;
   vectorize: MockVectorize;
   workflows: StubWorkflowBindings;
-  nowMs: () => number;
-  setNowMs: (next: number) => void;
 }
 
 function createMcpTestHarness(): McpTestHarness {
-  let currentNowMs = DEFAULT_TEST_NOW_MS;
   const vectorize = new MockVectorize();
   const vectorClient = new TenantVectorizeClient(vectorize);
   const workflows = createStubWorkflowBindings();
@@ -74,7 +71,7 @@ function createMcpTestHarness(): McpTestHarness {
 
   const app = new Hono<HonoAppEnv>();
   app.use("/mcp", securityHeadersMiddleware());
-  app.use("/mcp", authMiddleware({ nowMs: () => currentNowMs }));
+  app.use("/mcp", authMiddleware({ nowMs: () => DEFAULT_TEST_NOW_MS }));
   app.route(
     "/",
     createMcpRoutes({
@@ -82,7 +79,7 @@ function createMcpTestHarness(): McpTestHarness {
         db: runtimeEnv.DB,
         vectorize: vectorClient,
         ai,
-        nowMs: () => currentNowMs,
+        nowMs: () => DEFAULT_TEST_NOW_MS,
       }),
     }),
   );
@@ -92,10 +89,6 @@ function createMcpTestHarness(): McpTestHarness {
     env: testEnv,
     vectorize,
     workflows,
-    nowMs: () => currentNowMs,
-    setNowMs: (next: number) => {
-      currentNowMs = next;
-    },
   };
 }
 

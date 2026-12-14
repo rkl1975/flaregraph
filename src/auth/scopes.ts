@@ -1,13 +1,6 @@
-import {
-  type AuthContext,
-  AuthError,
-  type AuthErrorStatus,
-  isScope,
-  type Scope,
-  VALID_SCOPES,
-} from "./keys";
+import { type AuthContext, AuthError, isScope, type Scope } from "./keys";
 
-export { type AuthContext, AuthError, type AuthErrorStatus, isScope, type Scope, VALID_SCOPES };
+export { type AuthContext, AuthError, type Scope };
 
 export function requireBootstrapAdmin(auth: AuthContext): void {
   if (auth.kind !== "bootstrap") {

@@ -5,10 +5,10 @@ import {
   type EmbeddingProvider,
   EXPECTED_EMBEDDING_DIMENSIONS,
 } from "./embeddings";
-import { AIProviderError, type AIProviderErrorCode } from "./errors";
+import { AIProviderError } from "./errors";
 import { createExtractionProvider, type ExtractionProvider } from "./extraction";
 
-export { AIProviderError, type AIProviderErrorCode };
+export { AIProviderError };
 
 export interface AIProviderBundle {
   embedding: EmbeddingProvider;

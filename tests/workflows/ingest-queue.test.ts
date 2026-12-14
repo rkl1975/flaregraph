@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../../src/index";
 import type { AppEnv } from "../../src/types/env";
-import type { AddEpisodeParams } from "../../src/workflows/add-episode";
+import type { AddEpisodeParams } from "../../src/types/workflows";
 import {
   computeRetryDelaySeconds,
   deriveIngestWorkflowId,

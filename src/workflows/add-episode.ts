@@ -20,8 +20,6 @@ import type { AddEpisodeParams, WorkflowStepLike } from "../types/workflows";
 import { TenantVectorizeClient } from "../vector/client";
 import { getSharedMockVectorize, resolveVectorizeBinding } from "../vector/mock";
 
-export type { AddEpisodeParams, WorkflowStepLike } from "../types/workflows";
-
 export const ADD_EPISODE_NOISE_CONFIDENCE_THRESHOLD = 0.85;
 
 export interface AddEpisodeHooks {

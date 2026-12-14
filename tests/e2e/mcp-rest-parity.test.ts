@@ -16,8 +16,9 @@ import { redactText } from "../../src/observability/logger";
 import { ServiceError as DirectServiceError, toErrorEnvelope } from "../../src/services/errors";
 import { ServiceError as ReexportedServiceError } from "../../src/services/graphiti";
 import type { AppEnv } from "../../src/types/env";
+import type { AddEpisodeParams } from "../../src/types/workflows";
 import { toVectorId } from "../../src/vector/client";
-import { type AddEpisodeParams, runAddEpisodePipeline } from "../../src/workflows/add-episode";
+import { runAddEpisodePipeline } from "../../src/workflows/add-episode";
 import { runBuildCommunitiesPipeline } from "../../src/workflows/build-communities";
 import {
   callMcpTool as callMcpToolHelper,

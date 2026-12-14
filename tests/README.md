@@ -40,10 +40,11 @@ Safe to import from both the `unit` (Node) and `workers` (Miniflare) Vitest proj
 - `tests/helpers/mock-vectorize.ts`: re-exports the offline `MockVectorize` binding and `resolveVectorizeBinding` helpers from `src/vector/mock.ts`.
 - `tests/helpers/ai.ts`: configurable offline mock providers (`createMockEmbeddingProvider`, `createMockExtractionProvider`, `createMockDecisionProvider`, `createTestAIProviders`).
 - `tests/helpers/workflows.ts`: inline `WorkflowStepLike` recorder (`createRecordingStep`) and stub Workflow bindings (`createStubWorkflowBindings`).
-- `tests/helpers/auth.ts`: synthetic `AuthContext` builders (`makeApiKeyAuth`, `makeBootstrapAuth`, re-exported from `pure.ts`) and D1-backed key minting (`mintTestKey`).
+- `tests/helpers/auth-context.ts`: pure synthetic `AuthContext` builders (`makeApiKeyAuth`, `makeBootstrapAuth`, re-exported from `pure.ts` and `auth.ts`).
 
 ### Workers / Miniflare Helpers
 Import only from tests running under the `workers` Vitest project:
+- `tests/helpers/auth.ts`: D1-backed API key minting (`mintTestKey`) plus re-exported `makeApiKeyAuth` / `makeBootstrapAuth`.
 - `tests/helpers/db.ts`: idempotent `ensureTestMigrations`, FK-safe `resetAllTables` (clearing all user tables including `groups`), `seedTenant`, and re-exported `DEFAULT_TEST_NOW_MS` / `DEFAULT_TEST_NOW_ISO` (uses `cloudflare:test`).
 - `tests/helpers/app.ts`: full Worker harness (`createTestHarness`), `restRequest`, `postMcpRpc`, and `callMcpTool` (uses `cloudflare:workers`).
 

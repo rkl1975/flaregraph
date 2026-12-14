@@ -4,11 +4,9 @@ import { sha256Hex } from "../../src/auth/keys";
 import { createApp } from "../../src/index";
 import { reembedGraphService, resolveServiceDeps } from "../../src/services/graphiti";
 import type { AppEnv } from "../../src/types/env";
+import type { ReembedGraphParams } from "../../src/types/workflows";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
-import {
-  type ReembedGraphParams,
-  runReembedGraphPipeline,
-} from "../../src/workflows/reembed-graph";
+import { runReembedGraphPipeline } from "../../src/workflows/reembed-graph";
 import { createMockEmbeddingProvider } from "../helpers/ai";
 import { makeApiKeyAuth } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";

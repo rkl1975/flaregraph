@@ -11,7 +11,7 @@ import { DEFAULT_TEST_NOW_MS } from "./constants";
 import { MockVectorize } from "./mock-vectorize";
 import { createStubWorkflowBindings, type StubWorkflowBindings } from "./workflows";
 
-export const DEFAULT_TEST_BASE_URL = "https://flaregraph.test";
+const DEFAULT_TEST_BASE_URL = "https://flaregraph.test";
 export const MCP_ACCEPT_HEADER = "application/json, text/event-stream";
 
 export interface CreateTestHarnessOptions {
@@ -34,7 +34,6 @@ export interface TestHarness {
   nowMs: () => number;
   setNowMs: (next: number) => void;
   setAiOverrides: (overrides: Partial<AIProviderBundle>) => void;
-  resetAi: () => void;
 }
 
 function isAIProviderBundle(
@@ -67,9 +66,7 @@ export function createTestHarness(opts: CreateTestHarnessOptions = {}): TestHarn
     });
   const vectorClient = new TenantVectorizeClient(vectorize);
 
-  const buildInitialAi = (): AIProviderBundle =>
-    isAIProviderBundle(opts.ai) ? opts.ai : createTestAIProviders(opts.ai);
-  let ai = buildInitialAi();
+  let ai: AIProviderBundle = isAIProviderBundle(opts.ai) ? opts.ai : createTestAIProviders(opts.ai);
 
   const workflows = opts.workflows ?? createStubWorkflowBindings();
 
@@ -112,9 +109,6 @@ export function createTestHarness(opts: CreateTestHarnessOptions = {}): TestHarn
         decision: overrides.decision ?? ai.decision,
       });
     },
-    resetAi: () => {
-      ai = buildInitialAi();
-    },
   };
 }
 
@@ -124,8 +118,6 @@ export interface RestRequestOptions {
   body?: unknown;
   headers?: Record<string, string>;
   baseUrl?: string;
-  /** Set to `false` to return raw response text instead of parsing JSON. Defaults to `true`. */
-  parseJson?: boolean;
 }
 
 /**
@@ -172,9 +164,6 @@ export async function restRequest<T = Record<string, unknown>>(
   );
 
   const text = await res.text();
-  if (options.parseJson === false) {
-    return { res, data: text as unknown as T };
-  }
   if (text.length === 0) {
     throw new Error(
       `Expected JSON response from ${method} ${path} (status ${res.status}), but received empty body`,

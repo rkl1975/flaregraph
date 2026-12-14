@@ -8,12 +8,9 @@ import {
   resolveEntityBatch,
 } from "../../src/graph/entity-resolution";
 import type { AppEnv } from "../../src/types/env";
+import type { AddEpisodeParams } from "../../src/types/workflows";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
-import {
-  type AddEpisodeHooks,
-  type AddEpisodeParams,
-  runAddEpisodePipeline,
-} from "../../src/workflows/add-episode";
+import { type AddEpisodeHooks, runAddEpisodePipeline } from "../../src/workflows/add-episode";
 import { ensureTestMigrations, resetAllTables } from "../helpers/db";
 import { MockVectorize } from "../helpers/mock-vectorize";
 import { makeBasisVector, VECTOR_DIMENSIONS } from "../helpers/vectors";

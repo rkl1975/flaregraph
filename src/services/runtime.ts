@@ -16,8 +16,6 @@ import type { AppEnv } from "../types/env";
 import { TenantVectorizeClient, type VectorDeleteRecord } from "../vector/client";
 import { getSharedMockVectorize, resolveVectorizeBinding } from "../vector/mock";
 
-export { resolveTargetTenantId };
-
 export interface ServiceRuntimeDeps {
   db: D1Database;
   vectorize: TenantVectorizeClient;

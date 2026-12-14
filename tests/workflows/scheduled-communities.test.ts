@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppEnv } from "../../src/types/env";
-import type { BuildCommunitiesParams } from "../../src/workflows/build-communities";
+import type { BuildCommunitiesParams } from "../../src/types/workflows";
 import { runScheduledCommunities } from "../../src/workflows/scheduled-communities";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
 

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { isFeatureFlagEnabled } from "../../src/config/flags";
 import {
-  isFeatureFlagEnabled,
   type RerankerBinding,
   rerankWithCrossEncoder,
   rerankWithMmr,

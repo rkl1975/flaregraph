@@ -8,7 +8,8 @@ import {
   resolveAndInvalidateEdgeBatch,
 } from "../../src/graph/edge-invalidation";
 import type { AppEnv } from "../../src/types/env";
-import { TenantVectorizeClient, toVectorId, VECTOR_DIMENSIONS } from "../../src/vector/client";
+import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
+import { VECTOR_DIMENSIONS } from "../../src/vector/constants";
 import { runAddEpisodePipeline } from "../../src/workflows/add-episode";
 import { ensureTestMigrations, resetAllTables } from "../helpers/db";
 import { MockVectorize } from "../helpers/mock-vectorize";

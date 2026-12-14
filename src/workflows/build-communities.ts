@@ -12,12 +12,6 @@ import type { BuildCommunitiesParams, WorkflowStepLike } from "../types/workflow
 import { TenantVectorizeClient } from "../vector/client";
 import { getSharedMockVectorize, resolveVectorizeBinding } from "../vector/mock";
 
-export type {
-  BuildCommunitiesParams,
-  WorkflowStepLike,
-  WorkflowStepLike as WorkflowStepRunner,
-} from "../types/workflows";
-
 export const COMMUNITY_SUMMARIZE_BATCH_SIZE = 5;
 export const LABEL_PROPAGATION_MAX_ITERATIONS = 20;
 const MAX_PROMPT_ENTITIES = 50;
