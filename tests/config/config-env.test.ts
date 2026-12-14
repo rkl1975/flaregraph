@@ -13,7 +13,7 @@ import {
   MAX_VECTORIZE_BATCH_SIZE,
   VECTOR_DIMENSIONS,
 } from "../../src/vector/constants";
-import { VECTOR_DIMENSIONS as MOCK_VECTOR_DIMENSIONS } from "../helpers/mock-vectorize";
+import { MockVectorize } from "../helpers/mock-vectorize";
 
 describe("src/config/env: parsing helpers", () => {
   it("parses boolean Wrangler vars with fallback defaults", () => {
@@ -82,7 +82,7 @@ describe("src/vector/constants", () => {
   it("owns canonical vector constants shared by embeddings, client, and mock", () => {
     expect(VECTOR_DIMENSIONS).toBe(768);
     expect(EXPECTED_EMBEDDING_DIMENSIONS).toBe(VECTOR_DIMENSIONS);
-    expect(MOCK_VECTOR_DIMENSIONS).toBe(VECTOR_DIMENSIONS);
+    expect(new MockVectorize().dimensions).toBe(VECTOR_DIMENSIONS);
     expect(MAX_VECTOR_ID_BYTES).toBe(64);
     expect(MAX_VECTORIZE_BATCH_SIZE).toBe(1000);
   });

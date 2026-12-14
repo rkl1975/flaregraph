@@ -5,14 +5,6 @@ import {
   VECTOR_DIMENSIONS,
 } from "./constants";
 
-// Compatibility re-exports until M12 completes.
-export {
-  assertValidVectorValues,
-  MAX_VECTOR_ID_BYTES,
-  MAX_VECTORIZE_BATCH_SIZE,
-  VECTOR_DIMENSIONS,
-};
-
 const textEncoder = new TextEncoder();
 
 export interface MockVectorizeOptions {

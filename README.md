@@ -86,16 +86,19 @@ See [`docs/architecture-and-design.md`](docs/architecture-and-design.md) for ful
 
 ## Local Development & Offline Verification
 
-Requires **Node.js 22+** and **Python 3**. All tests run offline inside Miniflare (`remoteBindings: false`, zero network calls).
+Requires **Node.js 22+** and **Python 3**. All tests run offline with zero network calls across two Vitest projects: fast pure-TypeScript `unit` suites in Node and Workers/D1 `workers` suites in Miniflare (`remoteBindings: false`).
 
 ```bash
 npm ci
-npm run verify:fast     # Fast local gate: typecheck, lint, types:check, invariants, invariants:test
-npm run verify          # Full CI-parity gate (+ check:licenses + offline test suite)
+npm run verify:fast     # Fast local gate: typecheck, lint, types:check, invariants, invariants:test, test:unit
+npm run verify          # Full CI-parity gate (+ check:licenses + full offline test suite)
 npm run types           # Regenerate worker-configuration.d.ts (--include-runtime=false)
 npm run types:check     # Verify worker-configuration.d.ts is up to date
 npm run check:licenses  # Verify dependency SPDX license allowlist
-npm test                # Offline Vitest + Miniflare suite
+npm run test:unit       # Fast pure-TypeScript Node unit suites
+npm run test:workers    # Offline Miniflare Workers/D1 integration suites
+npm run test:related    # Run suites covering specific files (e.g. npm run test:related -- src/routes/core.ts)
+npm test                # Full offline Vitest suite (Node unit + Miniflare workers projects)
 npm run dev:local       # Local Wrangler dev server (-c wrangler.local.jsonc)
 ```
 

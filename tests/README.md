@@ -14,17 +14,17 @@ Tests are organized to mirror `src/` domains so editing any source module points
 | `src/index.ts` | `tests/routes/health.test.ts`, `tests/e2e/mcp-rest-parity.test.ts`, `tests/tooling/architecture-layers.test.ts` |
 | `src/mcp/` | `tests/mcp/mcp.test.ts`, `tests/e2e/mcp-rest-parity.test.ts` |
 | `src/middleware/` | `tests/security/auth-matrix.test.ts`, `tests/security/hardening.test.ts`, `tests/observability/observability-logging.test.ts` |
-| `src/observability/` | `tests/observability/observability-logging.test.ts` |
+| `src/observability/` | `tests/observability/observability-logging.unit.test.ts`, `tests/observability/observability-logging.test.ts` |
 | `src/routes/` | `tests/routes/health.test.ts`, `tests/e2e/mcp-rest-parity.test.ts`, `tests/e2e/access-and-import-regressions.test.ts` |
 | `src/schemas/` | `tests/security/ingest-hygiene.test.ts`, `tests/e2e/mcp-rest-parity.test.ts`, `tests/mcp/mcp.test.ts` |
-| `src/search/` | `tests/search/hybrid-search.test.ts`, `tests/search/search-sql.test.ts`, `tests/search/search-rerank.test.ts` |
+| `src/search/` | `tests/search/hybrid-search.test.ts`, `tests/search/search-sql.test.ts`, `tests/search/search-rerank.unit.test.ts`, `tests/search/search-rerank.test.ts` |
 | `src/security/` | `tests/security/auth-matrix.test.ts`, `tests/security/hardening.test.ts`, `tests/security/ingest-hygiene.test.ts` |
 | `src/services/` | `tests/e2e/mcp-rest-parity.test.ts`, `tests/e2e/access-and-import-regressions.test.ts`, `tests/graph/groups-registry.test.ts`, `tests/workflows/reembed-graph.test.ts` |
 | `src/types/` | `tests/config/config-env.test.ts`, `tests/tooling/architecture-layers.test.ts` |
-| `src/vector/` | `tests/vector/vector-client.test.ts`, `tests/config/config-env.test.ts` |
+| `src/vector/` | `tests/vector/vector-client.unit.test.ts`, `tests/vector/vector-client.test.ts`, `tests/config/config-env.test.ts` |
 | `src/workflows/` | `tests/workflows/add-episode-entities.test.ts`, `tests/workflows/add-episode-edges.test.ts`, `tests/workflows/communities-sagas.test.ts`, `tests/workflows/ingest-queue.test.ts`, `tests/workflows/reembed-graph.test.ts`, `tests/workflows/scheduled-communities.test.ts` |
 | `migrations/` | `tests/db/schema.test.ts`, `tests/tooling/invariants.test.ts` |
-| `scripts/` & repo invariants | `tests/tooling/migration-script.test.ts`, `tests/tooling/invariants.test.ts`, `tests/tooling/architecture-layers.test.ts` |
+| `scripts/` & repo invariants | `tests/tooling/migration-script.unit.test.ts`, `tests/tooling/migration-script.test.ts`, `tests/tooling/invariants.test.ts`, `tests/tooling/architecture-layers.test.ts` |
 | `tests/helpers/` | `tests/helpers/fixtures.test.ts` |
 
 Note: Tooling and migration-script tests live under `tests/tooling/` (not `tests/scripts/`).
@@ -46,9 +46,20 @@ Import only from tests running under the `workers` Vitest project:
 - `tests/helpers/auth.ts`: synthetic `AuthContext` builders (`makeApiKeyAuth`, `makeBootstrapAuth`) and D1-backed key minting (`mintTestKey`).
 - `tests/helpers/app.ts`: full Worker harness (`createTestHarness`), `restRequest`, and `callMcpTool` (uses `cloudflare:workers`).
 
+## Vitest Projects (`unit` vs `workers`)
+
+`vitest.config.ts` splits the suite into two disjoint offline projects so pure TypeScript tests run in Node without booting Miniflare and no test executes twice:
+
+- **`unit` (Node):** Runs `tests/**/*.unit.test.ts` plus audited standalone pure-TS suites (`ai-providers`, `config-env`, `db-batch`, `ingest-hygiene`, `architecture-layers`). Zero files in `unit` may import `cloudflare:*` (directly or transitively). Run automatically as part of `npm run verify:fast`.
+- **`workers` (Miniflare):** Runs all remaining `tests/**/*.test.ts` suites with `exclude` mirroring `unit.include`, `remoteBindings: false`, `TEST_MIGRATIONS`, synthetic secrets, `CF_ACCESS_ENABLED: "false"`, and `FEATURE_INGEST_QUEUE: "false"` (overridden for deterministic synchronous workflow dispatch unless a test opts in).
+
 ## Running Tests
 
 ```bash
-npm run verify:fast   # Typecheck, Biome lint, types:check, and deterministic invariants
+npm run verify:fast   # Typecheck, Biome lint, types:check, invariants, invariants:test, and test:unit
+npm run test:unit     # Fast pure-TypeScript Node unit suites (zero Miniflare boot)
+npm run test:workers  # Offline Miniflare Workers/D1 integration suites
+npm run test:related -- src/routes/core.ts  # Run suites covering specific source files
+npm run test:changed  # Run suites affected vs origin/main (fallback: npx vitest run --changed HEAD~1)
 npm test              # Full offline Vitest suite (Node unit + Miniflare workers projects)
 ```
