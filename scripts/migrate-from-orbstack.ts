@@ -21,6 +21,13 @@ export const DEFAULT_GROUP_ID = "main";
 export const DEFAULT_CHECKPOINT_PATH = "orbstack-export.jsonl";
 export const DEFAULT_BATCH_SIZE = MAX_IMPORT_RECORDS;
 export const DEFAULT_FALKORDB_GRAPH = "graphiti";
+export const DEFAULT_DELAY_MS = 0;
+export const DEFAULT_MAX_RETRIES = 5;
+export const DEFAULT_RETRY_BASE_MS = 1000;
+
+const MAX_DELAY_MS = 60_000;
+const MAX_RETRIES_LIMIT = 20;
+const RETRYABLE_HTTP_STATUSES = new Set([429, 502, 503, 504]);
 
 const utf8Encoder = new TextEncoder();
 
@@ -43,6 +50,9 @@ export interface CliOptions {
   dryRun: boolean;
   resume: boolean;
   batchSize: number;
+  delayMs: number;
+  maxRetries: number;
+  retryBaseMs: number;
   username?: string;
   password?: string;
   database?: string;
@@ -118,7 +128,9 @@ export interface RunMigrationDeps {
   storage?: CliStorage;
   sourceFactory?: (options: CliOptions) => Promise<SourceDriverAdapter>;
   fetchImpl?: typeof fetch;
+  sleepImpl?: (ms: number) => Promise<void>;
   log?: (line: string) => void;
+  warn?: (line: string) => void;
   nowIso?: () => string;
 }
 
@@ -147,6 +159,9 @@ Options:
   --dry-run                     Export/read JSONL and print counts without calling /v1/admin/import
   --resume                      Resume from <checkpoint>.state.json, skipping completed batches
   --batch-size <1..50>          Records per import request (default: 50, max: 50)
+  --delay-ms <0..60000>         Delay between batch uploads in ms (default: 0)
+  --max-retries <0..20>         Retries per batch on HTTP 429/502/503/504 or network errors (default: 5)
+  --retry-base-ms <0..60000>    Base exponential backoff delay in ms (default: 1000)
   --username <user>             Neo4j username (or env NEO4J_USER)
   --password <pass>             Neo4j password (or env NEO4J_PASSWORD)
   --database <db>               Neo4j database name (or env NEO4J_DATABASE)
@@ -196,6 +211,40 @@ function readNextArgValue(
   return { value: next, nextIndex: index + 1 };
 }
 
+function parseNonNegativeIntBound(rawValue: string, flag: string, maxAllowed: number): number {
+  const trimmed = rawValue.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new CliValidationError(`${flag} must be an integer between 0 and ${maxAllowed}`);
+  }
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isInteger(parsed) || parsed < 0 || parsed > maxAllowed) {
+    throw new CliValidationError(`${flag} must be between 0 and ${maxAllowed}, got ${rawValue}`);
+  }
+  return parsed;
+}
+
+export function parseRetryAfterMs(
+  headerValue: string | null,
+  nowMs: number = Date.now(),
+): number | null {
+  if (!headerValue) {
+    return null;
+  }
+  const trimmed = headerValue.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number.parseInt(trimmed, 10);
+    return Math.min(MAX_DELAY_MS, Math.max(0, seconds * 1000));
+  }
+  const targetMs = Date.parse(trimmed);
+  if (Number.isFinite(targetMs)) {
+    return Math.min(MAX_DELAY_MS, Math.max(0, targetMs - nowMs));
+  }
+  return null;
+}
+
 export function parseCliArgs(
   argv: readonly string[],
   env: Record<string, string | undefined> = {},
@@ -211,6 +260,9 @@ export function parseCliArgs(
   let dryRun = false;
   let resume = false;
   let batchSize = DEFAULT_BATCH_SIZE;
+  let delayMs = DEFAULT_DELAY_MS;
+  let maxRetries = DEFAULT_MAX_RETRIES;
+  let retryBaseMs = DEFAULT_RETRY_BASE_MS;
   let username = env.NEO4J_USER?.trim() || env.NEO4J_USERNAME?.trim() || undefined;
   let password = env.NEO4J_PASSWORD?.trim() || undefined;
   let database = env.NEO4J_DATABASE?.trim() || undefined;
@@ -317,6 +369,24 @@ export function parseCliArgs(
         batchSize = parsed;
         break;
       }
+      case "--delay-ms": {
+        const { value, nextIndex } = readNextArgValue(argv, i, flag, inlineValue);
+        i = nextIndex;
+        delayMs = parseNonNegativeIntBound(value, flag, MAX_DELAY_MS);
+        break;
+      }
+      case "--max-retries": {
+        const { value, nextIndex } = readNextArgValue(argv, i, flag, inlineValue);
+        i = nextIndex;
+        maxRetries = parseNonNegativeIntBound(value, flag, MAX_RETRIES_LIMIT);
+        break;
+      }
+      case "--retry-base-ms": {
+        const { value, nextIndex } = readNextArgValue(argv, i, flag, inlineValue);
+        i = nextIndex;
+        retryBaseMs = parseNonNegativeIntBound(value, flag, MAX_DELAY_MS);
+        break;
+      }
       case "--username": {
         const { value, nextIndex } = readNextArgValue(argv, i, flag, inlineValue);
         i = nextIndex;
@@ -385,6 +455,9 @@ export function parseCliArgs(
     dryRun,
     resume,
     batchSize,
+    delayMs,
+    maxRetries,
+    retryBaseMs,
     ...(username ? { username } : {}),
     ...(password ? { password } : {}),
     ...(database ? { database } : {}),
@@ -1332,7 +1405,14 @@ export async function runMigration(
   deps: RunMigrationDeps = {},
 ): Promise<RunMigrationResult> {
   const log = deps.log ?? ((line: string) => console.log(line));
+  const warn = deps.warn ?? ((line: string) => process.stderr.write(`${line}\n`));
+  const sleepImpl =
+    deps.sleepImpl ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const useRandomJitter = deps.sleepImpl === undefined;
   const nowIsoFn = deps.nowIso ?? (() => new Date().toISOString());
+  const delayMs = options.delayMs ?? DEFAULT_DELAY_MS;
+  const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
+  const retryBaseMs = options.retryBaseMs ?? DEFAULT_RETRY_BASE_MS;
 
   if (options.help) {
     log(CLI_USAGE);
@@ -1469,19 +1549,69 @@ export async function runMigration(
     await storage.writeText(statePath, `${JSON.stringify(state, null, 2)}\n`);
   };
 
+  const pendingBatchCount = batches.filter((b) => !completedSet.has(b.index)).length;
+  let processedPending = 0;
+  let lastLoggedKind: ImportBatchKind | undefined;
+
   for (const batch of batches) {
     if (completedSet.has(batch.index)) {
       skippedBatches += 1;
       continue;
     }
 
-    const res = await fetchImpl(importUrl, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(batch.payload),
-    });
+    const payloadJson = JSON.stringify(batch.payload);
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      let res: Response | undefined;
+      let networkErr: unknown;
+      try {
+        res = await fetchImpl(importUrl, {
+          method: "POST",
+          headers,
+          body: payloadJson,
+        });
+      } catch (err) {
+        networkErr = err;
+      }
 
-    if (!res.ok) {
+      if (res?.ok) {
+        break;
+      }
+
+      const retryable =
+        networkErr !== undefined || (res !== undefined && RETRYABLE_HTTP_STATUSES.has(res.status));
+      if (retryable && attempt < maxRetries) {
+        const retryAfterMs = res
+          ? parseRetryAfterMs(res.headers?.get("retry-after") ?? null)
+          : null;
+        const backoffMs = Math.min(MAX_DELAY_MS, retryBaseMs * 2 ** attempt);
+        const jitterMs =
+          retryAfterMs === null && useRandomJitter ? Math.floor(Math.random() * 250) : 0;
+        const waitMs = Math.min(MAX_DELAY_MS, (retryAfterMs ?? backoffMs) + jitterMs);
+        const reason = networkErr
+          ? networkErr instanceof Error
+            ? networkErr.message
+            : String(networkErr)
+          : `HTTP ${res?.status ?? "unknown"}`;
+        warn(
+          `[retry] Batch ${batch.index} (${batch.kind}, ${batch.recordCount} records) hit ${reason}; retrying attempt ${attempt + 1}/${maxRetries} in ${waitMs}ms`,
+        );
+        await sleepImpl(waitMs);
+        continue;
+      }
+
+      if (networkErr !== undefined) {
+        const msg = networkErr instanceof Error ? networkErr.message : String(networkErr);
+        throw new Error(
+          `Batch ${batch.index} (${batch.kind}, ${batch.recordCount} records) failed with network error: ${msg}`,
+        );
+      }
+
+      if (!res) {
+        throw new Error(
+          `Batch ${batch.index} (${batch.kind}, ${batch.recordCount} records) failed with empty response`,
+        );
+      }
+
       let bodyText = "";
       try {
         bodyText = (await res.text()).slice(0, 500);
@@ -1496,7 +1626,22 @@ export async function runMigration(
     completedSet.add(batch.index);
     uploadedBatches += 1;
     uploadedRecords += batch.recordCount;
+    processedPending += 1;
     await persistState();
+
+    const isLastPending = processedPending >= pendingBatchCount;
+    const nextBatch = batches[batch.index + 1];
+    const kindFinished = nextBatch === undefined || nextBatch.kind !== batch.kind;
+    if (uploadedBatches % 25 === 0 || kindFinished || lastLoggedKind !== batch.kind) {
+      lastLoggedKind = batch.kind;
+      warn(
+        `[progress] ${completedSet.size}/${batches.length} batches (${batch.kind}, ${uploadedRecords} records uploaded this run)`,
+      );
+    }
+
+    if (delayMs > 0 && !isLastPending) {
+      await sleepImpl(delayMs);
+    }
   }
 
   if (batches.length === 0) {

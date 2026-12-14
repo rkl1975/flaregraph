@@ -2,6 +2,11 @@ import type { AppEnv } from "../types/env";
 
 export const DEFAULT_SCHEDULED_COMMUNITIES_MAX_GROUPS = 5;
 export const MAX_SCHEDULED_COMMUNITIES_GROUPS = 25;
+export const DEFAULT_VECTOR_CAPACITY_LIMIT = 20_000_000;
+export const VECTOR_CAPACITY_WARNING_RATIO = 0.8;
+export const DEFAULT_VECTOR_CAPACITY_WARNING_THRESHOLD = Math.ceil(
+  DEFAULT_VECTOR_CAPACITY_LIMIT * VECTOR_CAPACITY_WARNING_RATIO,
+);
 
 export interface ParseEnvIntOptions {
   defaultValue: number;
@@ -12,6 +17,11 @@ export interface ParseEnvIntOptions {
 export interface ScheduledCommunitiesConfig {
   enabled: boolean;
   maxGroups: number;
+}
+
+export interface VectorCapacityConfig {
+  limit: number;
+  warningThreshold: number;
 }
 
 export function parseEnvBoolean(raw: string | undefined, defaultValue = false): boolean {
@@ -56,5 +66,18 @@ export function readScheduledCommunitiesConfig(
       min: 1,
       max: MAX_SCHEDULED_COMMUNITIES_GROUPS,
     }),
+  };
+}
+
+export function readVectorCapacityConfig(
+  env: Partial<Pick<AppEnv, "VECTOR_CAPACITY_LIMIT">>,
+): VectorCapacityConfig {
+  const limit = parseEnvInt(env.VECTOR_CAPACITY_LIMIT, {
+    defaultValue: DEFAULT_VECTOR_CAPACITY_LIMIT,
+    min: 1,
+  });
+  return {
+    limit,
+    warningThreshold: Math.ceil(limit * VECTOR_CAPACITY_WARNING_RATIO),
   };
 }

@@ -8,6 +8,7 @@ import {
   parseCliArgs,
   parseFalkorQueryRows,
   parseJsonlDataset,
+  parseRetryAfterMs,
   type RawSourceExport,
   runMigration,
   serializeJsonlDataset,
@@ -40,8 +41,52 @@ describe("scripts/migrate-from-orbstack.ts: CLI, normalization, batching & check
       expect(opts.groupIdExplicit).toBe(false);
       expect(opts.checkpointPath).toBe("orbstack-export.jsonl");
       expect(opts.batchSize).toBe(50);
+      expect(opts.delayMs).toBe(0);
+      expect(opts.maxRetries).toBe(5);
+      expect(opts.retryBaseMs).toBe(1000);
       expect(opts.dryRun).toBe(false);
       expect(opts.resume).toBe(false);
+    });
+
+    it("parses and validates --delay-ms, --max-retries, and --retry-base-ms", () => {
+      const opts = parseCliArgs([
+        "--source",
+        "neo4j",
+        "--uri",
+        "bolt://localhost:7687",
+        "--dry-run",
+        "--delay-ms",
+        "250",
+        "--max-retries=8",
+        "--retry-base-ms",
+        "2000",
+      ]);
+
+      expect(opts.delayMs).toBe(250);
+      expect(opts.maxRetries).toBe(8);
+      expect(opts.retryBaseMs).toBe(2000);
+
+      for (const badArgs of [
+        ["--delay-ms", "-1"],
+        ["--delay-ms", "60001"],
+        ["--delay-ms", "1.5"],
+        ["--max-retries", "-1"],
+        ["--max-retries", "21"],
+        ["--max-retries", "abc"],
+        ["--retry-base-ms", "-5"],
+        ["--retry-base-ms", "60001"],
+      ]) {
+        expect(() =>
+          parseCliArgs([
+            "--source",
+            "neo4j",
+            "--uri",
+            "bolt://localhost:7687",
+            "--dry-run",
+            ...badArgs,
+          ]),
+        ).toThrow(CliValidationError);
+      }
     });
 
     it("supports inline = flags, env fallbacks, and dry-run without target/api-key", () => {
@@ -504,6 +549,8 @@ describe("scripts/migrate-from-orbstack.ts: CLI, normalization, batching & check
         "resume-test.jsonl",
         "--batch-size",
         "1",
+        "--max-retries",
+        "0",
       ];
 
       // Total batches with batch-size=1: 1 episode + 2 entities + 1 mention + 1 edge = 5 batches (indices 0..4)
@@ -645,6 +692,240 @@ describe("scripts/migrate-from-orbstack.ts: CLI, normalization, batching & check
       ]);
 
       await expect(runMigration(opts, { storage })).rejects.toThrow(CliValidationError);
+    });
+  });
+
+  describe("throttling, retry & backoff", () => {
+    function buildTwoBatchRawExport(): RawSourceExport {
+      return {
+        episodes: [
+          {
+            uuid: "11111111-1111-4111-8111-111111111111",
+            group_id: "g1",
+            name: "Ep 1",
+            source: "text",
+            content: "Alice joined Acme",
+            reference_time: "2026-04-01T00:00:00.000Z",
+            created_at: "2026-04-01T00:00:01.000Z",
+          },
+        ],
+        entities: [
+          {
+            uuid: "22222222-2222-4222-8222-222222222222",
+            group_id: "g1",
+            name: "Alice",
+            labels: ["Person"],
+            summary: "Engineer",
+            created_at: "2026-04-01T00:00:02.000Z",
+          },
+        ],
+        episode_entities: [],
+        edges: [],
+      };
+    }
+
+    it("parses numeric and HTTP-date Retry-After headers", () => {
+      expect(parseRetryAfterMs("3", 1_000_000)).toBe(3000);
+      expect(parseRetryAfterMs("120", 1_000_000)).toBe(60_000);
+      expect(
+        parseRetryAfterMs("Wed, 01 Apr 2026 00:00:05 GMT", Date.parse("2026-04-01T00:00:00.000Z")),
+      ).toBe(5000);
+      expect(parseRetryAfterMs("not-a-date", 1_000_000)).toBeNull();
+      expect(parseRetryAfterMs(null, 1_000_000)).toBeNull();
+    });
+
+    it("retries HTTP 429 (honoring Retry-After) and HTTP 502 (exponential backoff)", async () => {
+      const { storage, files } = createMemoryStorage();
+      const sleeps: number[] = [];
+      const warns: string[] = [];
+      let call = 0;
+
+      const opts = parseCliArgs([
+        "--source",
+        "neo4j",
+        "--uri",
+        "bolt://localhost:7687",
+        "--target",
+        "https://graphiti.example.workers.dev",
+        "--api-key",
+        "fg_key_secret",
+        "--checkpoint",
+        "retry-ok.jsonl",
+        "--max-retries",
+        "3",
+        "--retry-base-ms",
+        "500",
+      ]);
+
+      const result = await runMigration(opts, {
+        storage,
+        sourceFactory: async () => ({ exportAll: async () => buildTwoBatchRawExport() }),
+        sleepImpl: async (ms) => {
+          sleeps.push(ms);
+        },
+        warn: (line) => warns.push(line),
+        fetchImpl: (async () => {
+          call += 1;
+          if (call === 1) {
+            return new Response("rate limited", { status: 429, headers: { "Retry-After": "3" } });
+          }
+          if (call === 3) {
+            return new Response(JSON.stringify({ error: "provider_request_failed" }), {
+              status: 502,
+            });
+          }
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }) as typeof fetch,
+        log: () => {},
+      });
+
+      expect(result.uploadedBatches).toBe(2);
+      expect(call).toBe(4);
+      expect(sleeps).toEqual([3000, 500]);
+      expect(warns.some((w) => w.includes("[retry] Batch 0") && w.includes("HTTP 429"))).toBe(true);
+      expect(warns.some((w) => w.includes("[retry] Batch 1") && w.includes("HTTP 502"))).toBe(true);
+
+      const finalState = JSON.parse(
+        files.get(getCheckpointStatePath("retry-ok.jsonl")) ?? "{}",
+      ) as MigrationCheckpointState;
+      expect(finalState.completed_batch_indices).toEqual([0, 1]);
+    });
+
+    it("retries transient network errors and applies --delay-ms only between batches", async () => {
+      const { storage } = createMemoryStorage();
+      const sleeps: number[] = [];
+      let call = 0;
+
+      const opts = parseCliArgs([
+        "--source",
+        "neo4j",
+        "--uri",
+        "bolt://localhost:7687",
+        "--target",
+        "https://graphiti.example.workers.dev",
+        "--api-key",
+        "fg_key_secret",
+        "--checkpoint",
+        "delay-net.jsonl",
+        "--delay-ms",
+        "150",
+        "--max-retries",
+        "2",
+        "--retry-base-ms",
+        "200",
+      ]);
+
+      const result = await runMigration(opts, {
+        storage,
+        sourceFactory: async () => ({ exportAll: async () => buildTwoBatchRawExport() }),
+        sleepImpl: async (ms) => {
+          sleeps.push(ms);
+        },
+        warn: () => {},
+        fetchImpl: (async () => {
+          call += 1;
+          if (call === 1) {
+            throw new Error("socket hang up");
+          }
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }) as typeof fetch,
+        log: () => {},
+      });
+
+      expect(result.uploadedBatches).toBe(2);
+      // 1 retry sleep (200ms) for batch 0, then 1 inter-batch delay (150ms), and NO sleep after batch 1.
+      expect(sleeps).toEqual([200, 150]);
+    });
+
+    it("does not retry non-retryable HTTP 400/403 errors", async () => {
+      const { storage } = createMemoryStorage();
+      const sleeps: number[] = [];
+      let call = 0;
+
+      const opts = parseCliArgs([
+        "--source",
+        "neo4j",
+        "--uri",
+        "bolt://localhost:7687",
+        "--target",
+        "https://graphiti.example.workers.dev",
+        "--api-key",
+        "fg_key_secret",
+        "--checkpoint",
+        "no-retry-403.jsonl",
+        "--max-retries",
+        "5",
+      ]);
+
+      await expect(
+        runMigration(opts, {
+          storage,
+          sourceFactory: async () => ({ exportAll: async () => buildTwoBatchRawExport() }),
+          sleepImpl: async (ms) => {
+            sleeps.push(ms);
+          },
+          warn: () => {},
+          fetchImpl: (async () => {
+            call += 1;
+            return new Response("forbidden", { status: 403 });
+          }) as typeof fetch,
+          log: () => {},
+        }),
+      ).rejects.toThrow(/Batch 0 \(episodes, 1 records\) failed with HTTP 403/);
+
+      expect(call).toBe(1);
+      expect(sleeps).toEqual([]);
+    });
+
+    it("throws after exhausting maxRetries while keeping completed prior batches in state", async () => {
+      const { storage, files } = createMemoryStorage();
+      const sleeps: number[] = [];
+      let call = 0;
+
+      const opts = parseCliArgs([
+        "--source",
+        "neo4j",
+        "--uri",
+        "bolt://localhost:7687",
+        "--target",
+        "https://graphiti.example.workers.dev",
+        "--api-key",
+        "fg_key_secret",
+        "--checkpoint",
+        "exhaust.jsonl",
+        "--max-retries",
+        "2",
+        "--retry-base-ms",
+        "100",
+      ]);
+
+      await expect(
+        runMigration(opts, {
+          storage,
+          sourceFactory: async () => ({ exportAll: async () => buildTwoBatchRawExport() }),
+          sleepImpl: async (ms) => {
+            sleeps.push(ms);
+          },
+          warn: () => {},
+          fetchImpl: (async () => {
+            call += 1;
+            if (call === 1) {
+              return new Response(JSON.stringify({ ok: true }), { status: 200 });
+            }
+            return new Response("upstream throttled", { status: 502 });
+          }) as typeof fetch,
+          log: () => {},
+        }),
+      ).rejects.toThrow(/Batch 1 \(entities, 1 records\) failed with HTTP 502/);
+
+      // 1 call for batch 0 + 3 attempts (initial + 2 retries) for batch 1
+      expect(call).toBe(4);
+      expect(sleeps).toEqual([100, 200]);
+
+      const state = JSON.parse(
+        files.get(getCheckpointStatePath("exhaust.jsonl")) ?? "{}",
+      ) as MigrationCheckpointState;
+      expect(state.completed_batch_indices).toEqual([0]);
     });
   });
 });

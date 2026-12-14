@@ -132,7 +132,7 @@ Common HTTP status codes (allowlisted extra fields such as `issues`, `hint`, `va
 | Method & Path | Auth Scope | Description |
 | :--- | :--- | :--- |
 | `GET /health` | None | Liveness probe. Returns `200 {"status":"ok"}`. |
-| `GET /v1/status` | `read` or `admin` | Returns tenant D1 counts, `registered_groups`, active AI providers, `vector_capacity_warning` (`true` at `>= 5208`, 80% of 6,510 Free Tier vectors), and `vector_count` (`admin` / `bootstrap` only). Optional `?tenant_id=<id>` for `bootstrap`. |
+| `GET /v1/status` | `read` or `admin` | Returns tenant D1 counts, `registered_groups`, active AI providers, `vector_capacity_warning` (`true` at `>= 80%` of `VECTOR_CAPACITY_LIMIT`, default `20,000,000` -> warns at `16,000,000`), and `vector_count` (`admin` / `bootstrap` only). Optional `?tenant_id=<id>` for `bootstrap`. |
 
 ### Groups Registry
 

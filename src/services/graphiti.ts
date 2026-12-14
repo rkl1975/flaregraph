@@ -3,7 +3,6 @@ export {
   type CreateKeyResult,
   createKeyService,
   createTenantService,
-  FREE_TIER_VECTOR_LIMIT,
   type GetStatusResult,
   getStatusService,
   type ListDlqResult,
@@ -15,8 +14,6 @@ export {
   revokeKeyService,
   type StatusCounts,
   type StatusProviderSummary,
-  VECTOR_CAPACITY_WARNING_RATIO,
-  VECTOR_CAPACITY_WARNING_THRESHOLD,
 } from "./admin";
 export {
   type ClearGraphImpact,
