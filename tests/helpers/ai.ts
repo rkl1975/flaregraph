@@ -11,8 +11,6 @@ import type { ExtractionProvider, ExtractStructuredParams } from "../../src/ai/e
 import { type AIProviderBundle, createMockAIProviders } from "../../src/ai/provider";
 import { makeDeterministicVector } from "./vectors";
 
-export type { AIProviderBundle };
-
 export interface MockEmbeddingProviderOptions {
   providerName?: string;
   model?: string;

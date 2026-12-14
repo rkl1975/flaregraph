@@ -5,8 +5,6 @@ import type {
   WorkflowStepLike,
 } from "../../src/types/workflows";
 
-export type { AddEpisodeParams, BuildCommunitiesParams, ReembedGraphParams, WorkflowStepLike };
-
 export interface RecordedWorkflowStep {
   name: string;
   result: unknown;
@@ -56,7 +54,7 @@ export interface StubWorkflowBinding<TParams> {
  * Creates a deterministic in-memory Cloudflare `Workflow<TParams>` stub that records
  * every `create()` invocation.
  */
-export function createStubWorkflow<TParams>(
+function createStubWorkflow<TParams>(
   options: StubWorkflowOptions<TParams> = {},
 ): StubWorkflowBinding<TParams> {
   const idPrefix = options.idPrefix ?? "wf";

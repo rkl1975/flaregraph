@@ -1,7 +1,5 @@
 import type { AuthContext, Scope } from "../../src/auth/keys";
 
-export type { AuthContext, Scope };
-
 export interface MakeApiKeyAuthOptions {
   tenantId?: string;
   keyId?: string;
