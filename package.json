@@ -40,22 +40,24 @@
     "bootstrap:worktree": "bash scripts/bootstrap-worktree.sh",
     "doctor": "bash scripts/doctor.sh",
     "setup": "bash scripts/setup-dev.sh",
-    "heartbeat": "bash scripts/heartbeat.sh"
+    "heartbeat": "bash scripts/heartbeat.sh",
+    "deps:check": "node scripts/update-deps.mjs",
+    "deps:update": "node scripts/update-deps.mjs --apply"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@typesafe-ai/sdk": "^0.7.0",
-    "hono": "^5.0.1",
+    "hono": "^5.0.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.10",
+    "@biomejs/biome": "^2.6.11",
     "@cloudflare/vitest-plugin": "^1.11.3",
-    "@cloudflare/workers-types": "^5.20261203.1",
+    "@cloudflare/workers-types": "^5.20261210.1",
     "@types/node": "^26.6.12",
     "ioredis": "^6.1.1",
     "neo4j-driver": "^6.3.2",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2",
     "wrangler": "^4.173.1"
