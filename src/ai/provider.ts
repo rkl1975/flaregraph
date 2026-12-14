@@ -33,8 +33,7 @@ export interface ResolveAIProvidersOverrides {
 }
 
 export type TestAIProvidersHook =
-  | Partial<AIProviderBundle>
-  | ((env: AppEnv) => Partial<AIProviderBundle>);
+  Partial<AIProviderBundle> | ((env: AppEnv) => Partial<AIProviderBundle>);
 
 let globalTestAIProvidersHook: TestAIProvidersHook | null = null;
 
