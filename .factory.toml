@@ -33,7 +33,6 @@ extra_protected_paths = [
 [holdouts]
 enabled = false
 
-[models]
-story_worker = "inherit"
-fixer = "inherit"
-reviewer = "inherit"
+# Model, provider, reasoning effort, and backup selections inherit from
+# ~/.config/software-factory/models.toml (or $SFA_MODELS_CONFIG).
+# Add [models] or [stages.<name>] overrides here only when this repo needs them.
