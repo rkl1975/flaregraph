@@ -45,7 +45,7 @@ npm run deploy:local    # Deploy Worker using gitignored wrangler.local.jsonc
 - `src/vector/`: Shared 768-dim vector constants (`constants.ts`), Vectorize client (`client.ts`), and offline `MockVectorize` (`mock.ts`).
 
 ### `tests/`, `migrations/`, `scripts/`, `docs/`
-- `tests/`: Domain-aligned offline Vitest suite (`ai/`, `config/`, `db/`, `e2e/`, `graph/`, `helpers/`, `mcp/`, `observability/`, `routes/`, `search/`, `security/`, `tooling/`, `vector/`, `workflows/`, plus [`tests/README.md`](tests/README.md)) split into Node `unit` and Miniflare `workers` projects.
+- `tests/`: Domain-aligned offline Vitest suite (`ai/`, `config/`, `db/`, `e2e/`, `graph/`, `helpers/`, `mcp/`, `observability/`, `routes/`, `search/`, `security/`, `services/`, `tooling/`, `vector/`, `workflows/`, plus [`tests/README.md`](tests/README.md)) split into Node `unit` and Miniflare `workers` projects.
 - `migrations/`: Forward-only D1 SQL migrations (`0001_initial.sql` through `0004_query_indexes.sql`) plus raw-byte SHA-256 lockfile `migrations/CHECKSUMS`.
 - `scripts/`: `lint-invariants.py` (`invariants/`), `check-licenses.py`, `verify.mjs`, `tenant-global-allowlist.txt`, `test_*.py` stdlib suites, and `smoke-test.sh`.
 - `docs/`: `architecture-and-design.md`, `client-integration.md` (external MCP/CI setup), `reference/api-and-mcp.md`, `reference/schema.md`, `runbooks/01-setup.md`, `runbooks/03-cloudflare-deploy-and-troubleshooting.md`, and `adr/0001..0009` (immutable accepted ADRs).
