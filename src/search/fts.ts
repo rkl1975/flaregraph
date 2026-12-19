@@ -14,7 +14,10 @@ const PURE_UNDERSCORE_PATTERN = /^_+$/;
 
 export function normalizeIsoTimestampForComparison(value: string): string {
   const parsedMs = Date.parse(value);
-  return Number.isFinite(parsedMs) ? new Date(parsedMs).toISOString() : value;
+  if (!Number.isFinite(parsedMs)) {
+    throw new AuthError(400, "invalid_input", "Temporal filter must be a valid ISO-8601 timestamp");
+  }
+  return new Date(parsedMs).toISOString();
 }
 
 export interface EntityFtsHit extends EntityRecord {

@@ -216,6 +216,12 @@ describe("src/search/fts + src/search/traversal: FTS5 sanitizer, BM25 search, an
       });
       expect(sinceInstant.map((r) => r.uuid)).toEqual(["a-edge-active"]);
 
+      const basicOffsetAtSameInstant = await searchEdgesFts(testEnv.DB, authA, {
+        query: "quantum",
+        validAt: "2026-06-01T03:00:00+0300",
+      });
+      expect(basicOffsetAtSameInstant.map((r) => r.uuid)).toEqual(["a-edge-active"]);
+
       const invalidatedByInstant = await searchEdgesFts(testEnv.DB, authA, {
         query: "quantum",
         invalidAt: "2026-01-14T23:30:00-02:00",
