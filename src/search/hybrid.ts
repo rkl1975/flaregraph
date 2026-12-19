@@ -6,6 +6,7 @@ import {
   type EdgeFtsHit,
   type EntityFtsHit,
   type EntityRecord,
+  normalizeIsoTimestampForComparison,
   searchEdgesFts,
   searchEntitiesFts,
 } from "./fts";
@@ -208,13 +209,13 @@ async function hydrateFilteredEdges(
     }
 
     if (filters.validAt !== undefined && filters.validAt.length > 0) {
-      conditions.push("valid_at IS NOT NULL AND valid_at >= ?");
-      bindings.push(filters.validAt);
+      conditions.push("valid_at IS NOT NULL AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_at) >= ?");
+      bindings.push(normalizeIsoTimestampForComparison(filters.validAt));
     }
 
     if (filters.invalidAt !== undefined && filters.invalidAt.length > 0) {
-      conditions.push("invalid_at IS NOT NULL AND invalid_at <= ?");
-      bindings.push(filters.invalidAt);
+      conditions.push("invalid_at IS NOT NULL AND strftime('%Y-%m-%dT%H:%M:%fZ', invalid_at) <= ?");
+      bindings.push(normalizeIsoTimestampForComparison(filters.invalidAt));
     }
 
     const sql = `
