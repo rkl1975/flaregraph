@@ -12,6 +12,11 @@ const FTS5_OPERATOR_KEYWORDS = new Set(["AND", "OR", "NOT", "NEAR"]);
 const TOKEN_PATTERN = /[\p{L}\p{N}_]+/gu;
 const PURE_UNDERSCORE_PATTERN = /^_+$/;
 
+export function normalizeIsoTimestampForComparison(value: string): string {
+  const parsedMs = Date.parse(value);
+  return Number.isFinite(parsedMs) ? new Date(parsedMs).toISOString() : value;
+}
+
 export interface EntityFtsHit extends EntityRecord {
   bm25_score: number;
 }
@@ -211,13 +216,15 @@ export async function searchEdgesFts(
   }
 
   if (params.validAt !== undefined && params.validAt.length > 0) {
-    conditions.push("ed.valid_at IS NOT NULL AND ed.valid_at >= ?");
-    bindings.push(params.validAt);
+    conditions.push("ed.valid_at IS NOT NULL AND strftime('%Y-%m-%dT%H:%M:%fZ', ed.valid_at) >= ?");
+    bindings.push(normalizeIsoTimestampForComparison(params.validAt));
   }
 
   if (params.invalidAt !== undefined && params.invalidAt.length > 0) {
-    conditions.push("ed.invalid_at IS NOT NULL AND ed.invalid_at <= ?");
-    bindings.push(params.invalidAt);
+    conditions.push(
+      "ed.invalid_at IS NOT NULL AND strftime('%Y-%m-%dT%H:%M:%fZ', ed.invalid_at) <= ?",
+    );
+    bindings.push(normalizeIsoTimestampForComparison(params.invalidAt));
   }
 
   bindings.push(limit);

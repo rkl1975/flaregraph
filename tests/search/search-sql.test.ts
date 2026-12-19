@@ -120,6 +120,17 @@ describe("src/search/fts + src/search/traversal: FTS5 sanitizer, BM25 search, an
         validAt: "2025-01-01T00:00:00.000Z",
         invalidAt: "2026-01-15T00:00:00.000Z",
       });
+      await insertEdge(testEnv.DB, {
+        tenantId: tenantA,
+        uuid: "a-edge-offset-valid",
+        groupId: "group-1",
+        sourceNodeUuid: "a-ent-1",
+        targetNodeUuid: "a-ent-2",
+        name: "OFFSET_FUNDS",
+        fact: "offsetchronology funding stored with a timezone offset",
+        validAt: "2026-06-01T10:00:00+02:00",
+        invalidAt: null,
+      });
     });
 
     it("prevents cross-tenant LIMIT 1 starvation on entities_fts and edges_fts", async () => {
@@ -196,6 +207,26 @@ describe("src/search/fts + src/search/traversal: FTS5 sanitizer, BM25 search, an
         invalidAt: "2026-02-01T00:00:00.000Z",
       });
       expect(invalidatedByFeb.map((r) => r.uuid)).toEqual(["a-edge-inactive"]);
+    });
+
+    it("compares bi-temporal filters as instants when inputs use timezone offsets", async () => {
+      const sinceInstant = await searchEdgesFts(testEnv.DB, authA, {
+        query: "quantum",
+        validAt: "2026-06-01T02:00:00+03:00",
+      });
+      expect(sinceInstant.map((r) => r.uuid)).toEqual(["a-edge-active"]);
+
+      const invalidatedByInstant = await searchEdgesFts(testEnv.DB, authA, {
+        query: "quantum",
+        invalidAt: "2026-01-14T23:30:00-02:00",
+      });
+      expect(invalidatedByInstant.map((r) => r.uuid)).toEqual(["a-edge-inactive"]);
+
+      const offsetStoredBeforeFilter = await searchEdgesFts(testEnv.DB, authA, {
+        query: "offsetchronology",
+        validAt: "2026-06-01T09:00:00.000Z",
+      });
+      expect(offsetStoredBeforeFilter).toEqual([]);
     });
   });
 

@@ -447,6 +447,22 @@ describe("src/search/hybrid: RRF hybrid search (searchMemoryFacts & searchNodes)
       expect(invalidatedByMarch.map((f) => f.uuid)).toEqual(["edge-filt-expired"]);
     });
 
+    it("hydrates Vectorize-only hits with timezone-offset bi-temporal filters by instant", async () => {
+      const sinceInstant = await searchMemoryFacts(
+        { db: testEnv.DB, vectorize, embedding },
+        authAGroup1,
+        { query: "filterprobe", validAt: "2026-06-01T02:00:00+03:00" },
+      );
+      expect(sinceInstant.map((f) => f.uuid)).toEqual(["edge-filt-active"]);
+
+      const invalidatedByInstant = await searchMemoryFacts(
+        { db: testEnv.DB, vectorize, embedding },
+        authAGroup1,
+        { query: "filterprobe", invalidAt: "2026-01-31T23:30:00-02:00" },
+      );
+      expect(invalidatedByInstant.map((f) => f.uuid)).toEqual(["edge-filt-expired"]);
+    });
+
     it("breaks exact RRF score ties deterministically by uuid ASC", async () => {
       const tiedFacts = await searchMemoryFacts(
         { db: testEnv.DB, vectorize, embedding },
