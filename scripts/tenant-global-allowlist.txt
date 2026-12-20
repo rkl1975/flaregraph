@@ -14,9 +14,6 @@
 # src/security/confirm-token.ts: Expired confirm_tokens cleanup sweep across tenants
 6669c76b3dbcdc58f0a6fc75427bcc9fc9bdee24730bf2e0c2e060fd3b5bee22
 
-# src/search/traversal.ts: Recursive CTE graph traversal (scoped via buildEdgeFilter e.tenant_id = ?)
-74504bcf98b8ff4ba66cb67f76b03a3a6f7c382fbc01bb513fe1db5c4926e511
-
 # src/services/graphiti.ts: importRecordsService uuid/group_id lookup (table union entities|edges|communities, WHERE tenant_id = ?)
 8836b36d1a589e50b23937ed8333424e5b2b7796b65547d09f96047e9619ecc6
 

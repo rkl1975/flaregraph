@@ -8,7 +8,7 @@ AI coding agents and assistants forget everything when a chat ends, when context
 
 Whenever an agent saves a note, architectural decision, or preference, FlareGraph automatically extracts the people, projects, tools, and relationships into a knowledge graph. Unlike a flat vector database, FlareGraph tracks **when** each fact became true and **when** it was replaced by a newer decision, so your agents always get current context without losing history.
 
-Under the hood, FlareGraph is a 100% Cloudflare-native TypeScript port of [`getzep/graphiti`](https://github.com/getzep/graphiti) built on **Cloudflare Workers**, **Hono**, **D1** (SQLite + FTS5 + recursive CTEs), **768-dim Vectorize**, **Cloudflare Queues**, **Cloudflare Workflows**, and a **3-slot pluggable AI layer**, exposed via a unified **Stateless Streamable HTTP MCP (`/mcp`) + REST (`/v1/*`)** control plane.
+Under the hood, FlareGraph is a 100% Cloudflare-native TypeScript port of [`getzep/graphiti`](https://github.com/getzep/graphiti) built on **Cloudflare Workers**, **Hono**, **D1** (SQLite + FTS5 + iterative BFS), **768-dim Vectorize**, **Cloudflare Queues**, **Cloudflare Workflows**, and a **3-slot pluggable AI layer**, exposed via a unified **Stateless Streamable HTTP MCP (`/mcp`) + REST (`/v1/*`)** control plane.
 
 Designed for **Cloudflare Workers Paid ($5/month)** (zero local Docker/OrbStack RAM, zero exposed DB ports, and 30s per-invocation CPU headroom for MCP/Zod + durable Workflows).
 
@@ -17,7 +17,7 @@ Designed for **Cloudflare Workers Paid ($5/month)** (zero local Docker/OrbStack 
 ## Highlights
 
 - **Bi-Temporal Knowledge Graph (D1):** Tracks `valid_at`, `invalid_at`, `created_at`, and `expired_at` across episodes, entities, fact edges, communities, and sagas with out-of-order historical safety.
-- **Hybrid Search + RRF:** Combines 768-dim Vectorize semantic search, sanitized D1 FTS5 BM25 keyword search, and cycle-safe `WITH RECURSIVE` graph traversal via Reciprocal Rank Fusion (plus optional BGE/MMR reranking).
+- **Hybrid Search + RRF:** Combines 768-dim Vectorize semantic search, sanitized D1 FTS5 BM25 keyword search, and iterative level-wise BFS graph traversal with global deduplication via Reciprocal Rank Fusion (plus optional BGE/MMR reranking).
 - **Queue-Buffered Durable Workflows:** Buffers 250+ message bursts through Cloudflare Queues (`flaregraph-ingest` + DLQ) into idempotent `AddEpisodeWorkflow`, `BuildCommunitiesWorkflow`, and `ReembedGraphWorkflow` pipelines with a D1 `ingestion_dlq`.
 - **3-Slot Pluggable AI:** Independently configure `ExtractionProvider` (`gemini-3.5-flash-lite`), `EmbeddingProvider` (strictly 768-dim, `gemini-embedding-001`), and `DecisionProvider` (`gemini-decision-1`), with Cloudflare Workers AI, OpenAI, Jev, and SSRF-allowlisted `openai-compat` backends.
 - **Multi-Tenant Security & Hygiene:** Strict `tenant_id` + `group_id` isolation, optional `groups` registry (`400 unknown_group`), deterministic secret rejection (`400 secret_detected`), keyed `HMAC-SHA256` API keys (`fg_...`), multi-agent attribution (`created_by_key_id` + `agent_id`), Cloudflare Access RS256 verification, and two-phase `confirm_token` destructive guardrails.
@@ -35,7 +35,7 @@ Designed for **Cloudflare Workers Paid ($5/month)** (zero local Docker/OrbStack 
 | **Burst Ingestion & Durability** | Cloudflare Queues (250+ bursts) -> step-retried Cloudflare Workflows -> replayable D1 DLQ | In-process async ingestion; caller manages queuing and retries |
 | **AI Cost Control** | 3 independent AI slots (Extraction, 768-dim Embeddings, 0-output-token Decisions) + deterministic-first entity resolution | LLM calls coupled across extraction and resolution |
 | **Autonomous Agent Guardrails** | Blocks leaked secrets (`400 secret_detected`) + two-phase `dry_run` -> `confirm_token` deletes | Application-level responsibility |
-| **Graph Traversal Depth** | Cycle-safe recursive CTEs up to **3 hops** (parity with upstream `MAX_SEARCH_DEPTH = 3`) | BFS up to **3 hops** (`MAX_SEARCH_DEPTH = 3`) |
+| **Graph Traversal Depth** | Iterative level-wise BFS with global deduplication up to **3 hops** (parity with upstream `MAX_SEARCH_DEPTH = 3`) | BFS up to **3 hops** (`MAX_SEARCH_DEPTH = 3`) |
 
 > **When upstream Graphiti still wins:** Multi-million-node graph analytics requiring native Cypher queries directly in Neo4j/FalkorDB.
 
@@ -76,7 +76,7 @@ flowchart LR
    Cloudflare Access + Worker (Hono + Auth + Ingest Hygiene)
      |-- /v1/episodes, /batch, add_memory --> Cloudflare Queue --> AddEpisodeWorkflow
      |-- /v1/communities/build, /reembed  --> BuildCommunities / ReembedGraph Workflows
-     |-- /v1/search/*, /v1/triplets, /mcp --> D1 (SQLite + FTS5 + CTE) + Vectorize (768-dim)
+     |-- /v1/search/*, /v1/triplets, /mcp --> D1 (SQLite + FTS5 + BFS) + Vectorize (768-dim)
      '-- 3-Slot Pluggable AI              --> Gemini / Workers AI / OpenAI / Jev / Compat
 ```
 

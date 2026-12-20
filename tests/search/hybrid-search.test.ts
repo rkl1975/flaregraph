@@ -658,5 +658,43 @@ describe("src/search/hybrid: RRF hybrid search (searchMemoryFacts & searchNodes)
       );
       expect(threeFacts).toHaveLength(3);
     });
+
+    it("handles 50 group_ids + 50 edge_types simultaneously in searchMemoryFacts and searchNodes (including Vectorize-only hydration)", async () => {
+      const fiftyGroups = Array.from({ length: 50 }, (_, idx) =>
+        idx === 0 ? "group-1" : `extra-group-${idx}`,
+      );
+      const fiftyEdgeTypes = Array.from({ length: 50 }, (_, idx) =>
+        idx === 0 ? "ACTIVE_TYPE" : idx === 1 ? "NEAR_LINK" : `EXTRA_TYPE_${idx}`,
+      );
+
+      // filterprobe has Vectorize-only hits (no lexical overlap), exercising hydrateFilteredEdges
+      const hydratedFacts = await searchMemoryFacts(
+        { db: testEnv.DB, vectorize, embedding },
+        authA,
+        {
+          query: "filterprobe",
+          groupIds: fiftyGroups,
+          edgeTypes: fiftyEdgeTypes,
+          onlyActive: true,
+          centerNodeUuid: "ent-center",
+          maxHops: 2,
+        },
+      );
+      expect(hydratedFacts.map((f) => f.uuid)).toEqual(["edge-filt-active"]);
+
+      // phoenix hits ent-sem-only via Vectorize-only hydration (hydrateFilteredEntities) + traversal
+      const hydratedNodes = await searchNodes({ db: testEnv.DB, vectorize, embedding }, authA, {
+        query: "phoenix",
+        groupIds: fiftyGroups,
+        edgeTypes: fiftyEdgeTypes,
+        centerNodeUuid: "ent-center",
+        maxHops: 2,
+      });
+      expect(hydratedNodes.map((n) => n.uuid)).toEqual([
+        "ent-dual",
+        "ent-bm25-only",
+        "ent-sem-only",
+      ]);
+    });
   });
 });

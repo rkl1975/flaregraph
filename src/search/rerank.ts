@@ -135,21 +135,56 @@ export async function rerankWithCrossEncoder<T extends { score: number; uuid: st
     }
   }
 
-  const scored: T[] = [];
-  const unscored: T[] = [];
+  if (scoreByIndex.size === 0) {
+    return [...bounded, ...tail];
+  }
+
+  if (scoreByIndex.size === bounded.length) {
+    const scored: T[] = [];
+    for (let idx = 0; idx < bounded.length; idx++) {
+      const item = bounded[idx];
+      const ceScore = scoreByIndex.get(idx);
+      if (!item || ceScore === undefined) continue;
+      scored.push({ ...item, score: ceScore });
+    }
+    scored.sort(compareScoredDescUuidAsc);
+    return [...scored, ...tail];
+  }
+
+  const scoredEntries: Array<{ item: T; ceScore: number }> = [];
+  const unscoredItems: T[] = [];
   for (let idx = 0; idx < bounded.length; idx++) {
     const item = bounded[idx];
     if (!item) continue;
     const ceScore = scoreByIndex.get(idx);
     if (ceScore !== undefined) {
-      scored.push({ ...item, score: ceScore });
+      scoredEntries.push({ item, ceScore });
     } else {
-      unscored.push({ ...item });
+      unscoredItems.push(item);
     }
   }
 
-  scored.sort(compareScoredDescUuidAsc);
-  return [...scored, ...unscored, ...tail];
+  scoredEntries.sort((a, b) => {
+    if (b.ceScore !== a.ceScore) {
+      return b.ceScore - a.ceScore;
+    }
+    return a.item.uuid < b.item.uuid ? -1 : a.item.uuid > b.item.uuid ? 1 : 0;
+  });
+
+  const reordered = [...scoredEntries.map((entry) => entry.item), ...unscoredItems];
+  const maxScore = Math.max(...bounded.map((x) => x.score));
+  const minScore = Math.min(...bounded.map((x) => x.score));
+  const denom = reordered.length - 1;
+  const flatStep = Math.max(Math.abs(minScore), 1) * 1e-6;
+  const reassigned = reordered.map((item, idx) => ({
+    ...item,
+    score:
+      maxScore > minScore
+        ? maxScore - (idx / denom) * (maxScore - minScore)
+        : minScore + (denom - idx) * flatStep,
+  }));
+
+  return [...reassigned, ...tail];
 }
 
 /**

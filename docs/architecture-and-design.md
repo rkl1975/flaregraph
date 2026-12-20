@@ -22,7 +22,7 @@ flowchart TB
   WFReembed["Workflow: ReembedGraphWorkflow"]
   Cron["Daily Cron (0 3 * * *)"]
 
-  D1["Cloudflare D1 (SQLite + FTS5 + Recursive CTEs + ingestion_dlq)"]
+  D1["Cloudflare D1 (SQLite + FTS5 + Iterative BFS + ingestion_dlq)"]
   Vec["Cloudflare Vectorize (768-dim cosine)"]
   AI["3-Slot Pluggable AI (Gemini / Workers AI / OpenAI / Jev / Compat)"]
 
@@ -63,7 +63,7 @@ Live Cloudflare Workers Observability telemetry shows warm REST calls averaging 
 | Subsystem | Cloudflare Binding / Service | Workers Paid ($5/mo) Included Baseline | Design Notes |
 | :--- | :--- | :--- | :--- |
 | **API & MCP Runtime** | Workers (`src/index.ts`, Hono) | 10M req/mo, 30M CPU-ms/mo, up to 30s CPU/req | Measured ~9.5 ms avg CPU on `fetch`, ~26 ms avg CPU on `AddEpisodeWorkflow` |
-| **Graph & Search DB** | D1 (`DB`, `migrations/`) | 25B row reads/mo, 50M row writes/mo, 5 GB storage | Authoritative bi-temporal SQLite + FTS5 + recursive CTE store |
+| **Graph & Search DB** | D1 (`DB`, `migrations/`) | 25B row reads/mo, 50M row writes/mo, 5 GB storage | Authoritative bi-temporal SQLite + FTS5 + iterative BFS store |
 | **Semantic Vectors** | Vectorize (`VECTORIZE`, 768-dim cosine) | 50M queried + 10M stored dimensions/mo | `/v1/status` emits `vector_capacity_warning` at 80% of `VECTOR_CAPACITY_LIMIT` (default `20,000,000` vectors for Workers Paid, warning at `16,000,000`) |
 | **Durable Ingestion** | Queues (`INGEST_QUEUE` + DLQ) + Workflows | 1M queue ops/mo; Workflows: 500,000 steps/mo + 1 GB-month | Buffers 250+ message bursts, exponential backoff retries, D1 `ingestion_dlq` |
 | **AI & Embeddings** | Gemini (`gemini-3.5-flash-lite`, `gemini-embedding-001`, `gemini-decision-1`) + Workers AI (`AI`) | 10,000 Neurons/day free on Workers AI; Gemini billed via Google API | Set all `DEFAULT_*_PROVIDER` vars to `"workers-ai"` for 100% Cloudflare-hosted inference |
@@ -124,7 +124,7 @@ To handle high-volume concurrent agent writes (250+ messages in burst) without h
 
 1. **Vector Semantic Search (`src/vector/client.ts`):** Embeds the query into 768 dimensions and queries Vectorize filtered by `tenant_id`, `group_id`, and `kind`.
 2. **Sanitized FTS5 BM25 Search (`src/search/fts.ts`):** Sanitizes user input (`<= 16` tokens, FTS5 operator escaping) and ranks exact/lexical matches via SQLite FTS5.
-3. **Cycle-Safe Graph Traversal (`src/search/traversal.ts`):** Runs a bounded `WITH RECURSIVE` SQLite CTE (`<= 3` hops, `<= 200` rows, visited-path cycle guard) to expand related entities and edges.
+3. **Cycle-Safe Graph Traversal (`src/search/traversal.ts`):** Runs bounded iterative level-wise BFS with global edge/node deduplication (`<= 3` hops, `<= 200` edges) to expand related entities and edges without path explosion.
 
 Results are fused via **Reciprocal Rank Fusion** (`1 / (60 + rank)`). When `FEATURE_SEARCH_RERANK: "true"`, callers can additionally enable per-request cross-encoder reranking (`@cf/baai/bge-reranker-base`) or CPU-bounded Unicode Maximal Marginal Relevance (`mmr`) diversity reranking (`src/search/rerank.ts`).
 
@@ -183,7 +183,7 @@ Output token caps are enforced by default (`4096` extraction, `1024` text summar
 | `src/observability/` | Structured JSON logger and deterministic secret redaction (`logger.ts`) |
 | `src/workflows/` | Cloudflare Workflows (`add-episode.ts`, `build-communities.ts`, `reembed-graph.ts`), queue consumer (`ingest-queue.ts`), cron scheduler (`scheduled-communities.ts`) |
 | `src/graph/` | Entity resolution, bi-temporal edge invalidation, triplets, and sagas |
-| `src/search/` | Hybrid RRF search (`hybrid.ts`), FTS5 sanitizer (`fts.ts`), recursive CTE traversal (`traversal.ts`), BGE/MMR reranking (`rerank.ts`) |
+| `src/search/` | Hybrid RRF search (`hybrid.ts`), FTS5 sanitizer (`fts.ts`), iterative level-wise BFS traversal (`traversal.ts`), BGE/MMR reranking (`rerank.ts`) |
 | `src/ai/` | 3-slot AI provider adapters (`errors.ts`, `extraction.ts`, `embeddings.ts`, `decisions.ts`, `provider.ts`, `ssrf.ts`) |
 | `src/auth/`, `src/middleware/`, `src/security/` | HMAC API key auth (`keys.ts`), transport-agnostic scope guards (`scopes.ts`), CF Access JWKS (`auth.ts`), structured logging (`logging.ts`), `confirm_token`, ingest secret hygiene |
 | `src/db/`, `src/vector/` | Canonical D1 row types (`types.ts`), D1 batch helpers (`batch.ts`), tenant/DLQ repositories (`tenants.ts`, `dlq.ts`), and 768-dim vector constants (`constants.ts`), Vectorize client (`client.ts`), and offline `MockVectorize` (`mock.ts`) |

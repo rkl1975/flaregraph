@@ -101,4 +101,80 @@ describe("src/search/rerank: feature-flagged D1 search reranking integration", (
     });
     expect(onNodes.nodes.length).toBeGreaterThanOrEqual(1);
   });
+
+  it("preserves partial cross-encoder winner through MMR when both rerank and mmr are enabled", async () => {
+    await seedTenant(testEnv.DB, { id: "t-rerank-partial", name: "Partial Rerank Tenant" });
+    const auth = makeApiKeyAuth({ tenantId: "t-rerank-partial", keyId: "k-partial" });
+
+    const mockVec = new MockVectorize();
+    const vectorize = new TenantVectorizeClient(mockVec);
+    // Partial CE response scoring only candidate index 2 with a low raw CE score (0.01)
+    const partialAiRun = vi.fn(async () => ({
+      response: [{ id: 2, score: 0.01 }],
+    }));
+
+    const deps = resolveServiceDeps(
+      {
+        ...testEnv,
+        FEATURE_SEARCH_RERANK: "true",
+        AI: { run: partialAiRun } as unknown as Ai,
+      },
+      {
+        db: testEnv.DB,
+        vectorize,
+        ai: createTestAIProviders({
+          embedding: { fallbackVector: makeDeterministicVector(2) },
+        }),
+      },
+    );
+
+    await addTripletService(deps, auth, {
+      group_id: "main",
+      source_entity: { uuid: "e-p1", name: "FlareGraph" },
+      target_entity: { uuid: "e-p2", name: "D1" },
+      edge: { uuid: "edge-a", name: "USES", fact: "FlareGraph uses D1 SQLite storage" },
+    });
+    await addTripletService(deps, auth, {
+      group_id: "main",
+      source_entity: { uuid: "e-p1", name: "FlareGraph" },
+      target_entity: { uuid: "e-p3", name: "SQLite" },
+      edge: { uuid: "edge-b", name: "USES", fact: "FlareGraph uses D1 SQLite database" },
+    });
+    await addTripletService(deps, auth, {
+      group_id: "main",
+      source_entity: { uuid: "e-p1", name: "FlareGraph" },
+      target_entity: { uuid: "e-p4", name: "Vectorize" },
+      edge: {
+        uuid: "edge-c",
+        name: "USES",
+        fact: "FlareGraph uses Vectorize cosine similarity index",
+      },
+    });
+
+    // Baseline order without rerank to identify index 2
+    const baseline = await searchFactsService(deps, auth, {
+      query: "FlareGraph uses",
+      max_facts: 10,
+      only_active: true,
+      max_hops: 2,
+      rerank: false,
+      mmr: false,
+    });
+    expect(baseline.facts).toHaveLength(3);
+    const indexTwoUuid = baseline.facts[2]?.uuid;
+    expect(indexTwoUuid).toBeDefined();
+
+    // Partial CE + MMR keeps index 2 as #1 without flipping back to index 0
+    const reranked = await searchFactsService(deps, auth, {
+      query: "FlareGraph uses",
+      max_facts: 3,
+      only_active: true,
+      max_hops: 2,
+      rerank: true,
+      mmr: true,
+    });
+    expect(partialAiRun).toHaveBeenCalledTimes(1);
+    expect(reranked.facts).toHaveLength(3);
+    expect(reranked.facts[0]?.uuid).toBe(indexTwoUuid);
+  });
 });

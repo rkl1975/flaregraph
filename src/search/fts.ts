@@ -137,9 +137,8 @@ export async function searchEntitiesFts(
   const bindings: unknown[] = [ftsQuery, tenantId];
 
   if (allowedGroups !== null) {
-    const placeholders = allowedGroups.map(() => "?").join(", ");
-    conditions.push(`e.group_id IN (${placeholders})`);
-    bindings.push(...allowedGroups);
+    conditions.push("e.group_id IN (SELECT value FROM json_each(?))");
+    bindings.push(JSON.stringify(allowedGroups));
   }
 
   bindings.push(limit);
@@ -202,16 +201,14 @@ export async function searchEdgesFts(
   const bindings: unknown[] = [ftsQuery, tenantId];
 
   if (allowedGroups !== null) {
-    const placeholders = allowedGroups.map(() => "?").join(", ");
-    conditions.push(`ed.group_id IN (${placeholders})`);
-    bindings.push(...allowedGroups);
+    conditions.push("ed.group_id IN (SELECT value FROM json_each(?))");
+    bindings.push(JSON.stringify(allowedGroups));
   }
 
   if (params.edgeTypes && params.edgeTypes.length > 0) {
     const uniqueEdgeTypes = Array.from(new Set(params.edgeTypes));
-    const placeholders = uniqueEdgeTypes.map(() => "?").join(", ");
-    conditions.push(`ed.name IN (${placeholders})`);
-    bindings.push(...uniqueEdgeTypes);
+    conditions.push("ed.name IN (SELECT value FROM json_each(?))");
+    bindings.push(JSON.stringify(uniqueEdgeTypes));
   }
 
   if (params.onlyActive === true) {
