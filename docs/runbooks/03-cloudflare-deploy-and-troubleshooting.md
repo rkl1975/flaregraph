@@ -83,11 +83,11 @@ To prevent callers from bypassing your zone WAF or Cloudflare Access via `*.work
    "CF_ACCESS_TEAM_DOMAIN": "<team>.cloudflareaccess.com",
    "CF_ACCESS_AUD": "<APPLICATION_AUD_TAG>"
    ```
-4. Validate invariants (verifies `workers_dev: false` whenever `CF_ACCESS_ENABLED: "true"`) and redeploy:
+4. Validate invariants (verifies `workers_dev: false` whenever `CF_ACCESS_ENABLED: "true"`) and redeploy (`--env=""` explicitly targets top-level production because `env.staging` is defined in the same Wrangler config):
    ```bash
    npm run invariants
    npm run deploy:local
-   # Equivalent: npx wrangler deploy -c wrangler.local.jsonc
+   # Equivalent: npx wrangler deploy -c wrangler.local.jsonc --env=""
    ```
 5. Confirm liveness and security headers on `/health`:
    ```bash
@@ -106,7 +106,7 @@ To prevent callers from bypassing your zone WAF or Cloudflare Access via `*.work
 
 ## 4. Rotating & Revoking Tokens
 
-All commands below target `-c wrangler.local.jsonc` (append `--env staging` when rotating staging secrets) and assume `CLOUDFLARE_ACCOUNT_ID` is pinned in `wrangler.local.jsonc` or exported in your shell.
+All commands below target `-c wrangler.local.jsonc` (append `--env staging` when rotating staging secrets, or `--env=""` on production `wrangler secret` commands to silence Wrangler's multi-environment warning) and assume `CLOUDFLARE_ACCOUNT_ID` is pinned in `wrangler.local.jsonc` or exported in your shell.
 
 - **`BOOTSTRAP_ADMIN_TOKEN` (safe to rotate anytime):**
   ```bash
