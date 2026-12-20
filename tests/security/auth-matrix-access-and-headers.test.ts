@@ -297,6 +297,47 @@ describe("src/middleware/auth + src/observability: security matrix (Cloudflare A
         ).status,
       ).toBe(503);
     });
+
+    it("fails closed on malformed CF_ACCESS_ENABLED values instead of bypassing JWT verification", async () => {
+      await seedTenant(baseEnv.DB, {
+        id: "t-cf-flag",
+        name: "CF Flag Tenant",
+        createdAt: DEFAULT_TEST_NOW_ISO,
+      });
+      const key = await seedApiKey({
+        tenantId: "t-cf-flag",
+        scopes: ["read"],
+        allowedGroupIds: null,
+      });
+
+      const uppercaseHarness = createSecurityHarness({
+        envOverrides: {
+          CF_ACCESS_ENABLED: "TRUE",
+          CF_ACCESS_TEAM_DOMAIN: "my-team.cloudflareaccess.com",
+          CF_ACCESS_AUD: "cf-access-aud-123",
+        },
+        nowMs: () => DEFAULT_TEST_NOW_MS,
+      });
+      const missingJwtRes = await uppercaseHarness.request("/v1/status", {
+        headers: { Authorization: `Bearer ${key.rawKey}` },
+      });
+      expect(missingJwtRes.status).toBe(401);
+
+      const malformedHarness = createSecurityHarness({
+        envOverrides: {
+          CF_ACCESS_ENABLED: "yes",
+          CF_ACCESS_TEAM_DOMAIN: "my-team.cloudflareaccess.com",
+          CF_ACCESS_AUD: "cf-access-aud-123",
+        },
+        nowMs: () => DEFAULT_TEST_NOW_MS,
+      });
+      const malformedRes = await malformedHarness.request("/v1/status", {
+        headers: { Authorization: `Bearer ${key.rawKey}` },
+      });
+      expect(malformedRes.status).toBe(503);
+      const malformedBody = (await malformedRes.json()) as { error?: string };
+      expect(malformedBody.error).toBe("cf_access_misconfigured");
+    });
   });
 
   describe("6. Secret redaction & response security headers", () => {

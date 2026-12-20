@@ -147,7 +147,7 @@ Output token caps are enforced by default (`4096` extraction, `1024` text summar
 ## 7. Security & Multi-Tenancy
 
 - **Layered Authentication (`src/middleware/auth.ts`, `src/auth/keys.ts`, `src/auth/scopes.ts`):**
-  1. Optional **Cloudflare Access** edge gate (`CF_ACCESS_ENABLED: "false"` in tracked `wrangler.jsonc`; set `"true"` in `wrangler.local.jsonc`) verifying RS256 JWTs against team JWKS (`CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`), with `/health` configured as a public bypass app.
+  1. Optional **Cloudflare Access** edge gate (`CF_ACCESS_ENABLED: "false"` in tracked `wrangler.jsonc`; set `"true"` in `wrangler.local.jsonc`) verifying RS256 JWTs against team JWKS (`CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`), with `/health` configured as a public bypass app. The flag is parsed case-insensitively with surrounding whitespace ignored, and missing or unrecognized values fail closed with `503`.
   2. **Scoped API Keys (`fg_<key_id>_<secret>`):** Stored as keyed `HMAC-SHA256` digests using `API_KEY_PEPPER` and verified with `timingSafeEqual`. Keys carry `tenant_id`, `label`, `scopes` (`read`, `write`, `admin`), and optional `allowed_group_ids`.
   3. **Bootstrap Admin Separation:** `BOOTSTRAP_ADMIN_TOKEN` is restricted exclusively to tenant creation (`POST /v1/admin/tenants`) and initial key minting (`POST /v1/admin/keys`).
 - **Two-Phase Destructive Guardrails (`src/security/confirm-token.ts`):** `delete_episode`, `delete_entity_edge`, `build_communities`, `clear_graph`, and `POST /v1/admin/reembed` require an initial `dry_run: true` call that mints a single-use `fgct_...` `confirm_token` (10-minute Unix ms TTL). Execution deletes Vectorize IDs before removing D1 rows so orphaned vectors cannot leak.

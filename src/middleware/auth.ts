@@ -340,12 +340,27 @@ function extractBearerToken(authorizationHeader: string | undefined): string | n
   return match?.[1] ?? null;
 }
 
+function readCloudflareAccessEnabled(raw: string | undefined): boolean {
+  const normalized = raw?.trim().toLowerCase();
+  if (normalized === "true") {
+    return true;
+  }
+  if (normalized === "false") {
+    return false;
+  }
+  throw new AuthError(
+    503,
+    "cf_access_misconfigured",
+    'CF_ACCESS_ENABLED must be configured as "true" or "false"; refusing to fail open',
+  );
+}
+
 export function authMiddleware(options?: { fetchImpl?: typeof fetch; nowMs?: () => number }) {
   return createMiddleware<HonoAppEnv>(async (c, next) => {
     try {
       const nowMs = options?.nowMs?.() ?? Date.now();
 
-      if (c.env.CF_ACCESS_ENABLED === "true") {
+      if (readCloudflareAccessEnabled(c.env.CF_ACCESS_ENABLED)) {
         const accessJwt = c.req.header("Cf-Access-Jwt-Assertion") ?? "";
         await verifyCloudflareAccessJwt(accessJwt, c.env, {
           fetchImpl: options?.fetchImpl,
