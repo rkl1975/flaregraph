@@ -7,6 +7,7 @@ import { clearJwksCache, verifyCloudflareAccessJwt } from "../../src/middleware/
 import { redactText } from "../../src/observability/logger";
 import { AddMemorySchema, MAX_EPISODE_BODY_CHARS } from "../../src/schemas/graphiti";
 import {
+  buildCommunitiesService,
   getStatusService,
   resolveServiceDeps,
   revokeKeyService,
@@ -16,6 +17,7 @@ import { TenantVectorizeClient } from "../../src/vector/client";
 import { makeApiKeyAuth } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
 import { MockVectorize } from "../helpers/mock-vectorize";
+import { createStubWorkflowBindings } from "../helpers/pure";
 
 const testEnv = env as unknown as AppEnv;
 
@@ -221,6 +223,97 @@ describe("src/security + src/middleware/auth: pre-deploy security hardening", ()
         entity_types: tooManyTypes,
       }).success,
     ).toBe(false);
+  });
+
+  it("enforces admin scope, group restrictions, and group-bound confirm_token on build_communities", async () => {
+    await seedTenant(testEnv.DB, { id: "t-sec", name: "Sec Tenant" });
+    await testEnv.DB.batch([
+      testEnv.DB.prepare(
+        `INSERT INTO entities (tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, created_at, updated_at)
+         VALUES ('t-sec', 'e-a1', 'group-a', 'Alice', 'alice', '[]', '', 'h1', '2026-12-06T00:00:00.000Z', '2026-12-06T00:00:00.000Z'),
+                ('t-sec', 'e-b1', 'group-b', 'Bob', 'bob', '[]', '', 'h2', '2026-12-06T00:00:00.000Z', '2026-12-06T00:00:00.000Z')`,
+      ),
+    ]);
+
+    const workflows = createStubWorkflowBindings();
+    const deps = resolveServiceDeps(
+      {
+        ...testEnv,
+        ...workflows.envBindings,
+        CONFIRM_TOKEN_SECRET: "test-confirm-secret",
+      },
+      {
+        db: testEnv.DB,
+        vectorize: new TenantVectorizeClient(new MockVectorize()),
+        nowMs: () => 1_765_000_000_000,
+      },
+    );
+
+    const writeOnlyAuth = makeApiKeyAuth({
+      tenantId: "t-sec",
+      keyId: "k-write-only",
+      scopes: ["read", "write"],
+      allowedGroupIds: null,
+    });
+    await expect(
+      buildCommunitiesService(deps, writeOnlyAuth, { group_id: "group-a", dry_run: true }),
+    ).rejects.toMatchObject({ code: "insufficient_scope", status: 403 });
+
+    const restrictedAdmin = makeApiKeyAuth({
+      tenantId: "t-sec",
+      keyId: "k-admin-a",
+      scopes: ["read", "write", "admin"],
+      allowedGroupIds: ["group-a"],
+    });
+    await expect(
+      buildCommunitiesService(deps, restrictedAdmin, { group_id: "group-b", dry_run: true }),
+    ).rejects.toMatchObject({ code: "group_forbidden", status: 403 });
+
+    const restrictedDry = await buildCommunitiesService(deps, restrictedAdmin, {
+      group_id: "group-a",
+      dry_run: true,
+    });
+    expect("confirm_token" in restrictedDry && restrictedDry.dry_run).toBe(true);
+    if (!("confirm_token" in restrictedDry)) {
+      throw new Error("Expected dry_run confirm_token result");
+    }
+    expect(restrictedDry.impact).toEqual({
+      existing_communities: 0,
+      entities: 1,
+      active_edges: 0,
+    });
+
+    const restrictedExec = await buildCommunitiesService(deps, restrictedAdmin, {
+      group_id: "group-a",
+      confirm_token: restrictedDry.confirm_token,
+    });
+    expect(restrictedExec).toMatchObject({
+      tenant_id: "t-sec",
+      group_id: "group-a",
+      status: "queued",
+    });
+    expect(workflows.buildCommunities.calls).toHaveLength(1);
+
+    const unrestrictedAdmin = makeApiKeyAuth({
+      tenantId: "t-sec",
+      keyId: "k-admin-all",
+      scopes: ["read", "write", "admin"],
+      allowedGroupIds: null,
+    });
+    const groupADry = await buildCommunitiesService(deps, unrestrictedAdmin, {
+      group_id: "group-a",
+      dry_run: true,
+    });
+    if (!("confirm_token" in groupADry)) {
+      throw new Error("Expected dry_run confirm_token result");
+    }
+    await expect(
+      buildCommunitiesService(deps, unrestrictedAdmin, {
+        group_id: "group-b",
+        confirm_token: groupADry.confirm_token,
+      }),
+    ).rejects.toMatchObject({ code: "confirm_token_invalid", status: 403 });
+    expect(workflows.buildCommunities.calls).toHaveLength(1);
   });
 
   it("sets global security headers including HSTS and X-Frame-Options on /health", async () => {

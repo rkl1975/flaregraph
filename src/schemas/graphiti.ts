@@ -214,6 +214,8 @@ export type ClearGraphInput = z.infer<typeof ClearGraphSchema>;
 export const BuildCommunitiesSchema = z.object({
   tenant_id: TenantIdSchema.optional(),
   group_id: GroupIdSchema.default("main"),
+  dry_run: z.boolean().optional(),
+  confirm_token: NonEmptyStringSchema.optional(),
 });
 export type BuildCommunitiesInput = z.infer<typeof BuildCommunitiesSchema>;
 

@@ -8,11 +8,14 @@ import {
   ListCommunitiesSchema,
   SummarizeSagaSchema,
 } from "../schemas/graphiti";
+import type { IssueConfirmTokenResult } from "../security/confirm-token";
 import { parseInput } from "./errors";
 import {
+  normalizeCamelAliases,
   requireWorkflowBinding,
   resolveAiForTenant,
   resolveServiceTenantId,
+  runConfirmTokenGate,
   type ServiceRuntimeDeps,
 } from "./runtime";
 
@@ -27,9 +30,17 @@ export async function buildCommunitiesService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
   input?: unknown,
-): Promise<BuildCommunitiesResult> {
-  requireScope(auth, "write");
-  const parsed = parseInput(BuildCommunitiesSchema, input ?? {});
+): Promise<IssueConfirmTokenResult | BuildCommunitiesResult> {
+  requireScope(auth, "admin");
+  const parsed = parseInput(
+    BuildCommunitiesSchema,
+    normalizeCamelAliases(input ?? {}, {
+      tenantId: "tenant_id",
+      groupId: "group_id",
+      dryRun: "dry_run",
+      confirmToken: "confirm_token",
+    }),
+  );
   assertGroupAllowed(auth, parsed.group_id);
 
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
@@ -37,6 +48,44 @@ export async function buildCommunitiesService(
     deps.env.BUILD_COMMUNITIES_WORKFLOW,
     "BUILD_COMMUNITIES_WORKFLOW",
   );
+
+  const dryRunResult = await runConfirmTokenGate({
+    deps,
+    auth,
+    tenantId,
+    action: "build_communities",
+    params: { tenant_id: tenantId, group_id: parsed.group_id },
+    dryRun: parsed.dry_run,
+    confirmToken: parsed.confirm_token,
+    nowMs: deps.nowMs?.() ?? Date.now(),
+    getImpact: async () => {
+      const [existingCommunitiesRow, entitiesRow, activeEdgesRow] = await Promise.all([
+        deps.db
+          .prepare("SELECT COUNT(*) AS count FROM communities WHERE tenant_id = ? AND group_id = ?")
+          .bind(tenantId, parsed.group_id)
+          .first<{ count: number }>(),
+        deps.db
+          .prepare("SELECT COUNT(*) AS count FROM entities WHERE tenant_id = ? AND group_id = ?")
+          .bind(tenantId, parsed.group_id)
+          .first<{ count: number }>(),
+        deps.db
+          .prepare(
+            "SELECT COUNT(*) AS count FROM edges WHERE tenant_id = ? AND group_id = ? AND invalid_at IS NULL",
+          )
+          .bind(tenantId, parsed.group_id)
+          .first<{ count: number }>(),
+      ]);
+
+      return {
+        existing_communities: Number(existingCommunitiesRow?.count ?? 0),
+        entities: Number(entitiesRow?.count ?? 0),
+        active_edges: Number(activeEdgesRow?.count ?? 0),
+      };
+    },
+  });
+  if (dryRunResult) {
+    return dryRunResult;
+  }
 
   const instance = await workflowBinding.create({
     params: { tenantId, groupId: parsed.group_id },
