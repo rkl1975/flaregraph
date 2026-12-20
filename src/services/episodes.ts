@@ -1,4 +1,4 @@
-import { assertGroupAllowed, resolveReadableGroupIds } from "../auth/keys";
+import { assertGroupAllowed, resolveReadableGroupIds, sha256Hex } from "../auth/keys";
 import { type AuthContext, AuthError, requireScope, requireScopes } from "../auth/scopes";
 import { isFeatureFlagEnabled } from "../config/flags";
 import { chunkArray, D1_MAX_IN_PARAMS, runD1Batches } from "../db/batch";
@@ -13,7 +13,7 @@ import {
   GetEpisodesSchema,
 } from "../schemas/graphiti";
 import type { IssueConfirmTokenResult } from "../security/confirm-token";
-import { detectSecretInText, normalizeEpisodeContent } from "../security/ingest-hygiene";
+import { detectSecretInEpisodeFields, normalizeEpisodeContent } from "../security/ingest-hygiene";
 import type { AddEpisodeParams } from "../types/workflows";
 import type { VectorDeleteRecord } from "../vector/client";
 import { deriveIngestWorkflowId } from "../workflows/ingest-queue";
@@ -42,6 +42,28 @@ export interface AddMemoryBatchResult {
   episodes: AddMemoryResult[];
 }
 
+function assertNoEpisodeConflict(
+  uuid: string,
+  existingGroupId: string,
+  incomingGroupId: string,
+  contentMatches: boolean,
+): void {
+  if (existingGroupId !== incomingGroupId) {
+    throw new ServiceError(
+      409,
+      "episode_group_conflict",
+      `Episode '${uuid}' already exists in group '${existingGroupId}'`,
+    );
+  }
+  if (!contentMatches) {
+    throw new ServiceError(
+      409,
+      "episode_conflict",
+      `Episode '${uuid}' already exists with different content`,
+    );
+  }
+}
+
 async function prepareEpisodeParams(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
@@ -53,24 +75,6 @@ async function prepareEpisodeParams(
 
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
   await assertGroupRegisteredIfStrict(deps.db, auth, tenantId, groupId);
-
-  if (parsed.uuid !== undefined) {
-    const existingEpisode = await deps.db
-      .prepare("SELECT group_id FROM episodes WHERE tenant_id = ? AND uuid = ? LIMIT 1")
-      .bind(tenantId, parsed.uuid)
-      .first<{ group_id: string }>();
-
-    if (existingEpisode) {
-      assertGroupAllowed(auth, existingEpisode.group_id);
-      if (existingEpisode.group_id !== groupId) {
-        throw new ServiceError(
-          409,
-          "episode_group_conflict",
-          `Episode '${parsed.uuid}' already exists in group '${existingEpisode.group_id}'`,
-        );
-      }
-    }
-  }
 
   const episodeUuid = parsed.uuid ?? crypto.randomUUID();
   const rawContent = [parsed.episode_body, parsed.content].find(
@@ -89,24 +93,10 @@ async function prepareEpisodeParams(
     throw new ServiceError(400, normalized.code, normalized.message);
   }
   const content = normalized.content;
-
-  for (const candidate of [parsed.name, content, parsed.source_description, parsed.agent_id]) {
-    if (typeof candidate !== "string") {
-      continue;
-    }
-    const secretMatch = detectSecretInText(candidate);
-    if (secretMatch) {
-      throw new ServiceError(
-        400,
-        "secret_detected",
-        `Episode rejected: detected potential secret or credential (${secretMatch.category}). Remove secrets before storing in memory.`,
-      );
-    }
-  }
   const nowMs = deps.nowMs?.() ?? Date.now();
   const referenceTime = parsed.reference_time ?? new Date(nowMs).toISOString();
 
-  return {
+  const params: AddEpisodeParams = {
     tenantId,
     groupId,
     episodeUuid,
@@ -126,6 +116,37 @@ async function prepareEpisodeParams(
     ...(parsed.entity_types !== undefined ? { entityTypes: parsed.entity_types } : {}),
     ...(parsed.edge_types !== undefined ? { edgeTypes: parsed.edge_types } : {}),
   };
+
+  const secretMatch = detectSecretInEpisodeFields({ ...params, uuid: parsed.uuid });
+  if (secretMatch) {
+    throw new ServiceError(
+      400,
+      "secret_detected",
+      `Episode rejected: detected potential secret or credential (${secretMatch.category}). Remove secrets before storing in memory.`,
+    );
+  }
+
+  const contentSha256 = await sha256Hex(content);
+  if (parsed.uuid !== undefined) {
+    const existingEpisode = await deps.db
+      .prepare(
+        "SELECT group_id, content_sha256 FROM episodes WHERE tenant_id = ? AND uuid = ? LIMIT 1",
+      )
+      .bind(tenantId, parsed.uuid)
+      .first<{ group_id: string; content_sha256: string }>();
+
+    if (existingEpisode) {
+      assertGroupAllowed(auth, existingEpisode.group_id);
+      assertNoEpisodeConflict(
+        parsed.uuid,
+        existingEpisode.group_id,
+        groupId,
+        existingEpisode.content_sha256 === contentSha256,
+      );
+    }
+  }
+
+  return params;
 }
 
 function toQueuedEpisodeResult(workflowId: string, params: AddEpisodeParams): AddMemoryResult {
@@ -174,8 +195,22 @@ export async function addMemoryBatchService(
   const parsed = parseInput(AddMemoryBatchSchema, input);
 
   const prepared: AddEpisodeParams[] = [];
+  const seen = new Map<string, { groupId: string; content: string }>();
   for (const episode of parsed.episodes) {
-    prepared.push(await prepareEpisodeParams(deps, auth, episode));
+    const params = await prepareEpisodeParams(deps, auth, episode);
+    const key = `${params.tenantId}\0${params.episodeUuid}`;
+    const prev = seen.get(key);
+    if (prev) {
+      assertNoEpisodeConflict(
+        params.episodeUuid,
+        prev.groupId,
+        params.groupId,
+        prev.content === params.content,
+      );
+    } else {
+      seen.set(key, { groupId: params.groupId, content: params.content });
+    }
+    prepared.push(params);
   }
 
   const useQueue =
@@ -375,18 +410,10 @@ export async function deleteEpisodeService(
 
   const groupEdgesRes = await deps.db
     .prepare(
-      `SELECT uuid, source_node_uuid, target_node_uuid, episodes
-         FROM edges
-        WHERE tenant_id = ?
-          AND group_id = ?`,
+      "SELECT uuid, source_node_uuid, target_node_uuid, episodes FROM edges WHERE tenant_id = ? AND group_id = ?",
     )
     .bind(tenantId, episode.group_id)
-    .all<{
-      uuid: string;
-      source_node_uuid: string;
-      target_node_uuid: string;
-      episodes: string;
-    }>();
+    .all<{ uuid: string; source_node_uuid: string; target_node_uuid: string; episodes: string }>();
 
   const edgesToDelete: string[] = [];
   const edgesToPrune: Array<{ uuid: string; remainingEpisodesJson: string }> = [];
@@ -394,31 +421,22 @@ export async function deleteEpisodeService(
 
   for (const edge of groupEdgesRes.results ?? []) {
     const epList = parseJsonStringArray(edge.episodes);
-    if (epList.includes(episode.uuid)) {
-      const remaining = epList.filter((id) => id !== episode.uuid);
-      if (remaining.length === 0) {
-        edgesToDelete.push(edge.uuid);
-      } else {
-        edgesToPrune.push({
-          uuid: edge.uuid,
-          remainingEpisodesJson: JSON.stringify(remaining),
-        });
-        survivingEdgeEntityUuids.add(edge.source_node_uuid);
-        survivingEdgeEntityUuids.add(edge.target_node_uuid);
-      }
-    } else {
-      survivingEdgeEntityUuids.add(edge.source_node_uuid);
-      survivingEdgeEntityUuids.add(edge.target_node_uuid);
+    const remaining = epList.includes(episode.uuid)
+      ? epList.filter((id) => id !== episode.uuid)
+      : null;
+    if (remaining?.length === 0) {
+      edgesToDelete.push(edge.uuid);
+      continue;
     }
+    if (remaining) {
+      edgesToPrune.push({ uuid: edge.uuid, remainingEpisodesJson: JSON.stringify(remaining) });
+    }
+    survivingEdgeEntityUuids.add(edge.source_node_uuid);
+    survivingEdgeEntityUuids.add(edge.target_node_uuid);
   }
 
   const linkedEntitiesRes = await deps.db
-    .prepare(
-      `SELECT entity_uuid
-         FROM episode_entities
-        WHERE tenant_id = ?
-          AND episode_uuid = ?`,
-    )
+    .prepare("SELECT entity_uuid FROM episode_entities WHERE tenant_id = ? AND episode_uuid = ?")
     .bind(tenantId, episode.uuid)
     .all<{ entity_uuid: string }>();
 
@@ -479,45 +497,31 @@ export async function deleteEpisodeService(
   ];
   await deleteVectorsIfPresent(deps, tenantId, vectorDeletes);
 
-  const statements: D1PreparedStatement[] = [];
-  for (const edge of edgesToPrune) {
-    statements.push(
+  const statements: D1PreparedStatement[] = [
+    ...edgesToPrune.map((edge) =>
       deps.db
         .prepare("UPDATE edges SET episodes = ? WHERE tenant_id = ? AND uuid = ?")
         .bind(edge.remainingEpisodesJson, tenantId, edge.uuid),
-    );
-  }
-  for (const edgeUuid of edgesToDelete) {
-    statements.push(
+    ),
+    ...edgesToDelete.map((edgeUuid) =>
       deps.db
         .prepare("DELETE FROM edges WHERE tenant_id = ? AND uuid = ?")
         .bind(tenantId, edgeUuid),
-    );
-  }
-  for (const entityUuid of orphanedEntityUuids) {
-    statements.push(
+    ),
+    ...orphanedEntityUuids.map((entityUuid) =>
       deps.db
         .prepare("DELETE FROM entities WHERE tenant_id = ? AND uuid = ?")
         .bind(tenantId, entityUuid),
-    );
-  }
-  statements.push(
+    ),
     deps.db
       .prepare("DELETE FROM episode_entities WHERE tenant_id = ? AND episode_uuid = ?")
       .bind(tenantId, episode.uuid),
-  );
-  statements.push(
     deps.db
       .prepare("DELETE FROM episodes WHERE tenant_id = ? AND uuid = ?")
       .bind(tenantId, episode.uuid),
-  );
+  ];
 
   await runD1Batches(deps.db, statements);
 
-  return {
-    deleted: true,
-    tenant_id: tenantId,
-    uuid: episode.uuid,
-    impact,
-  };
+  return { deleted: true, tenant_id: tenantId, uuid: episode.uuid, impact };
 }

@@ -402,7 +402,11 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-function buildReplayParamsFromDlq(entry: IngestionDlqRecord, nowMs: number): AddEpisodeParams {
+function buildReplayParamsFromDlq(
+  entry: IngestionDlqRecord,
+  nowMs: number,
+  authorizedByKeyId: string,
+): AddEpisodeParams {
   let rawPayload: Record<string, unknown> = {};
   try {
     rawPayload = asRecord(JSON.parse(entry.payload)) ?? {};
@@ -428,6 +432,7 @@ function buildReplayParamsFromDlq(entry: IngestionDlqRecord, nowMs: number): Add
     source: asNonEmptyString(rawPayload.source) ?? "text",
     ...(sourceDescription !== undefined ? { sourceDescription } : {}),
     ...(createdByKeyId !== undefined ? { createdByKeyId } : {}),
+    authorizedByKeyId,
     ...(agentId !== undefined ? { agentId } : {}),
     content: asString(rawPayload.content) ?? "",
     referenceTime: asNonEmptyString(rawPayload.referenceTime) ?? new Date(nowMs).toISOString(),
@@ -489,7 +494,7 @@ export async function replayDlqService(
     );
   }
 
-  const replayParams = buildReplayParamsFromDlq(claimed, nowMs);
+  const replayParams = buildReplayParamsFromDlq(claimed, nowMs, auth.keyId);
   let instance: WorkflowInstance;
   try {
     instance = await workflowBinding.create({ params: replayParams });

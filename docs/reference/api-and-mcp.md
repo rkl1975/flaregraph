@@ -48,7 +48,9 @@ When `CF_ACCESS_ENABLED` is `"true"`, the Worker additionally requires `Cf-Acces
 - `tenant_id`: non-empty string, max **64 UTF-8 bytes**.
 - `group_id`: automatically trimmed and lowercased, max **64 UTF-8 bytes**, must match `^[a-z0-9_][a-z0-9._-]{0,63}$`.
 - `source` on `add_memory` / `POST /v1/episodes`: restricted to `"text" | "json" | "message"` (default `"text"`). Newlines and outer/trailing whitespace are normalized before deduplication hashing; `source: "json"` is parsed and canonicalized (`400 invalid_json_episode` on malformed JSON).
-- **Secret / credential guardrail:** `add_memory` and `POST /v1/episodes` reject payloads containing common credential patterns (`fg_`, `fgct_`, `AIza...`, `sk-...`, `ghp_`/`github_pat_`, `AKIA...`, PEM private keys, or `Bearer <token>`) with `400 secret_detected` before writing to D1 or calling AI providers.
+- **Secret / credential guardrail:** `add_memory`, `POST /v1/episodes`, and `POST /v1/episodes/batch` scan all episode string fields (`group_id`, `uuid`, `name`, `episode_body`/`content`, `source_description`, `agent_id`, `reference_time`, `saga`, `saga_previous_episode_uuid`) as well as `entity_types` and `edge_types` keys, values, and serialized JSON for common credential patterns (`fg_`, `fgct_`, `AIza...`, `sk-...`, `ghp_`/`github_pat_`, `AKIA...`, PEM private keys, or `Bearer <token>`), rejecting matches with `400 secret_detected` before writing to D1 or calling AI providers.
+- **Episode UUID immutability:** Reusing an existing `uuid` with identical `group_id` and normalized content succeeds idempotently without overwriting stored metadata. Reusing an existing `uuid` in a different group returns `409 episode_group_conflict` (or `403 group_forbidden` if the caller lacks access to the existing episode's group); reusing it with different normalized content returns `409 episode_conflict` across single writes, intra-batch writes, and workflow persistence.
+- **Pre-mutation key revalidation:** Both the ingest queue consumer and `AddEpisodeWorkflow` (`persist-episode`) revalidate that the authorizing API key (`authorizedByKeyId ?? createdByKeyId`) is still active, unexpired, holds `write` or `admin` scope, and permits `group_id`. Missing `key_id` fails closed with `403 key_authorization_missing`. The platform `"bootstrap"` principal (which has no `api_keys` row) is the sole key-less exemption; admin DLQ replays set `authorizedByKeyId` to the replaying admin key while preserving original `createdByKeyId` provenance. Queue deliveries rejected with `401`/`403` are acked without starting a workflow, while transient D1 outages are retried.
 - **Groups Registry enforcement:** Once a tenant registers one or more groups via `POST /v1/groups` or MCP `register_group`, writes (`add_memory`, `add_triplet`) targeting an unregistered `group_id` fail with `400 unknown_group` and return the tenant's valid registered groups.
 - Request body limits:
   - **32 KB (`32768` chars)** max `episode_body` / `content` on `add_memory` / `POST /v1/episodes` (plus `<= 20` bounded `entity_types` / `edge_types` hints).
@@ -114,11 +116,11 @@ Errors return JSON with an `error` code and redacted `message`:
 Common HTTP status codes (allowlisted extra fields such as `issues`, `hint`, `valid_groups`, `provider`, and `request_id` are included when applicable via `toErrorEnvelope`):
 - `400`: `invalid_json`, `invalid_json_episode`, `invalid_input`, `validation_error`, `constraint_violation`, `unsupported_provider`, `tenant_id_required`, `secret_detected`, `unknown_group`
 - `401`: `unauthorized`, `cf_access_unauthorized`
-- `403`: `insufficient_scope`, `bootstrap_required`, `tenant_forbidden`, `group_forbidden`, `feature_disabled`, `confirm_token_required`, `confirm_token_invalid`, `confirm_token_expired`, `confirm_token_rejected`, `ssrf_blocked`, `ssrf_redirect_blocked`
+- `403`: `insufficient_scope`, `bootstrap_required`, `tenant_forbidden`, `group_forbidden`, `key_authorization_missing`, `feature_disabled`, `confirm_token_required`, `confirm_token_invalid`, `confirm_token_expired`, `confirm_token_rejected`, `ssrf_blocked`, `ssrf_redirect_blocked`
 - `404`: `tenant_not_found`, `episode_not_found`, `edge_not_found`, `key_not_found`, `dlq_not_found`, `saga_not_found`, `tool_not_found`
 - `405`: `method_not_allowed` (`GET /mcp`, `DELETE /mcp`)
 - `406`: `Not Acceptable` (missing `Accept: application/json, text/event-stream` on `POST /mcp`)
-- `409`: `tenant_exists`, `dlq_already_replayed`
+- `409`: `tenant_exists`, `episode_conflict`, `episode_group_conflict`, `dlq_already_replayed`
 - `413`: `payload_too_large`
 - `500`: `internal_error` (includes `request_id` when available; internal error details are never returned to callers)
 - `502`: `malformed_structured_output`, `invalid_decision_output`, `invalid_embedding_dimensions`, `provider_request_failed`

@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { ensureTenantExists } from "../../src/db/tenants";
+import { listIngestionDlq } from "../../src/db/dlq";
+import { ensureTenantExists, revokeApiKey } from "../../src/db/tenants";
 import {
   computeEntityTextSha256,
   ENTITY_RESOLUTION_BATCH_SIZE,
@@ -11,6 +12,7 @@ import type { AppEnv } from "../../src/types/env";
 import type { AddEpisodeParams } from "../../src/types/workflows";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
 import { type AddEpisodeHooks, runAddEpisodePipeline } from "../../src/workflows/add-episode";
+import { mintTestKey } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables } from "../helpers/db";
 import { MockVectorize } from "../helpers/mock-vectorize";
 import { makeBasisVector, VECTOR_DIMENSIONS } from "../helpers/vectors";
@@ -80,6 +82,7 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
         source: "message",
         content,
         referenceTime: WORKFLOW_TEST_NOW_ISO,
+        createdByKeyId: "bootstrap",
       },
       dupRun.step,
       testEnv,
@@ -118,6 +121,7 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
         content,
         referenceTime: WORKFLOW_TEST_NOW_ISO,
         replay: true,
+        createdByKeyId: "bootstrap",
       },
       replayRun.step,
       testEnv,
@@ -146,6 +150,7 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
         source: "message",
         content,
         referenceTime: WORKFLOW_TEST_NOW_ISO,
+        createdByKeyId: "bootstrap",
       },
       otherGroupRun.step,
       testEnv,
@@ -180,6 +185,7 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
         source: "message",
         content: "hey ok sounds good thanks!",
         referenceTime: WORKFLOW_TEST_NOW_ISO,
+        createdByKeyId: "bootstrap",
       },
       noiseRun.step,
       { ...testEnv, ENABLE_NOISE_TRIAGE: "true" },
@@ -221,6 +227,7 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
         source: "message",
         content: "Deployed on Cloudflare Workers",
         referenceTime: WORKFLOW_TEST_NOW_ISO,
+        createdByKeyId: "bootstrap",
       },
       lowConfRun.step,
       { ...testEnv, ENABLE_NOISE_TRIAGE: "true" },
@@ -278,6 +285,7 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
         source: "message",
         content: "Alice Smith shared Graphiti updates.",
         referenceTime: WORKFLOW_TEST_NOW_ISO,
+        createdByKeyId: "bootstrap",
       },
       step,
       testEnv,
@@ -545,6 +553,7 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
         source: "document",
         content: "A document mentioning 25 entities.",
         referenceTime: WORKFLOW_TEST_NOW_ISO,
+        createdByKeyId: "bootstrap",
       },
       run1.step,
       testEnv,
@@ -591,6 +600,7 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
         content: "A document mentioning 25 entities.",
         referenceTime: WORKFLOW_TEST_NOW_ISO,
         replay: true,
+        createdByKeyId: "bootstrap",
       },
       run2.step,
       testEnv,
@@ -641,6 +651,7 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
       content: "Alice works at Acme",
       referenceTime: WORKFLOW_TEST_NOW_ISO,
       saga: "onboarding-saga",
+      createdByKeyId: "bootstrap",
     };
 
     const { step } = createRecordingStep();
@@ -694,5 +705,371 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
 
     expect(recordDlqSpy).toHaveBeenCalledTimes(1);
     expect(recordDlqSpy.mock.calls[0]?.[0].stepName).toBe("extract-entities-and-facts");
+  });
+
+  it("rejects same-UUID different-content writes with 409 episode_conflict without DLQ pollution and preserves metadata on idempotent retry", async () => {
+    const epUuid = "aaaa0000-0000-4000-8000-000000000001";
+    const originalContent = "Original immutable episode content.";
+
+    await seedEpisodeRow(testEnv.DB, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      episodeUuid: epUuid,
+      name: "Original Title",
+      content: originalContent,
+      referenceTime: "2026-01-01T00:00:00.000Z",
+    });
+
+    const { ai, extractSpy } = makeMockAi({
+      extract: async () => ({
+        entities: [{ name: "Alice", labels: ["Person"], summary: "Engineer" }],
+        facts: [],
+      }),
+    });
+
+    // 1. Same UUID + different content fails with 409 episode_conflict and writes no DLQ row
+    const recordDlqSpy = vi.fn<NonNullable<AddEpisodeHooks["recordDlq"]>>(async () => {});
+    const conflictRun = createRecordingStep();
+    await expect(
+      runAddEpisodePipeline(
+        {
+          tenantId: "tenant-a",
+          groupId: "main",
+          episodeUuid: epUuid,
+          name: "Tampered Title",
+          source: "message",
+          content: "Mutated content attempting overwrite",
+          referenceTime: WORKFLOW_TEST_NOW_ISO,
+          createdByKeyId: "bootstrap",
+        },
+        conflictRun.step,
+        testEnv,
+        {
+          db: testEnv.DB,
+          vectorize,
+          ai,
+          now: () => WORKFLOW_TEST_NOW_ISO,
+          hooks: { recordDlq: recordDlqSpy },
+        },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: "episode_conflict" });
+
+    expect(extractSpy).not.toHaveBeenCalled();
+    expect(recordDlqSpy).not.toHaveBeenCalled();
+    expect(await listIngestionDlq(testEnv.DB, "tenant-a")).toHaveLength(0);
+
+    // 2. Same UUID + identical content succeeds idempotently WITHOUT overwriting original metadata
+    const retryRun = createRecordingStep();
+    const retryRes = await runAddEpisodePipeline(
+      {
+        tenantId: "tenant-a",
+        groupId: "main",
+        episodeUuid: epUuid,
+        name: "Changed Retry Title",
+        source: "message",
+        content: originalContent,
+        referenceTime: "2026-12-31T00:00:00.000Z",
+        createdByKeyId: "bootstrap",
+      },
+      retryRun.step,
+      testEnv,
+      { db: testEnv.DB, vectorize, ai, now: () => WORKFLOW_TEST_NOW_ISO },
+    );
+
+    expect(retryRes.status).toBe("completed");
+    expect(retryRes.deduplicated).toBe(false);
+    const preserved = await testEnv.DB.prepare(
+      "SELECT name, content, reference_time FROM episodes WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind("tenant-a", epUuid)
+      .first<{ name: string; content: string; reference_time: string }>();
+    expect(preserved).toEqual({
+      name: "Original Title",
+      content: originalContent,
+      reference_time: "2026-01-01T00:00:00.000Z",
+    });
+  });
+
+  it("handles TOCTOU concurrent insert race on ON CONFLICT DO NOTHING with 409/403", async () => {
+    const { ai } = makeMockAi();
+
+    const makeRacyDb = (onInsertRace: () => Promise<void>): D1Database =>
+      new Proxy(testEnv.DB, {
+        get(target, prop, receiver) {
+          if (prop === "prepare") {
+            return (query: string) => {
+              const stmt = target.prepare(query);
+              if (query.includes("INSERT INTO episodes")) {
+                return new Proxy(stmt, {
+                  get(sTarget, sProp, sReceiver) {
+                    if (sProp === "bind") {
+                      return (...args: unknown[]) => {
+                        const bound = sTarget.bind(...args);
+                        return new Proxy(bound, {
+                          get(bTarget, bProp, bReceiver) {
+                            if (bProp === "run") {
+                              return async () => {
+                                await onInsertRace();
+                                return bTarget.run();
+                              };
+                            }
+                            const val = Reflect.get(bTarget, bProp, bReceiver);
+                            return typeof val === "function" ? val.bind(bTarget) : val;
+                          },
+                        });
+                      };
+                    }
+                    const val = Reflect.get(sTarget, sProp, sReceiver);
+                    return typeof val === "function" ? val.bind(sTarget) : val;
+                  },
+                });
+              }
+              return stmt;
+            };
+          }
+          const val = Reflect.get(target, prop, receiver);
+          return typeof val === "function" ? val.bind(target) : val;
+        },
+      });
+
+    // Case 1: Concurrent insert of same UUID with different content in same group -> 409 episode_conflict
+    const raceUuid1 = "bbbb0000-0000-4000-8000-000000000001";
+    const racyDb1 = makeRacyDb(async () => {
+      await seedEpisodeRow(testEnv.DB, {
+        tenantId: "tenant-a",
+        groupId: "main",
+        episodeUuid: raceUuid1,
+        content: "Winner concurrent content",
+      });
+    });
+
+    await expect(
+      runAddEpisodePipeline(
+        {
+          tenantId: "tenant-a",
+          groupId: "main",
+          episodeUuid: raceUuid1,
+          name: "Loser Episode",
+          source: "message",
+          content: "Loser conflicting content",
+          referenceTime: WORKFLOW_TEST_NOW_ISO,
+          createdByKeyId: "bootstrap",
+        },
+        createRecordingStep().step,
+        testEnv,
+        { db: racyDb1, vectorize, ai, now: () => WORKFLOW_TEST_NOW_ISO },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: "episode_conflict" });
+
+    // Case 2: Concurrent insert of same UUID in a different group -> 403 group_forbidden
+    const raceUuid2 = "bbbb0000-0000-4000-8000-000000000002";
+    const racyDb2 = makeRacyDb(async () => {
+      await seedEpisodeRow(testEnv.DB, {
+        tenantId: "tenant-a",
+        groupId: "secret-group",
+        episodeUuid: raceUuid2,
+        content: "Secret concurrent content",
+      });
+    });
+
+    await expect(
+      runAddEpisodePipeline(
+        {
+          tenantId: "tenant-a",
+          groupId: "main",
+          episodeUuid: raceUuid2,
+          name: "Cross-group Loser",
+          source: "message",
+          content: "Secret concurrent content",
+          referenceTime: WORKFLOW_TEST_NOW_ISO,
+          createdByKeyId: "bootstrap",
+        },
+        createRecordingStep().step,
+        testEnv,
+        { db: racyDb2, vectorize, ai, now: () => WORKFLOW_TEST_NOW_ISO },
+      ),
+    ).rejects.toMatchObject({ status: 403, code: "group_forbidden" });
+
+    // Case 3: Concurrent insert + delete race (meta.changes === 0 and reread returns null) -> 409 episode_conflict
+    const raceUuid3 = "bbbb0000-0000-4000-8000-000000000003";
+    const racyDb3 = new Proxy(testEnv.DB, {
+      get(target, prop, receiver) {
+        if (prop === "prepare") {
+          return (query: string) => {
+            const stmt = target.prepare(query);
+            if (query.includes("INSERT INTO episodes")) {
+              return new Proxy(stmt, {
+                get(sTarget, sProp, sReceiver) {
+                  if (sProp === "bind") {
+                    return (...args: unknown[]) => {
+                      const bound = sTarget.bind(...args);
+                      return new Proxy(bound, {
+                        get(bTarget, bProp, bReceiver) {
+                          if (bProp === "run") {
+                            return async () => ({
+                              success: true,
+                              meta: { changes: 0 },
+                              results: [],
+                            });
+                          }
+                          const val = Reflect.get(bTarget, bProp, bReceiver);
+                          return typeof val === "function" ? val.bind(bTarget) : val;
+                        },
+                      });
+                    };
+                  }
+                  const val = Reflect.get(sTarget, sProp, sReceiver);
+                  return typeof val === "function" ? val.bind(sTarget) : val;
+                },
+              });
+            }
+            return stmt;
+          };
+        }
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === "function" ? val.bind(target) : val;
+      },
+    });
+
+    await expect(
+      runAddEpisodePipeline(
+        {
+          tenantId: "tenant-a",
+          groupId: "main",
+          episodeUuid: raceUuid3,
+          name: "Deleted Mid-Race",
+          source: "message",
+          content: "Concurrent delete race content",
+          referenceTime: WORKFLOW_TEST_NOW_ISO,
+          createdByKeyId: "bootstrap",
+        },
+        createRecordingStep().step,
+        testEnv,
+        { db: racyDb3, vectorize, ai, now: () => WORKFLOW_TEST_NOW_ISO },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: "episode_conflict" });
+
+    expect(await listIngestionDlq(testEnv.DB, "tenant-a")).toHaveLength(0);
+  });
+
+  it("revalidates key revocation, expiry, scope, group access, missing keyId, and admin replay authorization before persist-episode", async () => {
+    const nowMs = Date.parse(WORKFLOW_TEST_NOW_ISO);
+    const { ai } = makeMockAi({
+      extract: async () => ({ entities: [], facts: [] }),
+    });
+
+    const validKey = await mintTestKey(testEnv, {
+      tenantId: "tenant-a",
+      scopes: ["read", "write"],
+      allowedGroupIds: ["main"],
+    });
+    const revokedKey = await mintTestKey(testEnv, {
+      tenantId: "tenant-a",
+      scopes: ["write"],
+      allowedGroupIds: null,
+    });
+    await revokeApiKey(testEnv.DB, "tenant-a", revokedKey.keyId, nowMs - 1000);
+
+    const expiredKey = await mintTestKey(testEnv, {
+      tenantId: "tenant-a",
+      scopes: ["write"],
+      allowedGroupIds: null,
+      expiresAt: nowMs - 1,
+    });
+    const readOnlyKey = await mintTestKey(testEnv, {
+      tenantId: "tenant-a",
+      scopes: ["read"],
+      allowedGroupIds: null,
+    });
+    const narrowedKey = await mintTestKey(testEnv, {
+      tenantId: "tenant-a",
+      scopes: ["write"],
+      allowedGroupIds: ["allowed-only"],
+    });
+    const adminReplayKey = await mintTestKey(testEnv, {
+      tenantId: "tenant-a",
+      scopes: ["admin"],
+      allowedGroupIds: null,
+    });
+
+    const runWith = (overrides: Partial<AddEpisodeParams>) =>
+      runAddEpisodePipeline(
+        {
+          tenantId: "tenant-a",
+          groupId: "main",
+          episodeUuid: crypto.randomUUID(),
+          name: "Authz Test",
+          source: "text",
+          content: `Unique content ${crypto.randomUUID()}`,
+          referenceTime: WORKFLOW_TEST_NOW_ISO,
+          ...overrides,
+        },
+        createRecordingStep().step,
+        testEnv,
+        { db: testEnv.DB, vectorize, ai, now: () => WORKFLOW_TEST_NOW_ISO },
+      );
+
+    // Allowed: valid key
+    const okValid = await runWith({ createdByKeyId: validKey.keyId });
+    expect(okValid.status).toBe("completed");
+
+    // Allowed: bootstrap principal
+    const okBootstrap = await runWith({ createdByKeyId: "bootstrap" });
+    expect(okBootstrap.status).toBe("completed");
+
+    // Denied: missing / blank keyId
+    await expect(runWith({ createdByKeyId: undefined })).rejects.toMatchObject({
+      status: 403,
+      code: "key_authorization_missing",
+    });
+    await expect(runWith({ createdByKeyId: "   " })).rejects.toMatchObject({
+      status: 403,
+      code: "key_authorization_missing",
+    });
+
+    // Denied: revoked key
+    await expect(runWith({ createdByKeyId: revokedKey.keyId })).rejects.toMatchObject({
+      status: 401,
+      code: "unauthorized",
+    });
+
+    // Denied: expired key
+    await expect(runWith({ createdByKeyId: expiredKey.keyId })).rejects.toMatchObject({
+      status: 401,
+      code: "unauthorized",
+    });
+
+    // Denied: read-only key lacking write/admin
+    await expect(runWith({ createdByKeyId: readOnlyKey.keyId })).rejects.toMatchObject({
+      status: 403,
+      code: "insufficient_scope",
+    });
+
+    // Denied: narrowed allowed_group_ids excluding target group
+    await expect(runWith({ createdByKeyId: narrowedKey.keyId })).rejects.toMatchObject({
+      status: 403,
+      code: "group_forbidden",
+    });
+
+    // Allowed: admin DLQ replay via authorizedByKeyId after original createdByKeyId was revoked
+    const replayEpUuid = "cccc0000-0000-4000-8000-000000000001";
+    const okReplay = await runWith({
+      episodeUuid: replayEpUuid,
+      createdByKeyId: revokedKey.keyId,
+      authorizedByKeyId: adminReplayKey.keyId,
+      replay: true,
+    });
+    expect(okReplay.status).toBe("completed");
+
+    // Verify original createdByKeyId provenance is preserved in D1
+    const replayRow = await testEnv.DB.prepare(
+      "SELECT created_by_key_id FROM episodes WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind("tenant-a", replayEpUuid)
+      .first<{ created_by_key_id: string | null }>();
+    expect(replayRow?.created_by_key_id).toBe(revokedKey.keyId);
+
+    // Terminal auth rejections MUST NOT pollute ingestion_dlq
+    expect(await listIngestionDlq(testEnv.DB, "tenant-a")).toHaveLength(0);
   });
 });

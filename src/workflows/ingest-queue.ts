@@ -1,4 +1,4 @@
-import { sha256Hex } from "../auth/keys";
+import { AuthError, assertIngestKeyAuthorized, sha256Hex } from "../auth/keys";
 import { createLogger, type StructuredLogger } from "../observability/logger";
 import type { AppEnv } from "../types/env";
 import type { AddEpisodeParams } from "../types/workflows";
@@ -24,6 +24,7 @@ export interface QueueBatchSummary {
   total: number;
   acked: number;
   deduplicated: number;
+  rejected: number;
   retried: number;
 }
 
@@ -53,6 +54,7 @@ export async function handleIngestQueueBatch(
   options?: {
     logger?: StructuredLogger;
     jitterFn?: () => number;
+    nowMs?: () => number;
   },
 ): Promise<QueueBatchSummary> {
   const logger = options?.logger ?? createLogger({ component: "ingest-queue" });
@@ -61,6 +63,7 @@ export async function handleIngestQueueBatch(
 
   let acked = 0;
   let deduplicated = 0;
+  let rejected = 0;
   let retried = 0;
 
   for (const msg of batch.messages) {
@@ -85,7 +88,28 @@ export async function handleIngestQueueBatch(
       continue;
     }
 
+    if (!env.DB) {
+      const delaySeconds = computeRetryDelaySeconds(msg.attempts, jitterFn);
+      logger.error("ingest_queue_missing_db_binding", {
+        messageId: msg.id,
+        episodeUuid: params.episodeUuid,
+        attempts: msg.attempts,
+        delaySeconds,
+      });
+      msg.retry({ delaySeconds });
+      retried += 1;
+      continue;
+    }
+
+    const authorizingKeyId = params.authorizedByKeyId ?? params.createdByKeyId;
     try {
+      await assertIngestKeyAuthorized(env.DB, {
+        tenantId: params.tenantId,
+        groupId: params.groupId,
+        keyId: authorizingKeyId,
+        nowMs: options?.nowMs?.() ?? Date.now(),
+      });
+
       const workflowId = await deriveIngestWorkflowId(params.tenantId, params.episodeUuid);
       await workflowBinding.create({
         id: workflowId,
@@ -94,6 +118,21 @@ export async function handleIngestQueueBatch(
       msg.ack();
       acked += 1;
     } catch (err) {
+      if (err instanceof AuthError && (err.status === 401 || err.status === 403)) {
+        logger.warn("ingest_queue_auth_rejected", {
+          messageId: msg.id,
+          keyId: authorizingKeyId ?? null,
+          code: err.code,
+          tenantId: params.tenantId,
+          groupId: params.groupId,
+          episodeUuid: params.episodeUuid,
+        });
+        msg.ack();
+        acked += 1;
+        rejected += 1;
+        continue;
+      }
+
       if (isDuplicateWorkflowError(err)) {
         msg.ack();
         acked += 1;
@@ -121,6 +160,7 @@ export async function handleIngestQueueBatch(
     total: batch.messages.length,
     acked,
     deduplicated,
+    rejected,
     retried,
   });
 
@@ -128,6 +168,7 @@ export async function handleIngestQueueBatch(
     total: batch.messages.length,
     acked,
     deduplicated,
+    rejected,
     retried,
   };
 }

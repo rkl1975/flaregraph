@@ -305,3 +305,62 @@ export async function verifyApiKey(
     allowedGroupIds,
   };
 }
+
+/**
+ * Revalidates that the authorizing API key for an asynchronous ingestion job
+ * (queue delivery, workflow execution, or DLQ replay) is still active,
+ * unexpired, holds `write` or `admin` scope, and permits access to `groupId`.
+ *
+ * `"bootstrap"` is the sole key-less principal (platform bootstrap admin token
+ * has no `api_keys` row) and returns immediately. Missing or blank `keyId`
+ * fails closed with `403 key_authorization_missing`.
+ */
+export async function assertIngestKeyAuthorized(
+  db: D1Database,
+  params: { tenantId: string; groupId: string; keyId: string | undefined; nowMs?: number },
+): Promise<void> {
+  if (!params.keyId || params.keyId.trim().length === 0) {
+    throw new AuthError(
+      403,
+      "key_authorization_missing",
+      "Ingestion job is missing authorizing key_id",
+    );
+  }
+  if (params.keyId === "bootstrap") {
+    return;
+  }
+
+  const nowMs = params.nowMs ?? Date.now();
+  const row = await db
+    .prepare(
+      "SELECT id, tenant_id, scopes, allowed_group_ids, expires_at, revoked_at FROM api_keys WHERE id = ? AND tenant_id = ? LIMIT 1",
+    )
+    .bind(params.keyId, params.tenantId)
+    .first<Omit<ApiKeyRow, "key_hash">>();
+
+  if (!row || row.revoked_at !== null || (row.expires_at !== null && row.expires_at <= nowMs)) {
+    throw new AuthError(401, "unauthorized", "Authorizing API key is missing, revoked, or expired");
+  }
+
+  const scopes = parseScopesJson(row.scopes);
+  const allowedGroupIds = parseAllowedGroupIdsJson(row.allowed_group_ids);
+  if (!scopes || allowedGroupIds === undefined) {
+    throw new AuthError(401, "unauthorized", "Authorizing API key metadata is invalid");
+  }
+
+  if (!scopes.includes("write") && !scopes.includes("admin")) {
+    throw new AuthError(
+      403,
+      "insufficient_scope",
+      "Authorizing API key lacks required 'write' or 'admin' scope",
+    );
+  }
+
+  if (allowedGroupIds !== null && !allowedGroupIds.includes(params.groupId)) {
+    throw new AuthError(
+      403,
+      "group_forbidden",
+      "Authorizing API key does not permit access to this group",
+    );
+  }
+}

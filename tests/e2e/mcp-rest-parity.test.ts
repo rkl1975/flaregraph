@@ -16,7 +16,6 @@ import { redactText } from "../../src/observability/logger";
 import { ServiceError as DirectServiceError, toErrorEnvelope } from "../../src/services/errors";
 import { ServiceError as ReexportedServiceError } from "../../src/services/graphiti";
 import type { AppEnv } from "../../src/types/env";
-import type { AddEpisodeParams } from "../../src/types/workflows";
 import { toVectorId } from "../../src/vector/client";
 import { runAddEpisodePipeline } from "../../src/workflows/add-episode";
 import { runBuildCommunitiesPipeline } from "../../src/workflows/build-communities";
@@ -1231,20 +1230,40 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
     expect(doubleReplay.res.status).toBe(409);
     expect(doubleReplay.data.error).toBe("dlq_already_replayed");
 
-    // Execute replayed workflow job with repaired content (via healthy extraction mock override)
+    // Execute replayed workflow job with original content preserved (via healthy extraction mock override)
     const replayedJob = harness.workflows.addEpisode.calls.shift();
     expect(replayedJob?.params).toBeDefined();
     if (!replayedJob?.params) {
       throw new Error("Expected replayed workflow job");
     }
     expect(replayedJob.params.replay).toBe(true);
-    const healthyAi = createE2EMockAIProviders();
-    const repairedParams: AddEpisodeParams = {
-      ...replayedJob.params,
-      content: "Bob uses Cloudflare D1 for graph storage",
+    expect(replayedJob.params.authorizedByKeyId).toBeDefined();
+    const baseHealthyAi = createE2EMockAIProviders();
+    const healthyAi: AIProviderBundle = {
+      ...baseHealthyAi,
+      extraction: {
+        ...baseHealthyAi.extraction,
+        async extractStructured<T>(params: ExtractStructuredParams<T>): Promise<T> {
+          return params.schema.parse({
+            entities: [
+              { name: "Bob", labels: ["Person"], summary: "Engineer" },
+              { name: "Cloudflare D1", labels: ["Database"], summary: "SQLite database" },
+            ],
+            facts: [
+              {
+                source_entity_name: "Bob",
+                target_entity_name: "Cloudflare D1",
+                name: "USES",
+                fact: "Bob uses Cloudflare D1",
+                valid_at: DEFAULT_TEST_NOW_ISO,
+              },
+            ],
+          });
+        },
+      },
     };
     const replayedOutcome = await runAddEpisodePipeline(
-      repairedParams,
+      replayedJob.params,
       createRecordingStep().step,
       harness.env,
       {
