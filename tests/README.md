@@ -11,15 +11,15 @@ Tests are organized to mirror `src/` domains so editing any source module points
 | `src/config/` | `tests/config/config-env.test.ts` |
 | `src/db/` | `tests/db/schema.test.ts`, `tests/db/db-batch.test.ts`, `tests/workflows/add-episode-edges.test.ts` |
 | `src/graph/` | `tests/graph/triplets.test.ts`, `tests/graph/groups-registry.test.ts`, `tests/workflows/add-episode-entities.test.ts`, `tests/workflows/add-episode-edges.test.ts`, `tests/workflows/communities-sagas.test.ts` |
-| `src/index.ts` | `tests/routes/health.test.ts`, `tests/e2e/mcp-rest-parity.test.ts`, `tests/tooling/architecture-layers.test.ts` |
-| `src/mcp/` | `tests/mcp/mcp.test.ts`, `tests/e2e/mcp-rest-parity.test.ts` |
+| `src/index.ts` | `tests/routes/health.test.ts`, `tests/e2e/mcp-rest-core-workflows.test.ts`, `tests/e2e/mcp-rest-destructive-admin.test.ts`, `tests/e2e/mcp-rest-errors-and-sentinel.test.ts`, `tests/e2e/mcp-rest-isolation-and-parsing.test.ts`, `tests/tooling/architecture-layers.test.ts` |
+| `src/mcp/` | `tests/mcp/mcp.test.ts`, `tests/e2e/mcp-rest-core-workflows.test.ts`, `tests/e2e/mcp-rest-destructive-admin.test.ts`, `tests/e2e/mcp-rest-errors-and-sentinel.test.ts`, `tests/e2e/mcp-rest-isolation-and-parsing.test.ts` |
 | `src/middleware/` | `tests/security/auth-matrix-tenants-and-keys.test.ts`, `tests/security/auth-matrix-access-and-headers.test.ts`, `tests/security/hardening.test.ts`, `tests/observability/observability-logging.test.ts` |
 | `src/observability/` | `tests/observability/observability-logging.unit.test.ts`, `tests/observability/observability-logging.test.ts` |
-| `src/routes/` | `tests/routes/health.test.ts`, `tests/e2e/mcp-rest-parity.test.ts`, `tests/e2e/access-and-import-regressions.test.ts` |
-| `src/schemas/` | `tests/security/ingest-hygiene.test.ts`, `tests/e2e/mcp-rest-parity.test.ts`, `tests/mcp/mcp.test.ts` |
+| `src/routes/` | `tests/routes/health.test.ts`, `tests/e2e/mcp-rest-core-workflows.test.ts`, `tests/e2e/mcp-rest-destructive-admin.test.ts`, `tests/e2e/mcp-rest-errors-and-sentinel.test.ts`, `tests/e2e/mcp-rest-isolation-and-parsing.test.ts`, `tests/e2e/access-and-import-regressions.test.ts` |
+| `src/schemas/` | `tests/security/ingest-hygiene.test.ts`, `tests/e2e/mcp-rest-core-workflows.test.ts`, `tests/e2e/mcp-rest-destructive-admin.test.ts`, `tests/e2e/mcp-rest-errors-and-sentinel.test.ts`, `tests/e2e/mcp-rest-isolation-and-parsing.test.ts`, `tests/mcp/mcp.test.ts` |
 | `src/search/` | `tests/search/hybrid-search.test.ts`, `tests/search/search-sql.test.ts`, `tests/search/search-rerank.unit.test.ts`, `tests/search/search-rerank.test.ts` |
 | `src/security/` | `tests/security/auth-matrix-confirm-tokens.test.ts`, `tests/security/auth-matrix-access-and-headers.test.ts`, `tests/security/hardening.test.ts`, `tests/security/ingest-hygiene.test.ts` |
-| `src/services/` | `tests/services/delete-episode-pruning.test.ts`, `tests/e2e/mcp-rest-parity.test.ts`, `tests/e2e/access-and-import-regressions.test.ts`, `tests/graph/groups-registry.test.ts`, `tests/workflows/reembed-graph.test.ts` |
+| `src/services/` | `tests/services/delete-episode-pruning.test.ts`, `tests/e2e/mcp-rest-core-workflows.test.ts`, `tests/e2e/mcp-rest-destructive-admin.test.ts`, `tests/e2e/mcp-rest-errors-and-sentinel.test.ts`, `tests/e2e/mcp-rest-isolation-and-parsing.test.ts`, `tests/e2e/access-and-import-regressions.test.ts`, `tests/graph/groups-registry.test.ts`, `tests/workflows/reembed-graph.test.ts` |
 | `src/types/` | `tests/config/config-env.test.ts`, `tests/tooling/architecture-layers.test.ts` |
 | `src/vector/` | `tests/vector/vector-client.unit.test.ts`, `tests/vector/vector-client.test.ts`, `tests/config/config-env.test.ts` |
 | `src/workflows/` | `tests/workflows/add-episode-entities.test.ts`, `tests/workflows/add-episode-edges.test.ts`, `tests/workflows/communities-sagas.test.ts`, `tests/workflows/ingest-queue.test.ts`, `tests/workflows/reembed-graph.test.ts`, `tests/workflows/scheduled-communities.test.ts` |
