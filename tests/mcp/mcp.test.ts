@@ -487,14 +487,66 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
     expect(epEntitiesRes.data.count).toBe(1);
     expect(epEntitiesRes.data.entities[0]?.name).toBe("Bob");
 
+    const writeBuildCommDenied = await callMcpTool<{ error: string; status: number }>(
+      harness,
+      writeKey,
+      "build_communities",
+      { group_id: "group-a" },
+    );
+    expect(writeBuildCommDenied.raw.isError).toBe(true);
+    expect(writeBuildCommDenied.data.status).toBe(403);
+    expect(writeBuildCommDenied.data.error).toBe("insufficient_scope");
+
+    const adminBuildCommMissingToken = await callMcpTool<{
+      error: string;
+      status: number;
+      hint?: string;
+    }>(harness, adminKey, "build_communities", { group_id: "group-a" });
+    expect(adminBuildCommMissingToken.raw.isError).toBe(true);
+    expect(adminBuildCommMissingToken.data.status).toBe(403);
+    expect(adminBuildCommMissingToken.data.error).toBe("confirm_token_required");
+    expect(adminBuildCommMissingToken.data.hint).toBe("Call with dry_run=true first");
+
+    const dryBuildComm = await callMcpTool<{
+      dry_run: true;
+      confirm_token: string;
+      impact: { existing_communities: number; entities: number; active_edges: number };
+    }>(harness, adminKey, "build_communities", { group_id: "group-a", dry_run: true });
+    expect(dryBuildComm.raw.isError).toBeUndefined();
+    expect(dryBuildComm.data.dry_run).toBe(true);
+    expect(dryBuildComm.data.confirm_token).toMatch(/^fgct_/);
+    expect(dryBuildComm.data.impact).toEqual({
+      existing_communities: 0,
+      entities: 1,
+      active_edges: 0,
+    });
+    expect(harness.workflows.buildCommunities.calls).toHaveLength(0);
+
     const buildCommRes = await callMcpTool<{
       workflow_id: string;
       status: string;
       group_id: string;
-    }>(harness, writeKey, "build_communities", { group_id: "group-a" });
+    }>(harness, adminKey, "build_communities", {
+      group_id: "group-a",
+      confirm_token: dryBuildComm.data.confirm_token,
+    });
     expect(buildCommRes.raw.isError).toBeUndefined();
     expect(buildCommRes.data.status).toBe("queued");
-    expect(harness.workflows.buildCommunities.calls.length).toBeGreaterThanOrEqual(1);
+    expect(buildCommRes.data.group_id).toBe("group-a");
+    expect(harness.workflows.buildCommunities.calls).toHaveLength(1);
+
+    const replayBuildComm = await callMcpTool<{ error: string; status: number }>(
+      harness,
+      adminKey,
+      "build_communities",
+      {
+        group_id: "group-a",
+        confirm_token: dryBuildComm.data.confirm_token,
+      },
+    );
+    expect(replayBuildComm.raw.isError).toBe(true);
+    expect(replayBuildComm.data.status).toBe(403);
+    expect(harness.workflows.buildCommunities.calls).toHaveLength(1);
 
     const sagaRes = await callMcpTool<{
       uuid: string;

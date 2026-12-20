@@ -554,7 +554,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
   });
 
   it("3 & 4: executes AddEpisodeWorkflow from MCP add_memory & REST POST /v1/episodes, verifies identical provenance & bi-temporal facts, then builds communities and summarizes saga via REST & MCP", async () => {
-    const { tenantId, readKey, writeKey } = await bootstrapTenantAndKeys(
+    const { tenantId, readKey, writeKey, adminKey } = await bootstrapTenantAndKeys(
       harness,
       "tenant-workflow",
     );
@@ -729,27 +729,115 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
     expect(superseded?.valid_at).toBe("2026-01-10T00:00:00.000Z");
     expect(superseded?.invalid_at).toBe("2026-06-15T00:00:00.000Z");
 
-    // Step 4a: build_communities via REST + MCP -> execute BuildCommunitiesWorkflow -> verify GET /v1/communities
+    // Step 4a: build_communities via REST + MCP -> enforce admin scope & two-phase confirm_token -> execute BuildCommunitiesWorkflow -> verify GET /v1/communities
+    const restWriteDenied = await restRequest<{ error: string }>(harness, "/v1/communities/build", {
+      method: "POST",
+      token: writeKey,
+      body: { group_id: "career" },
+    });
+    expect(restWriteDenied.res.status).toBe(403);
+    expect(restWriteDenied.data.error).toBe("insufficient_scope");
+
+    const mcpWriteDenied = await callMcpTool<{ error: string; status: number }>(
+      harness,
+      writeKey,
+      "build_communities",
+      { group_id: "career" },
+    );
+    expect(mcpWriteDenied.raw.isError).toBe(true);
+    expect(mcpWriteDenied.data.status).toBe(403);
+    expect(mcpWriteDenied.data.error).toBe("insufficient_scope");
+
+    const restMissingToken = await restRequest<{ error: string }>(
+      harness,
+      "/v1/communities/build",
+      {
+        method: "POST",
+        token: adminKey,
+        body: { group_id: "career" },
+      },
+    );
+    expect(restMissingToken.res.status).toBe(403);
+    expect(restMissingToken.data.error).toBe("confirm_token_required");
+
+    const mcpMissingToken = await callMcpTool<{ error: string; status: number }>(
+      harness,
+      adminKey,
+      "build_communities",
+      { group_id: "career" },
+    );
+    expect(mcpMissingToken.raw.isError).toBe(true);
+    expect(mcpMissingToken.data.status).toBe(403);
+    expect(mcpMissingToken.data.error).toBe("confirm_token_required");
+
+    const restDryBuildComm = await restRequest<{
+      dry_run: true;
+      confirm_token: string;
+      impact: { existing_communities: number; entities: number; active_edges: number };
+    }>(harness, "/v1/communities/build", {
+      method: "POST",
+      token: adminKey,
+      body: { group_id: "career", dry_run: true },
+    });
+    expect(restDryBuildComm.res.status).toBe(200);
+    expect(restDryBuildComm.data.dry_run).toBe(true);
+    expect(restDryBuildComm.data.confirm_token).toMatch(/^fgct_/);
+    expect(restDryBuildComm.data.impact.existing_communities).toBe(0);
+    expect(restDryBuildComm.data.impact.entities).toBeGreaterThanOrEqual(2);
+    expect(restDryBuildComm.data.impact.active_edges).toBeGreaterThanOrEqual(1);
+
     const restBuildComm = await restRequest<{ workflow_id: string; status: string }>(
       harness,
       "/v1/communities/build",
       {
         method: "POST",
-        token: writeKey,
+        token: adminKey,
+        headers: { "X-Confirm-Token": restDryBuildComm.data.confirm_token },
         body: { group_id: "career" },
       },
     );
     expect(restBuildComm.res.status).toBe(202);
     expect(restBuildComm.data.status).toBe("queued");
 
+    const restReplayBuildComm = await restRequest<{ error: string }>(
+      harness,
+      "/v1/communities/build",
+      {
+        method: "POST",
+        token: adminKey,
+        headers: { "X-Confirm-Token": restDryBuildComm.data.confirm_token },
+        body: { group_id: "career" },
+      },
+    );
+    expect(restReplayBuildComm.res.status).toBe(403);
+
+    const mcpDryBuildComm = await callMcpTool<{
+      dry_run: true;
+      confirm_token: string;
+      impact: { existing_communities: number; entities: number; active_edges: number };
+    }>(harness, adminKey, "build_communities", { group_id: "career", dry_run: true });
+    expect(mcpDryBuildComm.raw.isError).toBeUndefined();
+    expect(mcpDryBuildComm.data.dry_run).toBe(true);
+    expect(mcpDryBuildComm.data.confirm_token).toMatch(/^fgct_/);
+    expect(mcpDryBuildComm.data.impact).toEqual(restDryBuildComm.data.impact);
+
     const mcpBuildComm = await callMcpTool<{ workflow_id: string; status: string }>(
       harness,
-      writeKey,
+      adminKey,
       "build_communities",
-      { group_id: "career" },
+      { group_id: "career", confirm_token: mcpDryBuildComm.data.confirm_token },
     );
     expect(mcpBuildComm.raw.isError).toBeUndefined();
     expect(mcpBuildComm.data.status).toBe("queued");
+
+    const mcpReplayBuildComm = await callMcpTool<{ error: string; status: number }>(
+      harness,
+      adminKey,
+      "build_communities",
+      { group_id: "career", confirm_token: mcpDryBuildComm.data.confirm_token },
+    );
+    expect(mcpReplayBuildComm.raw.isError).toBe(true);
+    expect(mcpReplayBuildComm.data.status).toBe(403);
     expect(harness.workflows.buildCommunities.calls).toHaveLength(2);
 
     const commJob = harness.workflows.buildCommunities.calls[0];
@@ -1799,7 +1887,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
       get_entity_edge: { uuid: "22222222-2222-4222-8222-222222222222" },
       delete_entity_edge: { uuid: "22222222-2222-4222-8222-222222222222", dry_run: true },
       get_episode_entities: { uuid: "11111111-1111-4111-8111-111111111111" },
-      build_communities: { group_id: "main" },
+      build_communities: { group_id: "main", dry_run: true },
       summarize_saga: { saga_name: "career" },
       clear_graph: { dry_run: true },
       get_status: {},
@@ -1930,7 +2018,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity", 
         method: "POST",
         path: "/v1/communities/build",
         token: adminKey,
-        body: { group_id: "main" },
+        body: { group_id: "main", dry_run: true },
       },
       { name: "list-communities", method: "GET", path: "/v1/communities", token: adminKey },
       {

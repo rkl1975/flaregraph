@@ -254,9 +254,9 @@ export function registerGraphitiTools(
     "build_communities",
     {
       description:
-        "Queue the on-demand BuildCommunitiesWorkflow to cluster and summarize entity communities for a group.",
+        "Two-phase destructive community rebuild that destroys and regenerates entity communities for a group via BuildCommunitiesWorkflow (requires admin scope and dry_run=true -> confirm_token).",
       inputSchema: BuildCommunitiesSchema,
-      annotations: WRITE_ANNOTATIONS,
+      annotations: DESTRUCTIVE_ANNOTATIONS,
     },
     wrapTool("build_communities", (args) => buildCommunitiesService(deps, auth, args)),
   );

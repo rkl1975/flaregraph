@@ -32,8 +32,8 @@ All `/v1/*` and `/mcp` routes require `Authorization: Bearer <token>`. (`GET /he
    - Strictly bound to the key's `tenant_id` (`403 tenant_forbidden` if attempting to target another tenant).
    - **Scopes:**
      - `read`: Read/search/status endpoints and tools.
-     - `write`: Ingestion (`add_memory`), `add_triplet`, `build_communities`, `summarize_saga`, and single-item deletes (`delete_episode`, `delete_entity_edge`).
-     - `admin`: Grants all `read` and `write` permissions for the tenant, plus `/v1/graph/clear`, `/v1/admin/keys`, `/v1/admin/keys/:id/revoke`, `/v1/admin/dlq`, `/v1/admin/dlq/:id/replay`, `/v1/admin/import`, `/v1/admin/reembed`, and exact `vector_count` in `/v1/status`. Cannot call `POST /v1/admin/tenants` (`403 bootstrap_required`).
+     - `write`: Ingestion (`add_memory`), `add_triplet`, `summarize_saga`, and single-item deletes (`delete_episode`, `delete_entity_edge`).
+     - `admin`: Grants all `read` and `write` permissions for the tenant, plus `build_communities` (`POST /v1/communities/build`), `/v1/graph/clear`, `/v1/admin/keys`, `/v1/admin/keys/:id/revoke`, `/v1/admin/dlq`, `/v1/admin/dlq/:id/replay`, `/v1/admin/import`, `/v1/admin/reembed`, and exact `vector_count` in `/v1/status`. Cannot call `POST /v1/admin/tenants` (`403 bootstrap_required`).
    - **`allowed_group_ids`:**
      - `null`: All groups permitted for the tenant.
      - `[]` (empty array): All group-scoped endpoints and tools are denied (`403`).
@@ -63,6 +63,7 @@ When `CF_ACCESS_ENABLED` is `"true"`, the Worker additionally requires `Cf-Acces
 Destructive operations never execute on the first call without confirmation:
 - `DELETE /v1/episodes/:uuid` / MCP `delete_episode`
 - `DELETE /v1/edges/:uuid` / MCP `delete_entity_edge`
+- `POST /v1/communities/build` / MCP `build_communities`
 - `POST /v1/graph/clear` / MCP `clear_graph`
 - `POST /v1/admin/keys/:id/revoke`
 - `POST /v1/admin/reembed` (when `FEATURE_BULK_REEMBED === "true"`)
@@ -165,7 +166,7 @@ Common HTTP status codes (allowlisted extra fields such as `issues`, `hint`, `va
 
 | Method & Path | Auth Scope | Request / Query | Response |
 | :--- | :--- | :--- | :--- |
-| `POST /v1/communities/build` | `write` | Optional JSON: `{ group_id? ("main"), tenant_id? }` | `202 { workflow_id, tenant_id, group_id, status: "queued" }` |
+| `POST /v1/communities/build` | `admin` | JSON/Query: `{ group_id? ("main"), tenant_id?, dry_run?, confirm_token? }` or `?dry_run=true` + `X-Confirm-Token` | `200` dry-run `{ dry_run, confirm_token, expires_at, impact: { existing_communities, entities, active_edges } }` or `202 { workflow_id, tenant_id, group_id, status: "queued" }` |
 | `GET /v1/communities` | `read` | Query: `group_id?`, `limit?` (`1..50`, default `20`), `tenant_id?` | `200 { tenant_id, communities, count }` |
 | `POST /v1/sagas/:name/summarize` | `write` | Path `:name` -> `saga_name`; Query/Body: `group_id? ("main")`, `tenant_id?` | `200 { uuid, name, summary, episodeCount, updatedAt }` |
 | `POST /v1/graph/clear` | `admin` | Query/Body: `group_id?`, `group_ids?`, `tenant_id?`, `dry_run=true` or `X-Confirm-Token` / `confirm_token` | `200` dry-run token or `{ cleared: true, tenant_id, group_ids, impact: { episodes, entities, edges, communities, sagas, episode_entities } }` |
@@ -224,7 +225,7 @@ curl -fsS -X DELETE "${WORKER_URL}/v1/episodes/${EPISODE_UUID}" \
 | `get_entity_edge` | `read` | readOnly, idempotent | `uuid` (req), `tenant_id?` |
 | `delete_entity_edge` | `write` or `admin` | destructive | `uuid` (req), `dry_run?`, `confirm_token?`, `tenant_id?` |
 | `get_episode_entities` | `read` | readOnly, idempotent | `uuid` (req), `tenant_id?` |
-| `build_communities` | `write` | write | `group_id` (def `"main"`), `tenant_id?` |
+| `build_communities` | `admin` | destructive | `group_id` (def `"main"`), `dry_run?`, `confirm_token?`, `tenant_id?` |
 | `summarize_saga` | `write` | write | `saga_name` (req), `group_id` (def `"main"`), `tenant_id?` |
 | `clear_graph` | `admin` | destructive | `group_id?`, `group_ids?`, `dry_run?`, `confirm_token?`, `tenant_id?` |
 | `get_status` | `read` or `admin` | readOnly, idempotent | `tenant_id?` |

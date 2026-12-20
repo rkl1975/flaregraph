@@ -213,7 +213,7 @@ Primary key: `(tenant_id, uuid)`. Unique constraint: `idx_sagas_tenant_group_nam
 
 ### `confirm_tokens` (`0001_initial.sql`)
 
-Single-use two-phase confirmation tokens (`fgct_...`) for destructive operations (`delete_episode`, `delete_entity_edge`, `clear_graph`, `revoke` key, `reembed`).
+Single-use two-phase confirmation tokens (`fgct_...`) for destructive operations (`delete_episode`, `delete_entity_edge`, `build_communities`, `clear_graph`, `revoke` key, `reembed`).
 
 | Column | Type | Constraints | Notes |
 | :--- | :--- | :--- | :--- |
