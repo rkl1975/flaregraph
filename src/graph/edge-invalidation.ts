@@ -294,34 +294,22 @@ async function fetchActiveEdgesForEntitySet(
     return [];
   }
 
-  const uniqueUuids = Array.from(new Set(entityUuids));
-  const byUuid = new Map<string, EdgeRecord>();
+  const uniqueUuidsJson = JSON.stringify(Array.from(new Set(entityUuids)));
+  const res = await db
+    .prepare(
+      `SELECT tenant_id, uuid, group_id, source_node_uuid, target_node_uuid,
+              name, fact, text_sha256, episodes, created_at, valid_at, invalid_at, expired_at, attributes
+         FROM edges
+        WHERE tenant_id = ?
+          AND group_id = ?
+          AND invalid_at IS NULL
+          AND source_node_uuid IN (SELECT value FROM json_each(?))
+          AND target_node_uuid IN (SELECT value FROM json_each(?))`,
+    )
+    .bind(tenantId, groupId, uniqueUuidsJson, uniqueUuidsJson)
+    .all<EdgeRecord>();
 
-  for (const sourceChunk of chunkArray(uniqueUuids, D1_IN_CLAUSE_CHUNK_SIZE)) {
-    const sourcePlaceholders = sourceChunk.map(() => "?").join(", ");
-    for (const targetChunk of chunkArray(uniqueUuids, D1_IN_CLAUSE_CHUNK_SIZE)) {
-      const targetPlaceholders = targetChunk.map(() => "?").join(", ");
-      const res = await db
-        .prepare(
-          `SELECT tenant_id, uuid, group_id, source_node_uuid, target_node_uuid,
-                  name, fact, text_sha256, episodes, created_at, valid_at, invalid_at, expired_at, attributes
-             FROM edges
-            WHERE tenant_id = ?
-              AND group_id = ?
-              AND invalid_at IS NULL
-              AND source_node_uuid IN (${sourcePlaceholders})
-              AND target_node_uuid IN (${targetPlaceholders})`,
-        )
-        .bind(tenantId, groupId, ...sourceChunk, ...targetChunk)
-        .all<EdgeRecord>();
-
-      for (const row of res.results ?? []) {
-        byUuid.set(row.uuid, row);
-      }
-    }
-  }
-
-  return Array.from(byUuid.values());
+  return res.results ?? [];
 }
 
 async function fetchActiveEdgesByUuids(

@@ -36,7 +36,7 @@ npm run deploy:local    # Deploy Worker using gitignored wrangler.local.jsonc
 - `src/observability/`: Structured JSON logger and deterministic secret redaction (`logger.ts`).
 - `src/workflows/`: Durable Workflows (`add-episode.ts`, `build-communities.ts`, `reembed-graph.ts`), queue consumer (`ingest-queue.ts`), and cron scheduler (`scheduled-communities.ts`).
 - `src/graph/`: Entity resolution, bi-temporal edge invalidation, triplets, and sagas.
-- `src/search/`: Hybrid RRF search (`hybrid.ts`), FTS5 sanitizer (`fts.ts`), cycle-safe recursive CTE traversal (`traversal.ts`), and BGE/MMR reranking (`rerank.ts`).
+- `src/search/`: Hybrid RRF search (`hybrid.ts`), FTS5 sanitizer (`fts.ts`), iterative level-wise BFS traversal with global deduplication (`traversal.ts`), and BGE/MMR reranking (`rerank.ts`).
 - `src/ai/`: 3-slot pluggable AI adapters (`errors.ts`, `provider.ts`, `extraction.ts`, `embeddings.ts`, `decisions.ts`, `ssrf.ts`; embeddings are strictly 768-dim).
 - `src/auth/`: Keyed `HMAC-SHA256` `fg_` API key hashing and verification (`keys.ts`) and transport-agnostic scope/auth guards (`scopes.ts`).
 - `src/middleware/`: Auth/Cloudflare Access JWKS verification (`auth.ts`) and structured request logging (`logging.ts`).

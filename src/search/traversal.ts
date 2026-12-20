@@ -26,10 +26,10 @@ export interface GraphTraversalResult {
   edgeDistances: Map<string, number>;
 }
 
-interface TraversalRow {
-  node_uuid: string;
+interface TraversalEdgeRow {
   edge_uuid: string;
-  hop: number;
+  source_node_uuid: string;
+  target_node_uuid: string;
 }
 
 function clampMaxHops(requested?: number): number {
@@ -44,35 +44,6 @@ function clampMaxVisited(requested?: number): number {
     return DEFAULT_TRAVERSAL_MAX_VISITED;
   }
   return Math.min(Math.max(1, Math.floor(requested)), HARD_CAP_TRAVERSAL_VISITED);
-}
-
-function buildEdgePredicates(
-  alias: string,
-  tenantId: string,
-  allowedGroups: string[] | null,
-  onlyActive: boolean,
-  edgeTypes: string[] | undefined,
-): { clauses: string[]; bindings: unknown[] } {
-  const clauses = [`${alias}.tenant_id = ?`];
-  const bindings: unknown[] = [tenantId];
-
-  if (allowedGroups !== null) {
-    const placeholders = allowedGroups.map(() => "?").join(", ");
-    clauses.push(`${alias}.group_id IN (${placeholders})`);
-    bindings.push(...allowedGroups);
-  }
-
-  if (onlyActive) {
-    clauses.push(`${alias}.invalid_at IS NULL`);
-  }
-
-  if (edgeTypes && edgeTypes.length > 0) {
-    const placeholders = edgeTypes.map(() => "?").join(", ");
-    clauses.push(`${alias}.name IN (${placeholders})`);
-    bindings.push(...edgeTypes);
-  }
-
-  return { clauses, bindings };
 }
 
 export async function traverseGraphFromCenter(
@@ -122,114 +93,82 @@ export async function traverseGraphFromCenter(
   const maxVisited = clampMaxVisited(params.maxVisited);
   const onlyActive = params.onlyActive === true;
 
-  const baseFilter = buildEdgePredicates(
-    "e",
-    tenantId,
-    allowedGroups,
-    onlyActive,
-    normalizedEdgeTypes,
-  );
-  const recursiveFilter = buildEdgePredicates(
-    "e",
-    tenantId,
-    allowedGroups,
-    onlyActive,
-    normalizedEdgeTypes,
-  );
-
   const centerUuid = centerNode.uuid;
-
-  const sql = `
-    WITH RECURSIVE traversal(node_uuid, edge_uuid, hop, visited_path) AS (
-      SELECT
-        CASE
-          WHEN e.source_node_uuid = ? THEN e.target_node_uuid
-          ELSE e.source_node_uuid
-        END AS node_uuid,
-        e.uuid AS edge_uuid,
-        1 AS hop,
-        ',' || ? || ',' ||
-          CASE
-            WHEN e.source_node_uuid = ? THEN e.target_node_uuid
-            ELSE e.source_node_uuid
-          END || ',' AS visited_path
-      FROM edges e
-      WHERE ${baseFilter.clauses.join(" AND ")}
-        AND (e.source_node_uuid = ? OR e.target_node_uuid = ?)
-        AND CASE
-              WHEN e.source_node_uuid = ? THEN e.target_node_uuid
-              ELSE e.source_node_uuid
-            END != ?
-
-      UNION ALL
-
-      SELECT
-        CASE
-          WHEN e.source_node_uuid = t.node_uuid THEN e.target_node_uuid
-          ELSE e.source_node_uuid
-        END AS node_uuid,
-        e.uuid AS edge_uuid,
-        t.hop + 1 AS hop,
-        t.visited_path ||
-          CASE
-            WHEN e.source_node_uuid = t.node_uuid THEN e.target_node_uuid
-            ELSE e.source_node_uuid
-          END || ',' AS visited_path
-      FROM traversal t
-      JOIN edges e
-        ON ${recursiveFilter.clauses.join(" AND ")}
-       AND (e.source_node_uuid = t.node_uuid OR e.target_node_uuid = t.node_uuid)
-      WHERE t.hop < ?
-        AND instr(
-              t.visited_path,
-              ',' || CASE
-                       WHEN e.source_node_uuid = t.node_uuid THEN e.target_node_uuid
-                       ELSE e.source_node_uuid
-                     END || ','
-            ) = 0
-      LIMIT ?
-    )
-    SELECT
-      node_uuid,
-      edge_uuid,
-      hop
-    FROM traversal
-    ORDER BY hop ASC, node_uuid ASC, edge_uuid ASC
-  `;
-
-  const bindings: unknown[] = [
-    centerUuid,
-    centerUuid,
-    centerUuid,
-    ...baseFilter.bindings,
-    centerUuid,
-    centerUuid,
-    centerUuid,
-    centerUuid,
-    ...recursiveFilter.bindings,
-    maxHops,
-    maxVisited,
-  ];
-
-  const result = await db
-    .prepare(sql)
-    .bind(...bindings)
-    .all<TraversalRow>();
-
   const nodeDistances = new Map<string, number>();
   const edgeDistances = new Map<string, number>();
   nodeDistances.set(centerUuid, 0);
 
-  for (const row of result.results) {
-    const existingNodeHop = nodeDistances.get(row.node_uuid);
-    if (existingNodeHop === undefined || row.hop < existingNodeHop) {
-      nodeDistances.set(row.node_uuid, row.hop);
+  let frontier: string[] = [centerUuid];
+
+  for (
+    let hop = 1;
+    hop <= maxHops && frontier.length > 0 && edgeDistances.size < maxVisited;
+    hop++
+  ) {
+    const frontierJson = JSON.stringify(frontier);
+    const conditions: string[] = [
+      "e.tenant_id = ?",
+      "e.source_node_uuid != e.target_node_uuid",
+      "(e.source_node_uuid IN (SELECT value FROM json_each(?)) OR e.target_node_uuid IN (SELECT value FROM json_each(?)))",
+    ];
+    const bindings: unknown[] = [tenantId, frontierJson, frontierJson];
+
+    if (allowedGroups !== null) {
+      conditions.push("e.group_id IN (SELECT value FROM json_each(?))");
+      bindings.push(JSON.stringify(allowedGroups));
     }
 
-    const existingEdgeHop = edgeDistances.get(row.edge_uuid);
-    if (existingEdgeHop === undefined || row.hop < existingEdgeHop) {
-      edgeDistances.set(row.edge_uuid, row.hop);
+    if (onlyActive) {
+      conditions.push("e.invalid_at IS NULL");
     }
+
+    if (normalizedEdgeTypes && normalizedEdgeTypes.length > 0) {
+      conditions.push("e.name IN (SELECT value FROM json_each(?))");
+      bindings.push(JSON.stringify(normalizedEdgeTypes));
+    }
+
+    if (edgeDistances.size > 0) {
+      conditions.push("e.uuid NOT IN (SELECT value FROM json_each(?))");
+      bindings.push(JSON.stringify(Array.from(edgeDistances.keys())));
+    }
+
+    const remaining = maxVisited - edgeDistances.size;
+    bindings.push(remaining);
+
+    const sql = `
+      SELECT
+        e.uuid AS edge_uuid,
+        e.source_node_uuid,
+        e.target_node_uuid
+      FROM edges e
+      WHERE ${conditions.join(" AND ")}
+      ORDER BY e.uuid ASC
+      LIMIT ?
+    `;
+
+    const result = await db
+      .prepare(sql)
+      .bind(...bindings)
+      .all<TraversalEdgeRow>();
+
+    const nextFrontierSet = new Set<string>();
+    for (const row of result.results) {
+      if (!edgeDistances.has(row.edge_uuid)) {
+        edgeDistances.set(row.edge_uuid, hop);
+      }
+      if (!nodeDistances.has(row.source_node_uuid)) {
+        nextFrontierSet.add(row.source_node_uuid);
+      }
+      if (!nodeDistances.has(row.target_node_uuid)) {
+        nextFrontierSet.add(row.target_node_uuid);
+      }
+    }
+
+    const nextFrontier = Array.from(nextFrontierSet).sort();
+    for (const uuid of nextFrontier) {
+      nodeDistances.set(uuid, hop);
+    }
+    frontier = nextFrontier;
   }
 
   return { nodeDistances, edgeDistances };

@@ -1,11 +1,16 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { AuthError } from "../../src/auth/keys";
+import { resolveAndInvalidateEdgeBatch } from "../../src/graph/edge-invalidation";
 import { sanitizeFtsQuery, searchEdgesFts, searchEntitiesFts } from "../../src/search/fts";
 import { traverseGraphFromCenter } from "../../src/search/traversal";
 import type { AppEnv } from "../../src/types/env";
+import { TenantVectorizeClient } from "../../src/vector/client";
+import { createMockDecisionProvider, createMockEmbeddingProvider } from "../helpers/ai";
 import { makeApiKeyAuth } from "../helpers/auth";
 import { ensureTestMigrations, seedTenant } from "../helpers/db";
+import { MockVectorize } from "../helpers/mock-vectorize";
+import { makeWeightedVector } from "../helpers/vectors";
 import { insertEdge, insertEntity, SEARCH_TEST_NOW_ISO as NOW_ISO } from "./fixtures";
 
 const testEnv = env as unknown as AppEnv;
@@ -236,7 +241,7 @@ describe("src/search/fts + src/search/traversal: FTS5 sanitizer, BM25 search, an
     });
   });
 
-  describe("Cycle-safe recursive CTE graph traversal", () => {
+  describe("Cycle-safe iterative BFS graph traversal", () => {
     const tenantCycle = "trav-tenant-a";
     const tenantOther = "trav-tenant-b";
     const authCycle = makeApiKeyAuth({ tenantId: tenantCycle });
@@ -523,6 +528,276 @@ describe("src/search/fts + src/search/traversal: FTS5 sanitizer, BM25 search, an
       });
       expect(groupScoped.nodeDistances.has("n-secret")).toBe(false);
       expect(groupScoped.edgeDistances.has("e-secret")).toBe(false);
+    });
+
+    it("handles 50 group_ids + 50 edge_types simultaneously without D1 100-param overflow", async () => {
+      const fiftyGroups = Array.from({ length: 50 }, (_, idx) =>
+        idx === 0 ? "group-1" : `extra-group-${idx}`,
+      );
+      const fiftyEdgeTypes = Array.from({ length: 50 }, (_, idx) =>
+        idx === 0 ? "LINKS" : idx === 1 ? "FUNDS" : `EXTRA_EDGE_TYPE_${idx}`,
+      );
+
+      // FTS entity search with 50 groupIds
+      const entityHits = await searchEntitiesFts(testEnv.DB, authCycle, {
+        query: "cyc",
+        groupIds: fiftyGroups,
+      });
+      expect(entityHits.some((row) => row.uuid === "cyc-a")).toBe(true);
+
+      // FTS edge search with 50 groupIds + 50 edgeTypes simultaneously (>100 raw placeholders)
+      const edgeHits = await searchEdgesFts(testEnv.DB, authCycle, {
+        query: "LINKS",
+        groupIds: fiftyGroups,
+        edgeTypes: fiftyEdgeTypes,
+      });
+      expect(edgeHits.map((row) => row.uuid).sort()).toEqual(["e-ab", "e-bc", "e-ca"]);
+
+      // Traversal with 50 groupIds + 50 edgeTypes simultaneously
+      const travRes = await traverseGraphFromCenter(testEnv.DB, authCycle, {
+        centerNodeUuid: "cyc-a",
+        groupIds: fiftyGroups,
+        edgeTypes: fiftyEdgeTypes,
+        maxHops: 2,
+      });
+      expect(Array.from(travRes.nodeDistances.entries())).toEqual([
+        ["cyc-a", 0],
+        ["cyc-b", 1],
+        ["cyc-c", 1],
+      ]);
+      expect(travRes.edgeDistances.get("e-bc")).toBe(2);
+
+      // Edge invalidation active-edge lookup with >= 50 unique entity UUIDs (previously 102 bound params)
+      const tenantBulk = "bulk-invalidation-tenant";
+      await seedTenant(testEnv.DB, { id: tenantBulk, createdAt: NOW_ISO });
+      const entityStmts: D1PreparedStatement[] = [];
+      const nameToUuid: Record<string, string> = {};
+      for (let i = 0; i < 54; i++) {
+        const name = `bulk-ent-${String(i).padStart(2, "0")}`;
+        const uuid = `bulk-uuid-${String(i).padStart(2, "0")}`;
+        nameToUuid[name] = uuid;
+        entityStmts.push(
+          testEnv.DB.prepare(
+            `INSERT INTO entities (
+              tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ).bind(
+            tenantBulk,
+            uuid,
+            "group-1",
+            name,
+            name,
+            '["Entity"]',
+            name,
+            `sha-${uuid}`,
+            NOW_ISO,
+            NOW_ISO,
+          ),
+        );
+      }
+      await testEnv.DB.batch(entityStmts);
+      await testEnv.DB.prepare(
+        `INSERT INTO episodes (
+          tenant_id, uuid, group_id, name, source, source_description, content, content_sha256,
+          reference_time, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+        .bind(
+          tenantBulk,
+          "ep-bulk-54",
+          "group-1",
+          "bulk-54",
+          "text",
+          "test",
+          "bulk test",
+          "sha-ep-bulk-54",
+          NOW_ISO,
+          NOW_ISO,
+        )
+        .run();
+
+      const facts = Array.from({ length: 27 }, (_, idx) => ({
+        name: "CONNECTS",
+        fact: `Connects bulk entity ${idx * 2} to ${idx * 2 + 1}`,
+        source_entity_name: `bulk-ent-${String(idx * 2).padStart(2, "0")}`,
+        target_entity_name: `bulk-ent-${String(idx * 2 + 1).padStart(2, "0")}`,
+      }));
+
+      const invResult = await resolveAndInvalidateEdgeBatch(
+        {
+          db: testEnv.DB,
+          vectorize: new TenantVectorizeClient(new MockVectorize()),
+          embedding: createMockEmbeddingProvider({
+            fallbackVector: makeWeightedVector({ 7: 1 }),
+          }),
+          decision: createMockDecisionProvider({
+            defaultYesNo: { answer: false, confidence: 1, yesProbability: 0 },
+          }),
+        },
+        {
+          tenantId: tenantBulk,
+          groupId: "group-1",
+          episodeUuid: "ep-bulk-54",
+          referenceTime: NOW_ISO,
+          facts,
+          nameToUuid,
+          nowIso: NOW_ISO,
+        },
+      );
+      expect(invResult.edgeUuids).toHaveLength(27);
+    });
+
+    it("discovers hop-2 targets in a dense K_12 clique without path-explosion and truncates deterministically", async () => {
+      const tenantDense = "trav-tenant-dense";
+      const authDense = makeApiKeyAuth({ tenantId: tenantDense });
+      await seedTenant(testEnv.DB, { id: tenantDense, createdAt: NOW_ISO });
+
+      const entityStmts: D1PreparedStatement[] = [];
+      for (let i = 0; i < 12; i++) {
+        const id = `k-${String(i).padStart(2, "0")}`;
+        entityStmts.push(
+          testEnv.DB.prepare(
+            `INSERT INTO entities (
+              tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ).bind(
+            tenantDense,
+            id,
+            "group-1",
+            id,
+            id,
+            '["Entity"]',
+            id,
+            `sha-${id}`,
+            NOW_ISO,
+            NOW_ISO,
+          ),
+        );
+      }
+      entityStmts.push(
+        testEnv.DB.prepare(
+          `INSERT INTO entities (
+            tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          tenantDense,
+          "target-hop2",
+          "group-1",
+          "target-hop2",
+          "target-hop2",
+          '["Entity"]',
+          "hop 2 target",
+          "sha-target-hop2",
+          NOW_ISO,
+          NOW_ISO,
+        ),
+      );
+      await testEnv.DB.batch(entityStmts);
+
+      // Complete K_12 clique (66 undirected edges) + 1 edge from k-01 to target-hop2
+      const edgeStmts: D1PreparedStatement[] = [];
+      for (let i = 0; i < 12; i++) {
+        for (let j = i + 1; j < 12; j++) {
+          const src = `k-${String(i).padStart(2, "0")}`;
+          const dst = `k-${String(j).padStart(2, "0")}`;
+          const edgeId = `e-${src}-${dst}`;
+          edgeStmts.push(
+            testEnv.DB.prepare(
+              `INSERT INTO edges (
+                tenant_id, uuid, group_id, source_node_uuid, target_node_uuid,
+                name, fact, text_sha256, episodes, created_at, valid_at, invalid_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+            ).bind(
+              tenantDense,
+              edgeId,
+              "group-1",
+              src,
+              dst,
+              "CLIQUE",
+              `${src} to ${dst}`,
+              `sha-${edgeId}`,
+              '["ep-1"]',
+              NOW_ISO,
+              NOW_ISO,
+            ),
+          );
+        }
+      }
+      edgeStmts.push(
+        testEnv.DB.prepare(
+          `INSERT INTO edges (
+            tenant_id, uuid, group_id, source_node_uuid, target_node_uuid,
+            name, fact, text_sha256, episodes, created_at, valid_at, invalid_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+        ).bind(
+          tenantDense,
+          "e-target-hop2",
+          "group-1",
+          "k-01",
+          "target-hop2",
+          "CLIQUE",
+          "k-01 to target-hop2",
+          "sha-e-target-hop2",
+          '["ep-1"]',
+          NOW_ISO,
+          NOW_ISO,
+        ),
+      );
+      for (let i = 0; i < edgeStmts.length; i += 40) {
+        await testEnv.DB.batch(edgeStmts.slice(i, i + 40));
+      }
+
+      const fullRes = await traverseGraphFromCenter(testEnv.DB, authDense, {
+        centerNodeUuid: "k-00",
+        maxHops: 2,
+      });
+      expect(fullRes.nodeDistances.get("k-00")).toBe(0);
+      expect(fullRes.nodeDistances.get("k-01")).toBe(1);
+      expect(fullRes.nodeDistances.get("target-hop2")).toBe(2);
+      expect(fullRes.edgeDistances.get("e-target-hop2")).toBe(2);
+      expect(fullRes.edgeDistances.size).toBe(67);
+      expect(Array.from(fullRes.nodeDistances.keys())).toEqual([
+        "k-00",
+        "k-01",
+        "k-02",
+        "k-03",
+        "k-04",
+        "k-05",
+        "k-06",
+        "k-07",
+        "k-08",
+        "k-09",
+        "k-10",
+        "k-11",
+        "target-hop2",
+      ]);
+
+      // Deterministic truncation at maxVisited across hops and when capped on hop 1
+      const truncated15A = await traverseGraphFromCenter(testEnv.DB, authDense, {
+        centerNodeUuid: "k-00",
+        maxHops: 3,
+        maxVisited: 15,
+      });
+      const truncated15B = await traverseGraphFromCenter(testEnv.DB, authDense, {
+        centerNodeUuid: "k-00",
+        maxHops: 3,
+        maxVisited: 15,
+      });
+      expect(truncated15A.edgeDistances.size).toBe(15);
+      expect(Array.from(truncated15A.edgeDistances.entries())).toEqual(
+        Array.from(truncated15B.edgeDistances.entries()),
+      );
+      expect(Array.from(truncated15A.nodeDistances.entries())).toEqual(
+        Array.from(truncated15B.nodeDistances.entries()),
+      );
+
+      const truncatedHop1 = await traverseGraphFromCenter(testEnv.DB, authDense, {
+        centerNodeUuid: "k-00",
+        maxHops: 3,
+        maxVisited: 5,
+      });
+      expect(truncatedHop1.edgeDistances.size).toBe(5);
+      expect(truncatedHop1.nodeDistances.size).toBe(6);
     });
   });
 });

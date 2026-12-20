@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { isFeatureFlagEnabled } from "../../src/config/flags";
 import {
+  MAX_RERANK_CANDIDATES,
   type RerankerBinding,
   rerankWithCrossEncoder,
   rerankWithMmr,
@@ -83,5 +84,132 @@ describe("src/search/rerank: pure flag, cross-encoder & MMR helpers", () => {
     ];
     const unicodeDiverse = rerankWithMmr(unicodeItems, (x) => x.text, 2, 0.5);
     expect(unicodeDiverse.map((x) => x.uuid)).toEqual(["jp1", "jp3"]);
+  });
+
+  it("keeps partial cross-encoder winners #1 through rerankWithMmr on a single monotonic RRF scale", async () => {
+    // Tied RRF scores where u1 would normally beat u2 by uuid ASC, and u1 duplicates u2's text while u3 is diverse
+    const tiedRrfItems = [
+      {
+        uuid: "u1",
+        score: 1 / 61,
+        text: "cloudflare d1 sqlite database storage engine",
+      },
+      {
+        uuid: "u2",
+        score: 1 / 61,
+        text: "cloudflare d1 sqlite database storage",
+      },
+      {
+        uuid: "u3",
+        score: 1 / 62,
+        text: "vectorize cosine similarity embeddings index",
+      },
+    ];
+
+    // Partial CE scores u2 high (0.95); u1 and u3 are unscored
+    const partialHighAi: RerankerBinding = {
+      run: vi.fn(async () => ({
+        response: [{ id: 1, score: 0.95 }],
+      })),
+    };
+    const rerankedHigh = await rerankWithCrossEncoder(
+      partialHighAi,
+      "d1 storage",
+      tiedRrfItems,
+      (x) => x.text,
+    );
+    expect(rerankedHigh.map((x) => x.uuid)).toEqual(["u2", "u1", "u3"]);
+    expect(rerankedHigh[0]?.score).toBeCloseTo(1 / 61, 12);
+    expect(rerankedHigh[2]?.score).toBeCloseTo(1 / 62, 12);
+    expect((rerankedHigh[0]?.score ?? 0) > (rerankedHigh[1]?.score ?? 0)).toBe(true);
+    expect((rerankedHigh[1]?.score ?? 0) > (rerankedHigh[2]?.score ?? 0)).toBe(true);
+
+    // MMR keeps CE winner u2 #1 (does not flip tied RRF back to u1) and picks diverse u3 #2
+    const mmrHigh = rerankWithMmr(rerankedHigh, (x) => x.text, 2, 0.5);
+    expect(mmrHigh.map((x) => x.uuid)).toEqual(["u2", "u3"]);
+
+    // Partial CE scores u3 with a low raw CE value (0.01 < 1/61); reassigned scale still keeps u3 #1
+    const partialLowAi: RerankerBinding = {
+      run: vi.fn(async () => ({
+        response: [{ id: 2, score: 0.01 }],
+      })),
+    };
+    const rerankedLow = await rerankWithCrossEncoder(
+      partialLowAi,
+      "vectorize",
+      tiedRrfItems,
+      (x) => x.text,
+    );
+    expect(rerankedLow.map((x) => x.uuid)).toEqual(["u3", "u1", "u2"]);
+    expect((rerankedLow[0]?.score ?? 0) > (rerankedLow[1]?.score ?? 0)).toBe(true);
+    expect((rerankedLow[1]?.score ?? 0) > (rerankedLow[2]?.score ?? 0)).toBe(true);
+
+    const mmrLow = rerankWithMmr(rerankedLow, (x) => x.text, 2, 0.5);
+    expect(mmrLow[0]?.uuid).toBe("u3");
+  });
+
+  it("preserves monotonic ordering for all-equal RRF scores with partial CE scores and handles out-of-range IDs and tails", async () => {
+    const equalRrfItems = [
+      { uuid: "a1", score: 1 / 61, text: "alpha topic one" },
+      { uuid: "a2", score: 1 / 61, text: "beta topic two" },
+      { uuid: "a3", score: 1 / 61, text: "gamma topic three" },
+    ];
+    const partialEqualAi: RerankerBinding = {
+      run: vi.fn(async () => ({
+        response: [{ id: 2, score: 0.42 }],
+      })),
+    };
+    const rerankedEqual = await rerankWithCrossEncoder(
+      partialEqualAi,
+      "gamma",
+      equalRrfItems,
+      (x) => x.text,
+    );
+    expect(rerankedEqual.map((x) => x.uuid)).toEqual(["a3", "a1", "a2"]);
+    expect((rerankedEqual[0]?.score ?? 0) > (rerankedEqual[1]?.score ?? 0)).toBe(true);
+    expect((rerankedEqual[1]?.score ?? 0) > (rerankedEqual[2]?.score ?? 0)).toBe(true);
+
+    const mmrEqual = rerankWithMmr(rerankedEqual, (x) => x.text, 3, 0.7);
+    expect(mmrEqual[0]?.uuid).toBe("a3");
+
+    // Out-of-range IDs only -> fallback to original order and scores
+    const outOfRangeAi: RerankerBinding = {
+      run: vi.fn(async () => ({
+        response: [
+          { id: -1, score: 0.99 },
+          { id: 99, score: 0.88 },
+        ],
+      })),
+    };
+    const fallback = await rerankWithCrossEncoder(
+      outOfRangeAi,
+      "query",
+      equalRrfItems,
+      (x) => x.text,
+    );
+    expect(fallback).toEqual(equalRrfItems);
+
+    // Partial CE scores when candidates exceed MAX_RERANK_CANDIDATES leaves tail untouched
+    const largeCandidates = Array.from({ length: MAX_RERANK_CANDIDATES + 2 }, (_, idx) => ({
+      uuid: `item-${String(idx).padStart(2, "0")}`,
+      score: 1 / (61 + idx),
+      text: `candidate text ${idx}`,
+    }));
+    const partialLargeAi: RerankerBinding = {
+      run: vi.fn(async () => ({
+        response: [{ id: 5, score: 0.9 }],
+      })),
+    };
+    const rerankedLarge = await rerankWithCrossEncoder(
+      partialLargeAi,
+      "candidate",
+      largeCandidates,
+      (x) => x.text,
+    );
+    expect(rerankedLarge).toHaveLength(MAX_RERANK_CANDIDATES + 2);
+    expect(rerankedLarge[0]?.uuid).toBe("item-05");
+    expect(rerankedLarge.slice(MAX_RERANK_CANDIDATES)).toEqual(
+      largeCandidates.slice(MAX_RERANK_CANDIDATES),
+    );
   });
 });

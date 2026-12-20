@@ -22,7 +22,6 @@ export const DEFAULT_RRF_K = 60;
 export const DEFAULT_HYBRID_CANDIDATE_LIMIT = 30;
 export const DEFAULT_HYBRID_MAX_RESULTS = 10;
 export const MAX_HYBRID_RESULTS = 50;
-const D1_IN_CLAUSE_CHUNK_SIZE = 90;
 
 export interface HybridSearchDeps {
   db: D1Database;
@@ -186,65 +185,59 @@ async function hydrateFilteredEdges(
     return hydrated;
   }
 
-  for (let i = 0; i < uuids.length; i += D1_IN_CLAUSE_CHUNK_SIZE) {
-    const chunk = uuids.slice(i, i + D1_IN_CLAUSE_CHUNK_SIZE);
-    const uuidPlaceholders = chunk.map(() => "?").join(", ");
-    const conditions = ["tenant_id = ?", `uuid IN (${uuidPlaceholders})`];
-    const bindings: unknown[] = [tenantId, ...chunk];
+  const conditions = ["tenant_id = ?", "uuid IN (SELECT value FROM json_each(?))"];
+  const bindings: unknown[] = [tenantId, JSON.stringify(uuids)];
 
-    if (allowedGroups !== null) {
-      const groupPlaceholders = allowedGroups.map(() => "?").join(", ");
-      conditions.push(`group_id IN (${groupPlaceholders})`);
-      bindings.push(...allowedGroups);
-    }
+  if (allowedGroups !== null) {
+    conditions.push("group_id IN (SELECT value FROM json_each(?))");
+    bindings.push(JSON.stringify(allowedGroups));
+  }
 
-    if (filters.edgeTypes && filters.edgeTypes.length > 0) {
-      const typePlaceholders = filters.edgeTypes.map(() => "?").join(", ");
-      conditions.push(`name IN (${typePlaceholders})`);
-      bindings.push(...filters.edgeTypes);
-    }
+  if (filters.edgeTypes && filters.edgeTypes.length > 0) {
+    conditions.push("name IN (SELECT value FROM json_each(?))");
+    bindings.push(JSON.stringify(filters.edgeTypes));
+  }
 
-    if (filters.onlyActive === true) {
-      conditions.push("invalid_at IS NULL");
-    }
+  if (filters.onlyActive === true) {
+    conditions.push("invalid_at IS NULL");
+  }
 
-    if (filters.validAt !== undefined && filters.validAt.length > 0) {
-      conditions.push("valid_at IS NOT NULL AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_at) >= ?");
-      bindings.push(normalizeIsoTimestampForComparison(filters.validAt));
-    }
+  if (filters.validAt !== undefined && filters.validAt.length > 0) {
+    conditions.push("valid_at IS NOT NULL AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_at) >= ?");
+    bindings.push(normalizeIsoTimestampForComparison(filters.validAt));
+  }
 
-    if (filters.invalidAt !== undefined && filters.invalidAt.length > 0) {
-      conditions.push("invalid_at IS NOT NULL AND strftime('%Y-%m-%dT%H:%M:%fZ', invalid_at) <= ?");
-      bindings.push(normalizeIsoTimestampForComparison(filters.invalidAt));
-    }
+  if (filters.invalidAt !== undefined && filters.invalidAt.length > 0) {
+    conditions.push("invalid_at IS NOT NULL AND strftime('%Y-%m-%dT%H:%M:%fZ', invalid_at) <= ?");
+    bindings.push(normalizeIsoTimestampForComparison(filters.invalidAt));
+  }
 
-    const sql = `
-      SELECT
-        tenant_id,
-        uuid,
-        group_id,
-        source_node_uuid,
-        target_node_uuid,
-        name,
-        fact,
-        text_sha256,
-        episodes,
-        created_at,
-        valid_at,
-        invalid_at,
-        expired_at,
-        attributes
-      FROM edges
-      WHERE ${conditions.join(" AND ")}
-    `;
+  const sql = `
+    SELECT
+      tenant_id,
+      uuid,
+      group_id,
+      source_node_uuid,
+      target_node_uuid,
+      name,
+      fact,
+      text_sha256,
+      episodes,
+      created_at,
+      valid_at,
+      invalid_at,
+      expired_at,
+      attributes
+    FROM edges
+    WHERE ${conditions.join(" AND ")}
+  `;
 
-    const result = await db
-      .prepare(sql)
-      .bind(...bindings)
-      .all<EdgeRecord>();
-    for (const row of result.results) {
-      hydrated.set(row.uuid, row);
-    }
+  const result = await db
+    .prepare(sql)
+    .bind(...bindings)
+    .all<EdgeRecord>();
+  for (const row of result.results) {
+    hydrated.set(row.uuid, row);
   }
 
   return hydrated;
@@ -261,42 +254,37 @@ async function hydrateFilteredEntities(
     return hydrated;
   }
 
-  for (let i = 0; i < uuids.length; i += D1_IN_CLAUSE_CHUNK_SIZE) {
-    const chunk = uuids.slice(i, i + D1_IN_CLAUSE_CHUNK_SIZE);
-    const uuidPlaceholders = chunk.map(() => "?").join(", ");
-    const conditions = ["tenant_id = ?", `uuid IN (${uuidPlaceholders})`];
-    const bindings: unknown[] = [tenantId, ...chunk];
+  const conditions = ["tenant_id = ?", "uuid IN (SELECT value FROM json_each(?))"];
+  const bindings: unknown[] = [tenantId, JSON.stringify(uuids)];
 
-    if (allowedGroups !== null) {
-      const groupPlaceholders = allowedGroups.map(() => "?").join(", ");
-      conditions.push(`group_id IN (${groupPlaceholders})`);
-      bindings.push(...allowedGroups);
-    }
+  if (allowedGroups !== null) {
+    conditions.push("group_id IN (SELECT value FROM json_each(?))");
+    bindings.push(JSON.stringify(allowedGroups));
+  }
 
-    const sql = `
-      SELECT
-        tenant_id,
-        uuid,
-        group_id,
-        name,
-        normalized_name,
-        labels,
-        summary,
-        text_sha256,
-        attributes,
-        created_at,
-        updated_at
-      FROM entities
-      WHERE ${conditions.join(" AND ")}
-    `;
+  const sql = `
+    SELECT
+      tenant_id,
+      uuid,
+      group_id,
+      name,
+      normalized_name,
+      labels,
+      summary,
+      text_sha256,
+      attributes,
+      created_at,
+      updated_at
+    FROM entities
+    WHERE ${conditions.join(" AND ")}
+  `;
 
-    const result = await db
-      .prepare(sql)
-      .bind(...bindings)
-      .all<EntityRecord>();
-    for (const row of result.results) {
-      hydrated.set(row.uuid, row);
-    }
+  const result = await db
+    .prepare(sql)
+    .bind(...bindings)
+    .all<EntityRecord>();
+  for (const row of result.results) {
+    hydrated.set(row.uuid, row);
   }
 
   return hydrated;
