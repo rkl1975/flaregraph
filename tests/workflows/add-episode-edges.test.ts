@@ -521,6 +521,7 @@ describe("src/workflows/add-episode + src/graph/edge-invalidation: edge invalida
         source: "message",
         content: "Alice and Unresolved Source contributed to 12 projects.",
         referenceTime: NOW_ISO,
+        createdByKeyId: "bootstrap",
       },
       step,
       testEnv,
@@ -584,6 +585,7 @@ describe("src/workflows/add-episode + src/graph/edge-invalidation: edge invalida
         content: "First episode in saga.",
         referenceTime: "2026-12-06T10:00:00.000Z",
         saga: "release-rollout",
+        createdByKeyId: "bootstrap",
       },
       run1.step,
       testEnv,
@@ -604,6 +606,7 @@ describe("src/workflows/add-episode + src/graph/edge-invalidation: edge invalida
         referenceTime: "2026-12-06T10:00:00.000Z",
         saga: "release-rollout",
         replay: true,
+        createdByKeyId: "bootstrap",
       },
       retryRun.step,
       testEnv,
@@ -622,6 +625,7 @@ describe("src/workflows/add-episode + src/graph/edge-invalidation: edge invalida
         content: "Second episode in saga.",
         referenceTime: "2026-12-06T11:00:00.000Z",
         saga: "release-rollout",
+        createdByKeyId: "bootstrap",
       },
       run2.step,
       testEnv,
@@ -664,6 +668,7 @@ describe("src/workflows/add-episode + src/graph/edge-invalidation: edge invalida
           sourceDescription: `Auth header Bearer ${rawGoogleKey}`,
           content: `Payload accidentally containing ${rawApiKey} and x-goog-api-key: ${rawGoogleKey}`,
           referenceTime: NOW_ISO,
+          createdByKeyId: "bootstrap",
         },
         step,
         testEnv,
@@ -805,6 +810,7 @@ describe("src/workflows/add-episode + src/graph/edge-invalidation: edge invalida
           source: "message",
           content: "Malicious overwrite",
           referenceTime: NOW_ISO,
+          createdByKeyId: "bootstrap",
         },
         crossGroupRun.step,
         testEnv,
@@ -820,6 +826,7 @@ describe("src/workflows/add-episode + src/graph/edge-invalidation: edge invalida
       .first<{ group_id: string; content: string }>();
     expect(preserved?.group_id).toBe("group-alpha");
     expect(preserved?.content).toBe(sharedContent);
+    expect(await listIngestionDlq(testEnv.DB, "tenant-a")).toHaveLength(0);
 
     // Same-UUID replay with duplicate content_sha256 in same group prioritizes own UUID and proceeds
     const replayRun = createRecordingStep();
@@ -833,6 +840,7 @@ describe("src/workflows/add-episode + src/graph/edge-invalidation: edge invalida
         content: sharedContent,
         referenceTime: NOW_ISO,
         replay: true,
+        createdByKeyId: "bootstrap",
       },
       replayRun.step,
       testEnv,

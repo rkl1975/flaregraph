@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { resolveAIProviders } from "../../src/ai/provider";
 import { AddMemorySchema, GroupIdSchema } from "../../src/schemas/graphiti";
-import { detectSecretInText, normalizeEpisodeContent } from "../../src/security/ingest-hygiene";
+import {
+  detectSecretInEpisodeFields,
+  detectSecretInText,
+  normalizeEpisodeContent,
+} from "../../src/security/ingest-hygiene";
 import type { AppEnv } from "../../src/types/env";
 
 describe("src/security/ingest-hygiene: normalizers and secret guardrail", () => {
@@ -78,5 +82,88 @@ describe("src/security/ingest-hygiene: normalizers and secret guardrail", () => 
     const bundle = resolveAIProviders(env);
     expect(bundle.embedding.providerName).toBe("gemini");
     expect(bundle.embedding.model).toBe("gemini-embedding-001");
+  });
+
+  it("scans all episode string and type-hint fields via detectSecretInEpisodeFields", () => {
+    const cleanBase = {
+      groupId: "personal",
+      uuid: "11111111-1111-4111-8111-111111111111",
+      name: "Clean Episode",
+      content: "Alice works on Cloudflare Workers.",
+      sourceDescription: "sync notes",
+      agentId: "agent-1",
+      referenceTime: "2026-06-01T12:00:00.000Z",
+      saga: "release-notes",
+      sagaPreviousEpisodeUuid: "00000000-0000-4000-8000-000000000000",
+      entityTypes: { Person: "Human individual", Active: true },
+      edgeTypes: { WORKS_ON: "Contribution relationship", Weight: 1 },
+    };
+
+    expect(detectSecretInEpisodeFields(cleanBase)).toBeNull();
+
+    const fgKey = `fg_0123456789abcdef_${"a".repeat(24)}`;
+    const googleKey = `AIzaSy${"B".repeat(33)}`;
+    const ghToken = `ghp_${"c".repeat(24)}`;
+    const openaiKey = `sk-proj-${"d".repeat(24)}`;
+    const rfc2822WithComment = `Mon, 01 Jan 2026 00:00:00 GMT (${googleKey})`;
+
+    // Confirm Zod IsoTimestampSchema accepts RFC 2822 comments via Date.parse
+    expect(
+      AddMemorySchema.safeParse({
+        name: "RFC2822",
+        episode_body: "Safe body",
+        reference_time: rfc2822WithComment,
+      }).success,
+    ).toBe(true);
+
+    expect(detectSecretInEpisodeFields({ ...cleanBase, groupId: fgKey })).toEqual({
+      category: "flaregraph_api_key",
+    });
+    expect(detectSecretInEpisodeFields({ ...cleanBase, uuid: ghToken })).toEqual({
+      category: "github_token",
+    });
+    expect(detectSecretInEpisodeFields({ ...cleanBase, saga: openaiKey })).toEqual({
+      category: "openai_api_key",
+    });
+    expect(
+      detectSecretInEpisodeFields({ ...cleanBase, sagaPreviousEpisodeUuid: googleKey }),
+    ).toEqual({
+      category: "google_api_key",
+    });
+    expect(
+      detectSecretInEpisodeFields({ ...cleanBase, referenceTime: rfc2822WithComment }),
+    ).toEqual({
+      category: "google_api_key",
+    });
+    expect(
+      detectSecretInEpisodeFields({
+        ...cleanBase,
+        entityTypes: { [ghToken]: "label description" },
+      }),
+    ).toEqual({ category: "github_token" });
+    expect(
+      detectSecretInEpisodeFields({
+        ...cleanBase,
+        entityTypes: { SecretHolder: `uses ${openaiKey}` },
+      }),
+    ).toEqual({ category: "openai_api_key" });
+    expect(
+      detectSecretInEpisodeFields({
+        ...cleanBase,
+        entityTypes: { Nested: { inner: [`Bearer ${"Z".repeat(24)}`] } },
+      }),
+    ).toEqual({ category: "bearer_token" });
+    expect(
+      detectSecretInEpisodeFields({
+        ...cleanBase,
+        edgeTypes: { [fgKey]: "edge description" },
+      }),
+    ).toEqual({ category: "flaregraph_api_key" });
+    expect(
+      detectSecretInEpisodeFields({
+        ...cleanBase,
+        edgeTypes: { AUTH_WITH: `key ${googleKey}` },
+      }),
+    ).toEqual({ category: "google_api_key" });
   });
 });

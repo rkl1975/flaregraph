@@ -54,6 +54,94 @@ export function detectSecretInText(text: string): SecretMatch | null {
   return null;
 }
 
+export interface EpisodeSecretScanInput {
+  groupId?: string;
+  uuid?: string;
+  name: string;
+  content: string;
+  sourceDescription?: string;
+  agentId?: string;
+  referenceTime?: string;
+  saga?: string;
+  sagaPreviousEpisodeUuid?: string;
+  entityTypes?: Record<string, unknown>;
+  edgeTypes?: Record<string, unknown>;
+}
+
+function detectSecretInUnknown(value: unknown, seen: Set<unknown>): SecretMatch | null {
+  if (typeof value === "string") {
+    return detectSecretInText(value);
+  }
+  if (value === null || typeof value !== "object") {
+    return null;
+  }
+  if (seen.has(value)) {
+    return null;
+  }
+  seen.add(value);
+
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const match = detectSecretInUnknown(item, seen);
+      if (match) {
+        return match;
+      }
+    }
+    return null;
+  }
+
+  for (const [key, entryValue] of Object.entries(value)) {
+    const keyMatch = detectSecretInText(key);
+    if (keyMatch) {
+      return keyMatch;
+    }
+    const valMatch = detectSecretInUnknown(entryValue, seen);
+    if (valMatch) {
+      return valMatch;
+    }
+  }
+  return null;
+}
+
+function detectSecretInRecord(record: Record<string, unknown> | undefined): SecretMatch | null {
+  if (!record) {
+    return null;
+  }
+  const deepMatch = detectSecretInUnknown(record, new Set<unknown>());
+  if (deepMatch) {
+    return deepMatch;
+  }
+  try {
+    return detectSecretInText(JSON.stringify(record));
+  } catch {
+    return null;
+  }
+}
+
+export function detectSecretInEpisodeFields(input: EpisodeSecretScanInput): SecretMatch | null {
+  const stringCandidates = [
+    input.groupId,
+    input.uuid,
+    input.name,
+    input.content,
+    input.sourceDescription,
+    input.agentId,
+    input.referenceTime,
+    input.saga,
+    input.sagaPreviousEpisodeUuid,
+  ];
+  for (const candidate of stringCandidates) {
+    if (typeof candidate !== "string") {
+      continue;
+    }
+    const match = detectSecretInText(candidate);
+    if (match) {
+      return match;
+    }
+  }
+  return detectSecretInRecord(input.entityTypes) ?? detectSecretInRecord(input.edgeTypes);
+}
+
 export function normalizeEpisodeContent(
   rawContent: string,
   source: "text" | "json" | "message",

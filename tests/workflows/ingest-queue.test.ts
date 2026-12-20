@@ -1,5 +1,8 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { AuthError } from "../../src/auth/keys";
+import { recordIngestionDlq } from "../../src/db/dlq";
+import { revokeApiKey } from "../../src/db/tenants";
 import { createApp } from "../../src/index";
 import type { AppEnv } from "../../src/types/env";
 import type { AddEpisodeParams } from "../../src/types/workflows";
@@ -12,6 +15,7 @@ import { createTestAIProviders } from "../helpers/ai";
 import { mintTestKey } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
 import { MockVectorize } from "../helpers/mock-vectorize";
+import { seedEpisodeRow } from "./fixtures";
 
 const baseEnv = env as unknown as AppEnv;
 
@@ -197,7 +201,12 @@ describe("src/workflows/ingest-queue: Cloudflare Ingest Queue (250-message burst
         {
           id: "m-dup",
           attempts: 2,
-          body: { tenantId: "t-queue", groupId: "personal", episodeUuid: "ep-dup" },
+          body: {
+            tenantId: "t-queue",
+            groupId: "personal",
+            episodeUuid: "ep-dup",
+            createdByKeyId: "bootstrap",
+          },
           ack() {
             acked.push("m-dup");
           },
@@ -206,7 +215,12 @@ describe("src/workflows/ingest-queue: Cloudflare Ingest Queue (250-message burst
         {
           id: "m-fail",
           attempts: 3,
-          body: { tenantId: "t-queue", groupId: "personal", episodeUuid: "ep-fail" },
+          body: {
+            tenantId: "t-queue",
+            groupId: "personal",
+            episodeUuid: "ep-fail",
+            createdByKeyId: "bootstrap",
+          },
           ack() {},
           retry(opts?: { delaySeconds?: number }) {
             retried.push({ id: "m-fail", delaySeconds: opts?.delaySeconds });
@@ -216,7 +230,7 @@ describe("src/workflows/ingest-queue: Cloudflare Ingest Queue (250-message burst
     } as unknown as MessageBatch<AddEpisodeParams>;
 
     const summary = await handleIngestQueueBatch(batch, consumerEnv, { jitterFn: () => 0 });
-    expect(summary).toEqual({ total: 2, acked: 1, deduplicated: 1, retried: 1 });
+    expect(summary).toEqual({ total: 2, acked: 1, deduplicated: 1, rejected: 0, retried: 1 });
     expect(acked).toEqual(["m-dup"]);
     expect(retried).toEqual([{ id: "m-fail", delaySeconds: 40 }]);
   });
@@ -270,7 +284,12 @@ describe("src/workflows/ingest-queue: Cloudflare Ingest Queue (250-message burst
         {
           id: "m-a",
           attempts: 1,
-          body: { tenantId: "tenant-a", groupId: "personal", episodeUuid: "ep:shared/1" },
+          body: {
+            tenantId: "tenant-a",
+            groupId: "personal",
+            episodeUuid: "ep:shared/1",
+            createdByKeyId: "bootstrap",
+          },
           ack() {},
           retry() {
             throw new Error("Unexpected retry");
@@ -279,7 +298,12 @@ describe("src/workflows/ingest-queue: Cloudflare Ingest Queue (250-message burst
         {
           id: "m-b",
           attempts: 1,
-          body: { tenantId: "tenant-b", groupId: "personal", episodeUuid: "ep:shared/1" },
+          body: {
+            tenantId: "tenant-b",
+            groupId: "personal",
+            episodeUuid: "ep:shared/1",
+            createdByKeyId: "bootstrap",
+          },
           ack() {},
           retry() {
             throw new Error("Unexpected retry");
@@ -289,7 +313,7 @@ describe("src/workflows/ingest-queue: Cloudflare Ingest Queue (250-message burst
     } as unknown as MessageBatch<AddEpisodeParams>;
 
     const summary = await handleIngestQueueBatch(batch, consumerEnv);
-    expect(summary).toEqual({ total: 2, acked: 2, deduplicated: 0, retried: 0 });
+    expect(summary).toEqual({ total: 2, acked: 2, deduplicated: 0, rejected: 0, retried: 0 });
     expect(createdIds.size).toBe(2);
   });
 
@@ -310,5 +334,462 @@ describe("src/workflows/ingest-queue: Cloudflare Ingest Queue (250-message burst
     expect(queuedMessages).toHaveLength(12);
     expect(sendBatchCallSizes.length).toBeGreaterThan(1);
     expect(sendBatchCallSizes.reduce((a, b) => a + b, 0)).toBe(12);
+  });
+
+  it("rejects secrets across all episode fields on POST /v1/episodes", async () => {
+    const fgKey = `fg_0123456789abcdef_${"a".repeat(24)}`;
+    const googleKey = `AIzaSy${"B".repeat(33)}`;
+    const ghToken = `ghp_${"c".repeat(24)}`;
+    const openaiKey = `sk-proj-${"d".repeat(24)}`;
+
+    const cases: Array<Record<string, unknown>> = [
+      { group_id: fgKey, name: "Clean", episode_body: "Safe body" },
+      { uuid: ghToken, name: "Clean", episode_body: "Safe body" },
+      { saga: openaiKey, name: "Clean", episode_body: "Safe body" },
+      { saga_previous_episode_uuid: googleKey, name: "Clean", episode_body: "Safe body" },
+      {
+        reference_time: `Mon, 01 Jan 2026 00:00:00 GMT (${googleKey})`,
+        name: "Clean",
+        episode_body: "Safe body",
+      },
+      { entity_types: { [ghToken]: "desc" }, name: "Clean", episode_body: "Safe body" },
+      { entity_types: { Secret: `token ${openaiKey}` }, name: "Clean", episode_body: "Safe body" },
+      { edge_types: { [fgKey]: "desc" }, name: "Clean", episode_body: "Safe body" },
+      { edge_types: { AUTH: `key ${googleKey}` }, name: "Clean", episode_body: "Safe body" },
+    ];
+
+    for (const payload of cases) {
+      const res = await req("/v1/episodes", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe("secret_detected");
+    }
+    expect(queuedMessages).toHaveLength(0);
+  });
+
+  it("rejects same-UUID different-content writes with 409 across single and batch endpoints while allowing idempotent retries and multi-tenant isolation", async () => {
+    await seedTenant(baseEnv.DB, { id: "t-other", name: "Other Tenant" });
+    const existingUuid = "dddd0000-0000-4000-8000-000000000001";
+    await seedEpisodeRow(baseEnv.DB, {
+      tenantId: "t-queue",
+      groupId: "personal",
+      episodeUuid: existingUuid,
+      content: "Line 1\n\nLine 2",
+    });
+
+    // 1. Identical normalized content succeeds as idempotent retry
+    const retryRes = await req("/v1/episodes", {
+      method: "POST",
+      body: JSON.stringify({
+        uuid: existingUuid,
+        group_id: "personal",
+        name: "Retry",
+        episode_body: "  Line 1  \r\n\r\n\r\nLine 2  ",
+      }),
+    });
+    expect(retryRes.status).toBe(202);
+    expect(queuedMessages).toHaveLength(1);
+    queuedMessages = [];
+
+    // 2. Different normalized content returns 409 episode_conflict
+    const conflictRes = await req("/v1/episodes", {
+      method: "POST",
+      body: JSON.stringify({
+        uuid: existingUuid,
+        group_id: "personal",
+        name: "Conflict",
+        episode_body: "Different content",
+      }),
+    });
+    expect(conflictRes.status).toBe(409);
+    expect(((await conflictRes.json()) as { error: string }).error).toBe("episode_conflict");
+
+    // 3. Different group returns 409 episode_group_conflict
+    const groupConflictRes = await req("/v1/episodes", {
+      method: "POST",
+      body: JSON.stringify({
+        uuid: existingUuid,
+        group_id: "work",
+        name: "Group Conflict",
+        episode_body: "Line 1\n\nLine 2",
+      }),
+    });
+    expect(groupConflictRes.status).toBe(409);
+    expect(((await groupConflictRes.json()) as { error: string }).error).toBe(
+      "episode_group_conflict",
+    );
+
+    // 4. Intra-batch conflict (different content) -> 409 episode_conflict, nothing enqueued
+    const batchContentConflict = await req("/v1/episodes/batch", {
+      method: "POST",
+      body: JSON.stringify({
+        episodes: [
+          {
+            uuid: "batch-dup-1",
+            group_id: "personal",
+            name: "First",
+            episode_body: "Alpha",
+          },
+          {
+            uuid: "batch-dup-1",
+            group_id: "personal",
+            name: "Second",
+            episode_body: "Beta",
+          },
+        ],
+      }),
+    });
+    expect(batchContentConflict.status).toBe(409);
+    expect(((await batchContentConflict.json()) as { error: string }).error).toBe(
+      "episode_conflict",
+    );
+
+    // 5. Intra-batch conflict (different group) -> 409 episode_group_conflict
+    const batchGroupConflict = await req("/v1/episodes/batch", {
+      method: "POST",
+      body: JSON.stringify({
+        episodes: [
+          { uuid: "batch-dup-2", group_id: "personal", name: "First", episode_body: "Same" },
+          { uuid: "batch-dup-2", group_id: "work", name: "Second", episode_body: "Same" },
+        ],
+      }),
+    });
+    expect(batchGroupConflict.status).toBe(409);
+    expect(((await batchGroupConflict.json()) as { error: string }).error).toBe(
+      "episode_group_conflict",
+    );
+
+    // 6. Intra-batch identical normalized content -> 202 allowed
+    const batchIdempotent = await req("/v1/episodes/batch", {
+      method: "POST",
+      body: JSON.stringify({
+        episodes: [
+          { uuid: "batch-same-1", group_id: "personal", name: "First", episode_body: "Hello" },
+          { uuid: "batch-same-1", group_id: "personal", name: "Second", episode_body: "  Hello " },
+        ],
+      }),
+    });
+    expect(batchIdempotent.status).toBe(202);
+    queuedMessages = [];
+
+    // 7. Multi-tenant bootstrap batch: same UUID across different tenants is allowed
+    const multiTenantOk = await req("/v1/episodes/batch", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${baseEnv.BOOTSTRAP_ADMIN_TOKEN}` },
+      body: JSON.stringify({
+        episodes: [
+          {
+            tenant_id: "t-queue",
+            uuid: "shared-uuid-mt",
+            group_id: "personal",
+            name: "T1",
+            episode_body: "Tenant 1 content",
+          },
+          {
+            tenant_id: "t-other",
+            uuid: "shared-uuid-mt",
+            group_id: "personal",
+            name: "T2",
+            episode_body: "Tenant 2 different content",
+          },
+        ],
+      }),
+    });
+    expect(multiTenantOk.status).toBe(202);
+    expect(queuedMessages).toHaveLength(2);
+    queuedMessages = [];
+
+    // 8. Multi-tenant bootstrap batch: same UUID + same tenant + different content -> 409
+    const multiTenantConflict = await req("/v1/episodes/batch", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${baseEnv.BOOTSTRAP_ADMIN_TOKEN}` },
+      body: JSON.stringify({
+        episodes: [
+          {
+            tenant_id: "t-other",
+            uuid: "shared-uuid-mt-2",
+            group_id: "personal",
+            name: "T2a",
+            episode_body: "Content A",
+          },
+          {
+            tenant_id: "t-other",
+            uuid: "shared-uuid-mt-2",
+            group_id: "personal",
+            name: "T2b",
+            episode_body: "Content B",
+          },
+        ],
+      }),
+    });
+    expect(multiTenantConflict.status).toBe(409);
+    expect(((await multiTenantConflict.json()) as { error: string }).error).toBe(
+      "episode_conflict",
+    );
+    expect(queuedMessages).toHaveLength(0);
+  });
+
+  it("revalidates key status, expiry, scope, and groups in handleIngestQueueBatch and retries transient D1 failures", async () => {
+    const fixedNowMs = 1_750_000_000_000;
+    const validKey = await mintTestKey(baseEnv, {
+      tenantId: "t-queue",
+      scopes: ["read", "write"],
+      allowedGroupIds: ["personal"],
+    });
+    const revokedKey = await mintTestKey(baseEnv, {
+      tenantId: "t-queue",
+      scopes: ["write"],
+      allowedGroupIds: null,
+    });
+    await revokeApiKey(baseEnv.DB, "t-queue", revokedKey.keyId, fixedNowMs - 1000);
+
+    const expiredKey = await mintTestKey(baseEnv, {
+      tenantId: "t-queue",
+      scopes: ["write"],
+      allowedGroupIds: null,
+      expiresAt: fixedNowMs,
+    });
+    const readOnlyKey = await mintTestKey(baseEnv, {
+      tenantId: "t-queue",
+      scopes: ["read"],
+      allowedGroupIds: null,
+    });
+    const narrowedKey = await mintTestKey(baseEnv, {
+      tenantId: "t-queue",
+      scopes: ["write"],
+      allowedGroupIds: ["other-group"],
+    });
+    const adminKey = await mintTestKey(baseEnv, {
+      tenantId: "t-queue",
+      scopes: ["admin"],
+      allowedGroupIds: null,
+    });
+
+    const createdWorkflows: string[] = [];
+    const acked: string[] = [];
+    const retried: string[] = [];
+
+    const consumerEnv = {
+      ...baseEnv,
+      ADD_EPISODE_WORKFLOW: {
+        async create(opts: { id?: string; params: AddEpisodeParams }) {
+          createdWorkflows.push(opts.params.episodeUuid);
+          return { id: opts.id ?? opts.params.episodeUuid };
+        },
+      },
+    } as unknown as AppEnv;
+
+    const mkMsg = (id: string, body: Partial<AddEpisodeParams>) => ({
+      id,
+      attempts: 1,
+      body: {
+        tenantId: "t-queue",
+        groupId: "personal",
+        episodeUuid: id,
+        name: id,
+        source: "text",
+        content: "Body",
+        referenceTime: "2026-01-01T00:00:00.000Z",
+        ...body,
+      },
+      ack() {
+        acked.push(id);
+      },
+      retry() {
+        retried.push(id);
+      },
+    });
+
+    const batch = {
+      queue: "flaregraph-ingest",
+      messages: [
+        mkMsg("ep-valid", { createdByKeyId: validKey.keyId }),
+        mkMsg("ep-bootstrap", { createdByKeyId: "bootstrap" }),
+        mkMsg("ep-missing-key", { createdByKeyId: undefined }),
+        mkMsg("ep-empty-key", { createdByKeyId: "   " }),
+        mkMsg("ep-revoked", { createdByKeyId: revokedKey.keyId }),
+        mkMsg("ep-expired", { createdByKeyId: expiredKey.keyId }),
+        mkMsg("ep-readonly", { createdByKeyId: readOnlyKey.keyId }),
+        mkMsg("ep-narrowed", { createdByKeyId: narrowedKey.keyId }),
+        mkMsg("ep-admin-replay", {
+          createdByKeyId: revokedKey.keyId,
+          authorizedByKeyId: adminKey.keyId,
+          replay: true,
+        }),
+      ],
+    } as unknown as MessageBatch<AddEpisodeParams>;
+
+    const summary = await handleIngestQueueBatch(batch, consumerEnv, {
+      nowMs: () => fixedNowMs,
+      jitterFn: () => 0,
+    });
+
+    expect(summary).toEqual({
+      total: 9,
+      acked: 9,
+      deduplicated: 0,
+      rejected: 6,
+      retried: 0,
+    });
+    expect(createdWorkflows).toEqual(["ep-valid", "ep-bootstrap", "ep-admin-replay"]);
+    expect(retried).toEqual([]);
+
+    // Transient D1 error during key lookup MUST retry, never silently ack/drop
+    const transientRetried: string[] = [];
+    const transientAcked: string[] = [];
+    const failingDbEnv = {
+      ...consumerEnv,
+      DB: {
+        prepare() {
+          throw new Error("D1_ERROR: transient network outage");
+        },
+      } as unknown as D1Database,
+    } as unknown as AppEnv;
+
+    const transientBatch = {
+      queue: "flaregraph-ingest",
+      messages: [
+        {
+          id: "m-d1-down",
+          attempts: 1,
+          body: {
+            tenantId: "t-queue",
+            groupId: "personal",
+            episodeUuid: "ep-d1-down",
+            createdByKeyId: validKey.keyId,
+          },
+          ack() {
+            transientAcked.push("m-d1-down");
+          },
+          retry() {
+            transientRetried.push("m-d1-down");
+          },
+        },
+      ],
+    } as unknown as MessageBatch<AddEpisodeParams>;
+
+    const transientSummary = await handleIngestQueueBatch(transientBatch, failingDbEnv, {
+      jitterFn: () => 0,
+    });
+    expect(transientSummary).toEqual({
+      total: 1,
+      acked: 0,
+      deduplicated: 0,
+      rejected: 0,
+      retried: 1,
+    });
+    expect(transientAcked).toEqual([]);
+    expect(transientRetried).toEqual(["m-d1-down"]);
+
+    // AuthError(503) during key lookup MUST also retry, never silently drop
+    const auth503Retried: string[] = [];
+    const auth503Env = {
+      ...consumerEnv,
+      DB: {
+        prepare() {
+          throw new AuthError(503, "server_misconfigured", "Temporary unavailable");
+        },
+      } as unknown as D1Database,
+    } as unknown as AppEnv;
+
+    const auth503Batch = {
+      queue: "flaregraph-ingest",
+      messages: [
+        {
+          id: "m-503",
+          attempts: 1,
+          body: {
+            tenantId: "t-queue",
+            groupId: "personal",
+            episodeUuid: "ep-503",
+            createdByKeyId: validKey.keyId,
+          },
+          ack() {
+            throw new Error("Should not ack 503");
+          },
+          retry() {
+            auth503Retried.push("m-503");
+          },
+        },
+      ],
+    } as unknown as MessageBatch<AddEpisodeParams>;
+
+    const auth503Summary = await handleIngestQueueBatch(auth503Batch, auth503Env, {
+      jitterFn: () => 0,
+    });
+    expect(auth503Summary).toEqual({
+      total: 1,
+      acked: 0,
+      deduplicated: 0,
+      rejected: 0,
+      retried: 1,
+    });
+    expect(auth503Retried).toEqual(["m-503"]);
+
+    // Missing env.DB MUST also retry
+    const missingDbSummary = await handleIngestQueueBatch(transientBatch, {
+      ...consumerEnv,
+      DB: undefined as unknown as D1Database,
+    });
+    expect(missingDbSummary).toEqual({
+      total: 1,
+      acked: 0,
+      deduplicated: 0,
+      rejected: 0,
+      retried: 1,
+    });
+  });
+
+  it("overwrites any serialized authorizedByKeyId in DLQ payload with the replaying admin key", async () => {
+    const adminKey = await mintTestKey(baseEnv, {
+      tenantId: "t-queue",
+      scopes: ["admin"],
+      allowedGroupIds: null,
+    });
+
+    const dlqEntry = await recordIngestionDlq(baseEnv.DB, {
+      tenantId: "t-queue",
+      groupId: "personal",
+      workflowId: "wf-spoofed",
+      episodeUuid: "ep-dlq-spoof",
+      stepName: "extract-entities-and-facts",
+      error: new Error("Transient failure"),
+      payload: {
+        tenantId: "t-queue",
+        groupId: "personal",
+        episodeUuid: "ep-dlq-spoof",
+        name: "Spoofed DLQ",
+        source: "text",
+        content: "Body",
+        referenceTime: "2026-01-01T00:00:00.000Z",
+        createdByKeyId: "original-revoked-key",
+        authorizedByKeyId: "bootstrap",
+      },
+    });
+
+    const capturedParams: AddEpisodeParams[] = [];
+    const replayRes = await app.fetch(
+      new Request(`https://brain.example.com/v1/admin/dlq/${dlqEntry.id}/replay`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminKey.rawKey}` },
+      }),
+      {
+        ...testEnv(),
+        ADD_EPISODE_WORKFLOW: {
+          async create(opts: { params: AddEpisodeParams }) {
+            capturedParams.push(opts.params);
+            return { id: "wf-replay-1" };
+          },
+        } as unknown as Workflow<AddEpisodeParams>,
+      },
+      {} as ExecutionContext,
+    );
+
+    expect(replayRes.status).toBe(202);
+    expect(capturedParams).toHaveLength(1);
+    expect(capturedParams[0]?.createdByKeyId).toBe("original-revoked-key");
+    expect(capturedParams[0]?.authorizedByKeyId).toBe(adminKey.keyId);
   });
 });

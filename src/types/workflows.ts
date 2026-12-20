@@ -6,6 +6,7 @@ export interface AddEpisodeParams {
   source: string;
   sourceDescription?: string;
   createdByKeyId?: string;
+  authorizedByKeyId?: string;
   agentId?: string;
   content: string;
   referenceTime: string;

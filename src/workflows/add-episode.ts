@@ -1,6 +1,12 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 import { type AIProviderBundle, resolveAIProviders } from "../ai/provider";
-import { AuthError, assertUtf8MaxBytes, MAX_IDENTIFIER_BYTES, sha256Hex } from "../auth/keys";
+import {
+  AuthError,
+  assertIngestKeyAuthorized,
+  assertUtf8MaxBytes,
+  MAX_IDENTIFIER_BYTES,
+  sha256Hex,
+} from "../auth/keys";
 import { parseEnvBoolean } from "../config/env";
 import { recordIngestionDlq } from "../db/dlq";
 import { getTenantById } from "../db/tenants";
@@ -15,6 +21,7 @@ import {
   resolveEntityBatch,
 } from "../graph/entity-resolution";
 import { createLogger } from "../observability/logger";
+import { ServiceError } from "../services/errors";
 import type { AppEnv } from "../types/env";
 import type { AddEpisodeParams, WorkflowStepLike } from "../types/workflows";
 import { TenantVectorizeClient } from "../vector/client";
@@ -268,20 +275,42 @@ export async function runAddEpisodePipeline(
   try {
     // Step 1: Persist episode & deterministic content_sha256 deduplication
     const persistResult = await step.do<PersistEpisodeResult>("persist-episode", async () => {
-      const existingByUuid = await db
-        .prepare("SELECT group_id FROM episodes WHERE tenant_id = ? AND uuid = ? LIMIT 1")
-        .bind(params.tenantId, params.episodeUuid)
-        .first<{ group_id: string }>();
-
-      if (existingByUuid && existingByUuid.group_id !== params.groupId) {
-        throw new AuthError(
-          403,
-          "group_forbidden",
-          "Cannot overwrite existing episode in a different group",
-        );
-      }
+      // Checking key authorization in ingest-queue.ts and at the top of persist-episode covers
+      // queue wait, workflow start, and DLQ replay; an in-flight workflow whose key is revoked
+      // after persist-episode is memoized will still complete its remaining steps.
+      const parsedNowMs = Date.parse(now());
+      await assertIngestKeyAuthorized(db, {
+        tenantId: params.tenantId,
+        groupId: params.groupId,
+        keyId: params.authorizedByKeyId ?? params.createdByKeyId,
+        nowMs: Number.isFinite(parsedNowMs) ? parsedNowMs : Date.now(),
+      });
 
       const contentSha256 = await sha256Hex(params.content);
+      const existingByUuid = await db
+        .prepare(
+          "SELECT group_id, content_sha256 FROM episodes WHERE tenant_id = ? AND uuid = ? LIMIT 1",
+        )
+        .bind(params.tenantId, params.episodeUuid)
+        .first<{ group_id: string; content_sha256: string }>();
+
+      if (existingByUuid) {
+        if (existingByUuid.group_id !== params.groupId) {
+          throw new AuthError(
+            403,
+            "group_forbidden",
+            "Cannot overwrite existing episode in a different group",
+          );
+        }
+        if (existingByUuid.content_sha256 !== contentSha256) {
+          throw new ServiceError(
+            409,
+            "episode_conflict",
+            `Episode '${params.episodeUuid}' already exists with different content`,
+          );
+        }
+      }
+
       const existing = await db
         .prepare(
           `SELECT uuid FROM episodes
@@ -302,23 +331,13 @@ export async function runAddEpisodePipeline(
       }
 
       const createdAt = now();
-      await db
+      const insertRes = await db
         .prepare(
           `INSERT INTO episodes (
             tenant_id, uuid, group_id, name, source, source_description, created_by_key_id, agent_id,
             content, content_sha256, reference_time, saga, saga_previous_episode_uuid, created_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(tenant_id, uuid) DO UPDATE SET
-            name = excluded.name,
-            source = excluded.source,
-            source_description = excluded.source_description,
-            created_by_key_id = COALESCE(excluded.created_by_key_id, episodes.created_by_key_id),
-            agent_id = COALESCE(excluded.agent_id, episodes.agent_id),
-            content = excluded.content,
-            content_sha256 = excluded.content_sha256,
-            reference_time = excluded.reference_time,
-            saga = excluded.saga,
-            saga_previous_episode_uuid = excluded.saga_previous_episode_uuid`,
+          ON CONFLICT(tenant_id, uuid) DO NOTHING`,
         )
         .bind(
           params.tenantId,
@@ -337,6 +356,37 @@ export async function runAddEpisodePipeline(
           createdAt,
         )
         .run();
+
+      if ((insertRes.meta.changes ?? 0) === 0) {
+        const reread = await db
+          .prepare(
+            "SELECT group_id, content_sha256 FROM episodes WHERE tenant_id = ? AND uuid = ? LIMIT 1",
+          )
+          .bind(params.tenantId, params.episodeUuid)
+          .first<{ group_id: string; content_sha256: string }>();
+
+        if (!reread) {
+          throw new ServiceError(
+            409,
+            "episode_conflict",
+            "Episode state changed concurrently during persistence",
+          );
+        }
+        if (reread.group_id !== params.groupId) {
+          throw new AuthError(
+            403,
+            "group_forbidden",
+            "Cannot overwrite existing episode in a different group",
+          );
+        }
+        if (reread.content_sha256 !== contentSha256) {
+          throw new ServiceError(
+            409,
+            "episode_conflict",
+            `Episode '${params.episodeUuid}' already exists with different content`,
+          );
+        }
+      }
 
       return {
         deduplicated: false,
@@ -526,6 +576,18 @@ export async function runAddEpisodePipeline(
       extractedFactsCount: extraction.facts.length,
     };
   } catch (error) {
+    if (
+      (error instanceof AuthError && (error.status === 401 || error.status === 403)) ||
+      (error instanceof ServiceError && error.status === 409)
+    ) {
+      logger.warn("add_episode_terminal_rejected", {
+        stepName: currentStep,
+        status: error.status,
+        code: error.code,
+        error,
+      });
+      throw error;
+    }
     if (deps?.hooks?.recordDlq) {
       await deps.hooks.recordDlq({
         params,
