@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EmbeddingProvider } from "../../src/ai/embeddings";
 import { AuthError, sha256Hex } from "../../src/auth/keys";
 import { addTriplet, normalizeEntityName } from "../../src/graph/triplets";
@@ -349,6 +349,51 @@ describe("src/graph/triplets: synchronous addTriplet", () => {
       groupIds: ["g1"],
     });
     expect(updatedHits.map((h) => h.uuid)).toEqual([first.source_entity.uuid]);
+  });
+
+  it("re-embeds explicit-UUID triplets when retried after a Vectorize upsert failure", async () => {
+    const auth = makeApiKeyAuth({ tenantId: "tenant-alpha" });
+    const input = {
+      groupId: "g1",
+      sourceEntity: {
+        uuid: "ent-source-retry",
+        name: "Retry Source",
+        summary: "Source summary",
+      },
+      targetEntity: {
+        uuid: "ent-target-retry",
+        name: "Retry Target",
+        summary: "Target summary",
+      },
+      edge: {
+        uuid: "edge-retry",
+        name: "LINKS",
+        fact: "Retry Source links Retry Target",
+      },
+    };
+
+    vi.spyOn(mockVectorize, "upsert").mockRejectedValueOnce(new Error("Vectorize unavailable"));
+    await expect(
+      addTriplet({ db: testEnv.DB, vectorize, embedding: embeddingMock.provider }, auth, input),
+    ).rejects.toThrow("Vectorize unavailable");
+    vi.restoreAllMocks();
+
+    const retry = await addTriplet(
+      { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+      auth,
+      input,
+    );
+
+    expect(retry.source_entity.embedded).toBe(true);
+    expect(retry.target_entity.embedded).toBe(true);
+    expect(retry.edge.embedded).toBe(true);
+    expect(retry.embedded_count).toBe(3);
+
+    const sourceVecId = await toVectorId("tenant-alpha", "e", retry.source_entity.uuid);
+    const targetVecId = await toVectorId("tenant-alpha", "e", retry.target_entity.uuid);
+    const edgeVecId = await toVectorId("tenant-alpha", "f", retry.edge.uuid);
+    const storedVectors = await mockVectorize.getByIds([sourceVecId, targetVecId, edgeVecId]);
+    expect(storedVectors).toHaveLength(3);
   });
 
   it("handles self-loop triplets without duplicate entity rows or duplicate embeddings", async () => {
