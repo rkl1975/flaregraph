@@ -19,7 +19,7 @@ Tests are organized to mirror `src/` domains so editing any source module points
 | `src/schemas/` | `tests/security/ingest-hygiene.test.ts`, `tests/e2e/mcp-rest-parity.test.ts`, `tests/mcp/mcp.test.ts` |
 | `src/search/` | `tests/search/hybrid-search.test.ts`, `tests/search/search-sql.test.ts`, `tests/search/search-rerank.unit.test.ts`, `tests/search/search-rerank.test.ts` |
 | `src/security/` | `tests/security/auth-matrix.test.ts`, `tests/security/hardening.test.ts`, `tests/security/ingest-hygiene.test.ts` |
-| `src/services/` | `tests/e2e/mcp-rest-parity.test.ts`, `tests/e2e/access-and-import-regressions.test.ts`, `tests/graph/groups-registry.test.ts`, `tests/workflows/reembed-graph.test.ts` |
+| `src/services/` | `tests/services/delete-episode-pruning.test.ts`, `tests/e2e/mcp-rest-parity.test.ts`, `tests/e2e/access-and-import-regressions.test.ts`, `tests/graph/groups-registry.test.ts`, `tests/workflows/reembed-graph.test.ts` |
 | `src/types/` | `tests/config/config-env.test.ts`, `tests/tooling/architecture-layers.test.ts` |
 | `src/vector/` | `tests/vector/vector-client.unit.test.ts`, `tests/vector/vector-client.test.ts`, `tests/config/config-env.test.ts` |
 | `src/workflows/` | `tests/workflows/add-episode-entities.test.ts`, `tests/workflows/add-episode-edges.test.ts`, `tests/workflows/communities-sagas.test.ts`, `tests/workflows/ingest-queue.test.ts`, `tests/workflows/reembed-graph.test.ts`, `tests/workflows/scheduled-communities.test.ts` |
