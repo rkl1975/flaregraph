@@ -130,7 +130,7 @@ npx wrangler d1 migrations apply flaregraph-db --remote -c wrangler.local.jsonc
 
 #### 1.4 Upload Worker Secrets
 
-Upload the three required secrets and any AI provider keys you use:
+Upload the three required secrets and any AI provider keys you use (append `--env=""` if you want to silence Wrangler's multi-environment warning when targeting top-level production):
 
 ```bash
 npx wrangler secret put BOOTSTRAP_ADMIN_TOKEN -c wrangler.local.jsonc
@@ -146,18 +146,20 @@ npx wrangler secret put GEMINI_API_KEY -c wrangler.local.jsonc
 
 #### 1.5 Local Dev & Deploy Production Worker
 
+Because `wrangler.local.jsonc` defines `env.staging` alongside the top-level production configuration, pass `--env=""` to explicitly target the top-level production environment and suppress Wrangler's multi-environment warning (the `dev:local` and `deploy:local` scripts include this flag automatically).
+
 Run locally against `wrangler.local.jsonc`:
 
 ```bash
 npm run dev:local
-# Equivalent: npx wrangler dev -c wrangler.local.jsonc
+# Equivalent: npx wrangler dev -c wrangler.local.jsonc --env=""
 ```
 
 Deploy production:
 
 ```bash
 npm run deploy:local
-# Equivalent: npx wrangler deploy -c wrangler.local.jsonc
+# Equivalent: npx wrangler deploy -c wrangler.local.jsonc --env=""
 ```
 
 ### 2. Staging Environment (`--env staging`)
@@ -332,7 +334,7 @@ For production deployments exposed on a custom domain, enable Cloudflare Access 
 ```bash
 npm run invariants
 npm run deploy:local
-# Equivalent: npx wrangler deploy -c wrangler.local.jsonc
+# Equivalent: npx wrangler deploy -c wrangler.local.jsonc --env=""
 ```
 
 When enabled, the Worker verifies the `Cf-Access-Jwt-Assertion` RS256 JWT against `https://<CF_ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs` before checking the `Authorization: Bearer` token.

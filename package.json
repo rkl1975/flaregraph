@@ -18,9 +18,9 @@
   },
   "scripts": {
     "dev": "wrangler dev",
-    "dev:local": "wrangler dev -c wrangler.local.jsonc",
+    "dev:local": "wrangler dev -c wrangler.local.jsonc --env=\"\"",
     "deploy": "wrangler deploy",
-    "deploy:local": "wrangler deploy -c wrangler.local.jsonc",
+    "deploy:local": "wrangler deploy -c wrangler.local.jsonc --env=\"\"",
     "types": "wrangler types --include-runtime=false",
     "types:check": "wrangler types --include-runtime=false --check",
     "typecheck": "tsc --noEmit",
