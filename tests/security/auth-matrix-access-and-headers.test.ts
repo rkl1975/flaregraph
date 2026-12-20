@@ -1,0 +1,480 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearJwksCache, verifyCloudflareAccessJwt } from "../../src/middleware/auth";
+import { createLogger, redactObject, redactText } from "../../src/observability/logger";
+import {
+  DEFAULT_TEST_NOW_ISO,
+  DEFAULT_TEST_NOW_MS,
+  ensureTestMigrations,
+  resetAllTables,
+  seedTenant,
+} from "../helpers/db";
+import {
+  baseEnv,
+  createSecurityHarness,
+  generateRsaSigningPair,
+  makeTestEnv,
+  seedApiKey,
+  signJwt,
+} from "./_auth-matrix-helpers";
+
+describe("src/middleware/auth + src/observability: security matrix (Cloudflare Access JWKS, redaction, headers)", () => {
+  beforeAll(async () => {
+    await ensureTestMigrations(baseEnv.DB, baseEnv.TEST_MIGRATIONS);
+  });
+
+  beforeEach(async () => {
+    clearJwksCache();
+    await resetAllTables(baseEnv.DB);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  describe("4. Cloudflare Access RS256 JWKS verification", () => {
+    it("verifies valid RS256 JWTs and fails closed on every invalid or unavailable condition", async () => {
+      await seedTenant(baseEnv.DB, {
+        id: "t-cf",
+        name: "CF Access Tenant",
+        createdAt: DEFAULT_TEST_NOW_ISO,
+      });
+      const key = await seedApiKey({
+        tenantId: "t-cf",
+        scopes: ["read"],
+        allowedGroupIds: null,
+      });
+
+      const { kid, privateKey, publicJwk } = await generateRsaSigningPair("cf-kid-1");
+      const nowSec = Math.floor(DEFAULT_TEST_NOW_MS / 1000);
+      const teamDomain = "my-team.cloudflareaccess.com";
+      const expectedAud = "cf-access-aud-123";
+
+      const fetchStub = vi.fn<typeof fetch>(async (input) => {
+        expect(String(input)).toBe(`https://${teamDomain}/cdn-cgi/access/certs`);
+        return new Response(JSON.stringify({ keys: [publicJwk] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      });
+
+      const accessEnv = makeTestEnv({
+        CF_ACCESS_ENABLED: "true",
+        CF_ACCESS_TEAM_DOMAIN: `https://${teamDomain}/`,
+        CF_ACCESS_AUD: expectedAud,
+      });
+
+      const validJwt = await signJwt(
+        privateKey,
+        { alg: "RS256", kid, typ: "JWT" },
+        {
+          iss: `https://${teamDomain}`,
+          aud: [expectedAud],
+          exp: nowSec + 300,
+          nbf: nowSec - 10,
+          sub: "user-123",
+          email: "user@example.com",
+        },
+      );
+
+      // Direct verification succeeds
+      const verified = await verifyCloudflareAccessJwt(validJwt, accessEnv, {
+        fetchImpl: fetchStub,
+        nowSec,
+      });
+      expect(verified.iss).toBe(`https://${teamDomain}`);
+      expect(verified.sub).toBe("user-123");
+
+      // Middleware passes with valid Cf-Access-Jwt-Assertion + Bearer API key
+      const accessHarness = createSecurityHarness({
+        envOverrides: {
+          CF_ACCESS_ENABLED: "true",
+          CF_ACCESS_TEAM_DOMAIN: teamDomain,
+          CF_ACCESS_AUD: expectedAud,
+        },
+        fetchImpl: fetchStub,
+        nowMs: () => DEFAULT_TEST_NOW_MS,
+      });
+
+      const okRes = await accessHarness.request("/v1/status", {
+        headers: {
+          "Cf-Access-Jwt-Assertion": validJwt,
+          Authorization: `Bearer ${key.rawKey}`,
+        },
+      });
+      expect(okRes.status).toBe(200);
+
+      // Missing JWT -> 401
+      expect(
+        (
+          await accessHarness.request("/v1/status", {
+            headers: { Authorization: `Bearer ${key.rawKey}` },
+          })
+        ).status,
+      ).toBe(401);
+
+      // Wrong aud -> 401
+      const wrongAudJwt = await signJwt(
+        privateKey,
+        { alg: "RS256", kid },
+        { iss: `https://${teamDomain}`, aud: "wrong-aud", exp: nowSec + 300 },
+      );
+      expect(
+        (
+          await accessHarness.request("/v1/status", {
+            headers: {
+              "Cf-Access-Jwt-Assertion": wrongAudJwt,
+              Authorization: `Bearer ${key.rawKey}`,
+            },
+          })
+        ).status,
+      ).toBe(401);
+
+      // Wrong iss -> 401
+      const wrongIssJwt = await signJwt(
+        privateKey,
+        { alg: "RS256", kid },
+        { iss: "https://evil.cloudflareaccess.com", aud: expectedAud, exp: nowSec + 300 },
+      );
+      expect(
+        (
+          await accessHarness.request("/v1/status", {
+            headers: {
+              "Cf-Access-Jwt-Assertion": wrongIssJwt,
+              Authorization: `Bearer ${key.rawKey}`,
+            },
+          })
+        ).status,
+      ).toBe(401);
+
+      // Expired exp (<= nowSec) -> 401
+      const expiredJwt = await signJwt(
+        privateKey,
+        { alg: "RS256", kid },
+        { iss: `https://${teamDomain}`, aud: expectedAud, exp: nowSec },
+      );
+      expect(
+        (
+          await accessHarness.request("/v1/status", {
+            headers: {
+              "Cf-Access-Jwt-Assertion": expiredJwt,
+              Authorization: `Bearer ${key.rawKey}`,
+            },
+          })
+        ).status,
+      ).toBe(401);
+
+      // Future nbf (> nowSec) -> 401
+      const futureNbfJwt = await signJwt(
+        privateKey,
+        { alg: "RS256", kid },
+        { iss: `https://${teamDomain}`, aud: expectedAud, exp: nowSec + 300, nbf: nowSec + 60 },
+      );
+      expect(
+        (
+          await accessHarness.request("/v1/status", {
+            headers: {
+              "Cf-Access-Jwt-Assertion": futureNbfJwt,
+              Authorization: `Bearer ${key.rawKey}`,
+            },
+          })
+        ).status,
+      ).toBe(401);
+
+      // Tampered signature -> 401
+      const jwtParts = validJwt.split(".");
+      const tamperedSigJwt = `${jwtParts[0]}.${jwtParts[1]}.${jwtParts[2]?.slice(0, -2)}AA`;
+      expect(
+        (
+          await accessHarness.request("/v1/status", {
+            headers: {
+              "Cf-Access-Jwt-Assertion": tamperedSigJwt,
+              Authorization: `Bearer ${key.rawKey}`,
+            },
+          })
+        ).status,
+      ).toBe(401);
+
+      // Unknown kid -> 401
+      const unknownKidJwt = await signJwt(
+        privateKey,
+        { alg: "RS256", kid: "unknown-kid" },
+        { iss: `https://${teamDomain}`, aud: expectedAud, exp: nowSec + 300 },
+      );
+      expect(
+        (
+          await accessHarness.request("/v1/status", {
+            headers: {
+              "Cf-Access-Jwt-Assertion": unknownKidJwt,
+              Authorization: `Bearer ${key.rawKey}`,
+            },
+          })
+        ).status,
+      ).toBe(401);
+
+      // Missing CF_ACCESS_TEAM_DOMAIN / CF_ACCESS_AUD -> 503
+      const misconfiguredDomainHarness = createSecurityHarness({
+        envOverrides: {
+          CF_ACCESS_ENABLED: "true",
+          CF_ACCESS_TEAM_DOMAIN: "",
+          CF_ACCESS_AUD: expectedAud,
+        },
+        fetchImpl: fetchStub,
+        nowMs: () => DEFAULT_TEST_NOW_MS,
+      });
+      expect(
+        (
+          await misconfiguredDomainHarness.request("/v1/status", {
+            headers: {
+              "Cf-Access-Jwt-Assertion": validJwt,
+              Authorization: `Bearer ${key.rawKey}`,
+            },
+          })
+        ).status,
+      ).toBe(503);
+
+      const misconfiguredAudHarness = createSecurityHarness({
+        envOverrides: {
+          CF_ACCESS_ENABLED: "true",
+          CF_ACCESS_TEAM_DOMAIN: teamDomain,
+          CF_ACCESS_AUD: "",
+        },
+        fetchImpl: fetchStub,
+        nowMs: () => DEFAULT_TEST_NOW_MS,
+      });
+      expect(
+        (
+          await misconfiguredAudHarness.request("/v1/status", {
+            headers: {
+              "Cf-Access-Jwt-Assertion": validJwt,
+              Authorization: `Bearer ${key.rawKey}`,
+            },
+          })
+        ).status,
+      ).toBe(503);
+
+      // JWKS fetch error (network rejection and HTTP 500) -> 503
+      clearJwksCache();
+      const failingFetchHarness = createSecurityHarness({
+        envOverrides: {
+          CF_ACCESS_ENABLED: "true",
+          CF_ACCESS_TEAM_DOMAIN: teamDomain,
+          CF_ACCESS_AUD: expectedAud,
+        },
+        fetchImpl: vi.fn<typeof fetch>(async () => {
+          throw new Error("network down");
+        }),
+        nowMs: () => DEFAULT_TEST_NOW_MS,
+      });
+      expect(
+        (
+          await failingFetchHarness.request("/v1/status", {
+            headers: {
+              "Cf-Access-Jwt-Assertion": validJwt,
+              Authorization: `Bearer ${key.rawKey}`,
+            },
+          })
+        ).status,
+      ).toBe(503);
+
+      clearJwksCache();
+      const httpErrorFetchHarness = createSecurityHarness({
+        envOverrides: {
+          CF_ACCESS_ENABLED: "true",
+          CF_ACCESS_TEAM_DOMAIN: teamDomain,
+          CF_ACCESS_AUD: expectedAud,
+        },
+        fetchImpl: vi.fn<typeof fetch>(async () => new Response("upstream error", { status: 502 })),
+        nowMs: () => DEFAULT_TEST_NOW_MS,
+      });
+      expect(
+        (
+          await httpErrorFetchHarness.request("/v1/status", {
+            headers: {
+              "Cf-Access-Jwt-Assertion": validJwt,
+              Authorization: `Bearer ${key.rawKey}`,
+            },
+          })
+        ).status,
+      ).toBe(503);
+    });
+  });
+
+  describe("6. Secret redaction & response security headers", () => {
+    it("sets Cache-Control: no-store and X-Content-Type-Options: nosniff on /v1/* and /mcp for 200 and error responses", async () => {
+      await seedTenant(baseEnv.DB, {
+        id: "t-hdr",
+        name: "Header Tenant",
+        createdAt: DEFAULT_TEST_NOW_ISO,
+      });
+      const readKey = await seedApiKey({
+        tenantId: "t-hdr",
+        scopes: ["read"],
+        allowedGroupIds: ["g1"],
+      });
+      const deniedGroupKey = await seedApiKey({
+        tenantId: "t-hdr",
+        scopes: ["read"],
+        allowedGroupIds: [],
+      });
+
+      const { request } = createSecurityHarness({ nowMs: () => DEFAULT_TEST_NOW_MS });
+
+      const cases: Array<{ path: string; init?: RequestInit; expectedStatus: number }> = [
+        {
+          path: "/v1/status",
+          init: { headers: { Authorization: `Bearer ${readKey.rawKey}` } },
+          expectedStatus: 200,
+        },
+        {
+          path: "/v1/status",
+          expectedStatus: 401,
+        },
+        {
+          path: "/v1/episodes?group_id=g2",
+          init: { headers: { Authorization: `Bearer ${readKey.rawKey}` } },
+          expectedStatus: 403,
+        },
+        {
+          path: "/mcp",
+          init: {
+            method: "POST",
+            headers: { Authorization: `Bearer ${readKey.rawKey}` },
+          },
+          expectedStatus: 200,
+        },
+        {
+          path: "/mcp",
+          init: { method: "POST" },
+          expectedStatus: 401,
+        },
+        {
+          path: "/mcp",
+          init: {
+            method: "POST",
+            headers: { Authorization: `Bearer ${deniedGroupKey.rawKey}` },
+          },
+          expectedStatus: 403,
+        },
+      ];
+
+      for (const testCase of cases) {
+        const res = await request(testCase.path, testCase.init);
+        expect(res.status).toBe(testCase.expectedStatus);
+        expect(res.headers.get("Cache-Control")).toBe("no-store");
+        expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+      }
+    });
+
+    it("strips all secret fields and tokens in redactText, redactObject, and createLogger while preserving keyId", () => {
+      const sampleKeyId = "0123456789abcdef";
+      const sampleGcfKey = ["fg", sampleKeyId, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklm01234"].join(
+        "_",
+      );
+      const sampleConfirmToken = ["gcfct", "eyJlIjoxNzk2NjAwNjAwMDAwfQ"].join("_");
+      const sampleJwt = ["eyJhbGciOiJSUzI1NiJ9", "eyJzdWIiOiJ1c2VyIn0", "signature"].join(".");
+      const dummyGoogleKey = ["AIza", "SyDummySecretValue"].join("");
+
+      const rawText = [
+        `Authorization: Bearer ${sampleGcfKey}`,
+        `CF-Access-Client-Secret=cf-secret-value`,
+        `Cf-Access-Jwt-Assertion=${sampleJwt}`,
+        `Cookie: session=abc123; csrf=xyz`,
+        `x-api-key: openai-secret-123`,
+        `x-goog-api-key: gemini-secret-456`,
+        `confirm_token=${sampleConfirmToken}`,
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${dummyGoogleKey}`,
+        `inline token ${sampleGcfKey}`,
+        `keyId=${sampleKeyId}`,
+      ].join(" | ");
+
+      const redactedText = redactText(rawText);
+      expect(redactedText).not.toContain(sampleGcfKey);
+      expect(redactedText).not.toContain("cf-secret-value");
+      expect(redactedText).not.toContain(sampleJwt);
+      expect(redactedText).not.toContain("session=abc123");
+      expect(redactedText).not.toContain("openai-secret-123");
+      expect(redactedText).not.toContain("gemini-secret-456");
+      expect(redactedText).not.toContain(sampleConfirmToken);
+      expect(redactedText).not.toContain(dummyGoogleKey);
+      expect(redactedText).toContain("[REDACTED]");
+      expect(redactedText).toContain(`keyId=${sampleKeyId}`);
+
+      const redactedObj = redactObject({
+        keyId: sampleKeyId,
+        tenantId: "tenant-1",
+        headers: {
+          Authorization: `Bearer ${sampleGcfKey}`,
+          "CF-Access-Client-Secret": "cf-secret-value",
+          "Cf-Access-Jwt-Assertion": sampleJwt,
+          Cookie: "session=abc123",
+          "x-api-key": "openai-secret-123",
+          "x-goog-api-key": "gemini-secret-456",
+        },
+        body: {
+          confirm_token: sampleConfirmToken,
+          endpoint: "https://api.example.test/embed?key=secretQueryKey",
+        },
+        nestedError: new Error(`Failed with ${sampleGcfKey}`),
+      });
+
+      expect(redactedObj.keyId).toBe(sampleKeyId);
+      expect(redactedObj.tenantId).toBe("tenant-1");
+      expect(redactedObj.headers.Authorization).toBe("[REDACTED]");
+      expect(redactedObj.headers["CF-Access-Client-Secret"]).toBe("[REDACTED]");
+      expect(redactedObj.headers["Cf-Access-Jwt-Assertion"]).toBe("[REDACTED]");
+      expect(redactedObj.headers.Cookie).toBe("[REDACTED]");
+      expect(redactedObj.headers["x-api-key"]).toBe("[REDACTED]");
+      expect(redactedObj.headers["x-goog-api-key"]).toBe("[REDACTED]");
+      expect(redactedObj.body.confirm_token).toBe("[REDACTED]");
+      expect(redactedObj.body.endpoint).toBe("https://api.example.test/embed?key=[REDACTED]");
+      expect((redactedObj.nestedError as unknown as { message: string }).message).not.toContain(
+        sampleGcfKey,
+      );
+
+      const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+      const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      const logger = createLogger({ keyId: sampleKeyId, tenantId: "tenant-1" });
+      logger.info(`Auth check with ${sampleGcfKey}`, {
+        Authorization: `Bearer ${sampleGcfKey}`,
+        confirm_token: sampleConfirmToken,
+        "x-goog-api-key": "gemini-secret-456",
+      });
+      logger.error("Failed request", {
+        "CF-Access-Client-Secret": "cf-secret-value",
+        "Cf-Access-Jwt-Assertion": sampleJwt,
+        Cookie: "session=abc123",
+        "x-api-key": "openai-secret-123",
+        url: "https://example.test/?key=querySecretVal",
+      });
+
+      expect(logSpy).toHaveBeenCalledTimes(1);
+      expect(errSpy).toHaveBeenCalledTimes(1);
+
+      const infoLine = logSpy.mock.calls[0]?.[0] as string;
+      const errLine = errSpy.mock.calls[0]?.[0] as string;
+
+      const parsedInfo = JSON.parse(infoLine) as Record<string, unknown>;
+      expect(parsedInfo.keyId).toBe(sampleKeyId);
+      expect(parsedInfo.Authorization).toBe("[REDACTED]");
+      expect(parsedInfo.confirm_token).toBe("[REDACTED]");
+      expect(parsedInfo["x-goog-api-key"]).toBe("[REDACTED]");
+      expect(infoLine).not.toContain(sampleGcfKey);
+      expect(infoLine).not.toContain(sampleConfirmToken);
+      expect(infoLine).not.toContain("gemini-secret-456");
+
+      const parsedErr = JSON.parse(errLine) as Record<string, unknown>;
+      expect(parsedErr.keyId).toBe(sampleKeyId);
+      expect(parsedErr["CF-Access-Client-Secret"]).toBe("[REDACTED]");
+      expect(parsedErr["Cf-Access-Jwt-Assertion"]).toBe("[REDACTED]");
+      expect(parsedErr.Cookie).toBe("[REDACTED]");
+      expect(parsedErr["x-api-key"]).toBe("[REDACTED]");
+      expect(parsedErr.url).toBe("https://example.test/?key=[REDACTED]");
+      expect(errLine).not.toContain("cf-secret-value");
+      expect(errLine).not.toContain(sampleJwt);
+      expect(errLine).not.toContain("session=abc123");
+      expect(errLine).not.toContain("openai-secret-123");
+      expect(errLine).not.toContain("querySecretVal");
+    });
+  });
+});
