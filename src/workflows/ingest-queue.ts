@@ -6,6 +6,21 @@ import type { AddEpisodeParams } from "../types/workflows";
 export const QUEUE_RETRY_BASE_DELAY_SECONDS = 10;
 export const QUEUE_RETRY_MAX_DELAY_SECONDS = 300;
 export const QUEUE_RETRY_JITTER_RATIO = 0.2;
+const CLOUDFLARE_QUEUE_MESSAGE_MAX_BYTES = 128_000;
+const QUEUE_MESSAGE_METADATA_RESERVE_BYTES = 512;
+
+const queueMessageSizeEncoder = new TextEncoder();
+
+export function serializedQueueMessageBytes(params: AddEpisodeParams): number {
+  return queueMessageSizeEncoder.encode(JSON.stringify(params)).byteLength;
+}
+
+export function fitsCloudflareQueueMessage(params: AddEpisodeParams): boolean {
+  return (
+    serializedQueueMessageBytes(params) + QUEUE_MESSAGE_METADATA_RESERVE_BYTES <=
+    CLOUDFLARE_QUEUE_MESSAGE_MAX_BYTES
+  );
+}
 
 /**
  * Derives a deterministic, tenant-scoped, Cloudflare-Workflow-safe instance ID

@@ -104,10 +104,10 @@ To handle high-volume concurrent agent writes (250+ messages in burst) without h
    - Note: `gcf_` (and `gcfct_`) is the legacy `graphiti-cf` key prefix retained strictly for secret detection and log redaction; newly minted keys use `fg_` and confirm tokens use `fgct_`. <!-- legacy-name-ok -->
    - Returns `202 Accepted` with `episode_uuid` immediately.
 2. **Queue Buffer (`src/workflows/ingest-queue.ts`, `FEATURE_INGEST_QUEUE: "true"`):**
-   - `POST /v1/episodes`, `POST /v1/episodes/batch` (up to 100 episodes/request), and MCP `add_memory` enqueue payloads to `flaregraph-ingest`.
+   - `POST /v1/episodes`, `POST /v1/episodes/batch` (up to 100 episodes/request), and MCP `add_memory` enqueue payloads to `flaregraph-ingest`; individually oversized serialized payloads that cannot fit the 128 KB Queue message limit dispatch `AddEpisodeWorkflow` directly instead.
    - Consumer settings: `max_batch_size: 10`, `max_batch_timeout: 5`, `max_concurrency: 3`, `max_retries: 5`.
    - Failed deliveries retry with exponential backoff (10s to 300s + up to 20% jitter) and overflow to `flaregraph-ingest-dlq`.
-   - Spawns `AddEpisodeWorkflow` using the deterministic Workflow ID `episodeUuid` so duplicate queue deliveries are idempotent.
+   - Spawns `AddEpisodeWorkflow` using a deterministic tenant-scoped hash of `episodeUuid` so duplicate queue deliveries are idempotent.
 3. **`AddEpisodeWorkflow` (`src/workflows/add-episode.ts`):**
    - **Step 1 (Dedup & Triage):** Checks `content_sha256` against existing episodes; optionally runs `ENABLE_NOISE_TRIAGE`.
    - **Step 2 (Single-Pass Extraction):** Extracts structured entities and relational facts in one LLM call (capped at `4096` output tokens).

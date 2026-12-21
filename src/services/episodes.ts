@@ -16,7 +16,11 @@ import type { IssueConfirmTokenResult } from "../security/confirm-token";
 import { detectSecretInEpisodeFields, normalizeEpisodeContent } from "../security/ingest-hygiene";
 import type { AddEpisodeParams } from "../types/workflows";
 import type { VectorDeleteRecord } from "../vector/client";
-import { deriveIngestWorkflowId } from "../workflows/ingest-queue";
+import {
+  deriveIngestWorkflowId,
+  fitsCloudflareQueueMessage,
+  serializedQueueMessageBytes,
+} from "../workflows/ingest-queue";
 import { parseInput, ServiceError } from "./errors";
 import { assertGroupRegisteredIfStrict } from "./groups";
 import {
@@ -159,6 +163,18 @@ function toQueuedEpisodeResult(workflowId: string, params: AddEpisodeParams): Ad
   };
 }
 
+async function dispatchEpisodeWorkflowDirectly(
+  deps: ServiceRuntimeDeps,
+  params: AddEpisodeParams,
+): Promise<AddMemoryResult> {
+  const workflowBinding = requireWorkflowBinding<AddEpisodeParams>(
+    deps.env.ADD_EPISODE_WORKFLOW,
+    "ADD_EPISODE_WORKFLOW",
+  );
+  const instance = await workflowBinding.create({ params });
+  return toQueuedEpisodeResult(instance.id, params);
+}
+
 export async function addMemoryService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
@@ -172,18 +188,13 @@ export async function addMemoryService(
     deps.env.INGEST_QUEUE !== undefined &&
     typeof deps.env.INGEST_QUEUE.send === "function";
 
-  if (useQueue && deps.env.INGEST_QUEUE) {
+  if (useQueue && deps.env.INGEST_QUEUE && fitsCloudflareQueueMessage(params)) {
     const workflowId = await deriveIngestWorkflowId(params.tenantId, params.episodeUuid);
     await deps.env.INGEST_QUEUE.send(params);
     return toQueuedEpisodeResult(workflowId, params);
   }
 
-  const workflowBinding = requireWorkflowBinding<AddEpisodeParams>(
-    deps.env.ADD_EPISODE_WORKFLOW,
-    "ADD_EPISODE_WORKFLOW",
-  );
-  const instance = await workflowBinding.create({ params });
-  return toQueuedEpisodeResult(instance.id, params);
+  return dispatchEpisodeWorkflowDirectly(deps, params);
 }
 
 export async function addMemoryBatchService(
@@ -221,12 +232,17 @@ export async function addMemoryBatchService(
   if (useQueue && deps.env.INGEST_QUEUE) {
     // Cloudflare Queues caps sendBatch() at 256 KB total; chunk conservatively at 200 KB.
     const MAX_SEND_BATCH_BYTES = 200_000;
-    const encoder = new TextEncoder();
+    const directParams = new Set<AddEpisodeParams>();
     let chunk: Array<{ body: AddEpisodeParams }> = [];
     let chunkBytes = 0;
 
     for (const body of prepared) {
-      const msgBytes = encoder.encode(JSON.stringify(body)).byteLength + 64;
+      if (!fitsCloudflareQueueMessage(body)) {
+        directParams.add(body);
+        continue;
+      }
+
+      const msgBytes = serializedQueueMessageBytes(body) + 64;
       if (chunk.length > 0 && chunkBytes + msgBytes > MAX_SEND_BATCH_BYTES) {
         await deps.env.INGEST_QUEUE.sendBatch(chunk);
         chunk = [];
@@ -241,6 +257,10 @@ export async function addMemoryBatchService(
 
     const episodes: AddMemoryResult[] = [];
     for (const params of prepared) {
+      if (directParams.has(params)) {
+        episodes.push(await dispatchEpisodeWorkflowDirectly(deps, params));
+        continue;
+      }
       const workflowId = await deriveIngestWorkflowId(params.tenantId, params.episodeUuid);
       episodes.push(toQueuedEpisodeResult(workflowId, params));
     }
@@ -251,14 +271,9 @@ export async function addMemoryBatchService(
     };
   }
 
-  const workflowBinding = requireWorkflowBinding<AddEpisodeParams>(
-    deps.env.ADD_EPISODE_WORKFLOW,
-    "ADD_EPISODE_WORKFLOW",
-  );
   const episodes: AddMemoryResult[] = [];
   for (const params of prepared) {
-    const instance = await workflowBinding.create({ params });
-    episodes.push(toQueuedEpisodeResult(instance.id, params));
+    episodes.push(await dispatchEpisodeWorkflowDirectly(deps, params));
   }
 
   return {

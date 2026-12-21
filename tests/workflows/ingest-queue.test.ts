@@ -336,6 +336,76 @@ describe("src/workflows/ingest-queue: Cloudflare Ingest Queue (250-message burst
     expect(sendBatchCallSizes.reduce((a, b) => a + b, 0)).toBe(12);
   });
 
+  it("direct-dispatches an oversized individual Queue message instead of dropping the batch", async () => {
+    const strictQueuedMessages: AddEpisodeParams[] = [];
+    const strictQueue = {
+      async send(body: AddEpisodeParams): Promise<void> {
+        const size = new TextEncoder().encode(JSON.stringify(body)).byteLength;
+        if (size > 128_000) {
+          throw new Error(`message length of ${size} bytes exceeds limit of 128000`);
+        }
+        strictQueuedMessages.push(body);
+      },
+      async sendBatch(messages: Iterable<{ body: AddEpisodeParams }>): Promise<void> {
+        const materialized = Array.from(messages);
+        for (const msg of materialized) {
+          const size = new TextEncoder().encode(JSON.stringify(msg.body)).byteLength;
+          if (size > 128_000) {
+            throw new Error(
+              `message in batch has length ${size} bytes which exceeds single message size limit of 128000 bytes`,
+            );
+          }
+        }
+        strictQueuedMessages.push(...materialized.map((msg) => msg.body));
+      },
+    } as unknown as Queue<AddEpisodeParams>;
+
+    const directWorkflowCreates: AddEpisodeParams[] = [];
+    const strictEnv = {
+      ...testEnv(),
+      INGEST_QUEUE: strictQueue,
+      ADD_EPISODE_WORKFLOW: {
+        async create(opts: { id?: string; params: AddEpisodeParams }) {
+          directWorkflowCreates.push(opts.params);
+          return { id: opts.id ?? `wf-direct-${directWorkflowCreates.length}` };
+        },
+      } as unknown as Workflow<AddEpisodeParams>,
+    } as unknown as AppEnv;
+
+    const controlCharacterContent = "\u0000".repeat(24_000);
+    const res = await app.fetch(
+      new Request("https://brain.example.com/v1/episodes/batch", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${writeKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          episodes: [
+            {
+              group_id: "personal",
+              name: "Oversized serialized control characters",
+              episode_body: controlCharacterContent,
+            },
+            {
+              group_id: "personal",
+              name: "Small episode",
+              episode_body: "Small safe body",
+            },
+          ],
+        }),
+      }),
+      strictEnv,
+      {} as ExecutionContext,
+    );
+
+    expect(res.status).toBe(202);
+    expect(strictQueuedMessages).toHaveLength(1);
+    expect(strictQueuedMessages[0]?.content).toBe("Small safe body");
+    expect(directWorkflowCreates).toHaveLength(1);
+    expect(directWorkflowCreates[0]?.content).toBe(controlCharacterContent);
+  });
+
   it("rejects secrets across all episode fields on POST /v1/episodes", async () => {
     const fgKey = `fg_0123456789abcdef_${"a".repeat(24)}`;
     const googleKey = `AIzaSy${"B".repeat(33)}`;
