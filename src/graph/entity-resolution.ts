@@ -15,7 +15,6 @@ export const ENTITY_AUTO_MERGE_SCORE = 0.9;
 export const ENTITY_DECISION_MIN_SCORE = 0.72;
 export const ENTITY_VECTOR_TOP_K = 3;
 export const ENTITY_RESOLUTION_BATCH_SIZE = 10;
-export const EMBEDDING_BATCH_SIZE = 100;
 const D1_IN_CLAUSE_CHUNK_SIZE = 50;
 
 export const JsonScalarSchema = z.union([z.string(), z.number(), z.boolean(), z.null()]);
@@ -275,21 +274,6 @@ async function fetchEntitiesByUuids(
   return result;
 }
 
-async function embedInBatches(
-  embedding: EmbeddingProvider,
-  texts: readonly string[],
-): Promise<number[][]> {
-  if (texts.length === 0) {
-    return [];
-  }
-  const vectors: number[][] = [];
-  for (const chunk of chunkArray(texts, EMBEDDING_BATCH_SIZE)) {
-    const batchVectors = await embedding.embed(chunk);
-    vectors.push(...batchVectors);
-  }
-  return vectors;
-}
-
 function createEntityUpsertStatement(
   db: D1Database,
   row: {
@@ -332,7 +316,7 @@ function createEntityUpsertStatement(
     );
 }
 
-function createEpisodeEntityStatement(
+export function createEpisodeEntityStatement(
   db: D1Database,
   tenantId: string,
   groupId: string,
@@ -401,7 +385,7 @@ export async function resolveEntityBatch(
 
   if (unresolved.length > 0) {
     const embedTexts = unresolved.map((item) => `${item.name}\n${item.summary}`);
-    const vectors = await embedInBatches(deps.embedding, embedTexts);
+    const vectors = await deps.embedding.embed(embedTexts);
     stats.embeddingsComputed += unresolved.length;
 
     const scopedAuth: AuthContext = {

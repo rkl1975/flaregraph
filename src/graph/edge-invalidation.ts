@@ -12,7 +12,7 @@ import type { EdgeRecord } from "../db/types";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
 import {
   computeEntityTextSha256,
-  EMBEDDING_BATCH_SIZE,
+  createEpisodeEntityStatement,
   type ExtractedFact,
   normalizeEntityName,
 } from "./entity-resolution";
@@ -79,26 +79,6 @@ interface PreparedFact {
 
 export async function computeEdgeTextSha256(name: string, fact: string): Promise<string> {
   return sha256Hex(`${name}\n${fact}`);
-}
-
-async function embedInBatches(
-  embedding: EmbeddingProvider,
-  texts: readonly string[],
-): Promise<number[][]> {
-  if (texts.length === 0) {
-    return [];
-  }
-  const vectors: number[][] = [];
-  for (const chunk of chunkArray(texts, EMBEDDING_BATCH_SIZE)) {
-    const batchVectors = await embedding.embed(chunk);
-    if (batchVectors.length !== chunk.length) {
-      throw new Error(
-        `Embedding provider returned ${batchVectors.length} vectors for ${chunk.length} inputs`,
-      );
-    }
-    vectors.push(...batchVectors);
-  }
-  return vectors;
 }
 
 async function deterministicEdgeUuid(
@@ -186,14 +166,14 @@ async function resolveMissingFactEntities(
       if (!resolvedNameToUuid[row.normalized_name]) {
         resolvedNameToUuid[row.normalized_name] = row.uuid;
         d1Statements.push(
-          deps.db
-            .prepare(
-              `INSERT INTO episode_entities (
-                tenant_id, group_id, episode_uuid, entity_uuid, created_at
-              ) VALUES (?, ?, ?, ?, ?)
-              ON CONFLICT(tenant_id, episode_uuid, entity_uuid) DO NOTHING`,
-            )
-            .bind(input.tenantId, input.groupId, input.episodeUuid, row.uuid, input.nowIso),
+          createEpisodeEntityStatement(
+            deps.db,
+            input.tenantId,
+            input.groupId,
+            input.episodeUuid,
+            row.uuid,
+            input.nowIso,
+          ),
         );
       }
     }
@@ -212,7 +192,7 @@ async function resolveMissingFactEntities(
 
   if (stillMissing.length > 0) {
     const embedTexts = stillMissing.map((item) => `${item.name}\n`);
-    const vectors = await embedInBatches(deps.embedding, embedTexts);
+    const vectors = await deps.embedding.embed(embedTexts);
     embeddingsComputed += stillMissing.length;
 
     const defaultLabelsJson = JSON.stringify(["Entity"]);
@@ -256,14 +236,14 @@ async function resolveMissingFactEntities(
       );
 
       d1Statements.push(
-        deps.db
-          .prepare(
-            `INSERT INTO episode_entities (
-              tenant_id, group_id, episode_uuid, entity_uuid, created_at
-            ) VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(tenant_id, episode_uuid, entity_uuid) DO NOTHING`,
-          )
-          .bind(input.tenantId, input.groupId, input.episodeUuid, newUuid, input.nowIso),
+        createEpisodeEntityStatement(
+          deps.db,
+          input.tenantId,
+          input.groupId,
+          input.episodeUuid,
+          newUuid,
+          input.nowIso,
+        ),
       );
 
       vectorsToUpsert.push({
@@ -484,11 +464,8 @@ export async function resolveAndInvalidateEdgeBatch(
     });
   }
 
-  // 3. Batch-embed all fact texts (<= 100/call)
-  const factVectors = await embedInBatches(
-    deps.embedding,
-    preparedFacts.map((item) => item.embedText),
-  );
+  // 3. Batch-embed all fact texts (provider handles batching internally)
+  const factVectors = await deps.embedding.embed(preparedFacts.map((item) => item.embedText));
   stats.embeddingsComputed += preparedFacts.length;
 
   // 4. Fetch existing self edges (for retry vector skip), D1 pair candidates, and Vectorize fact matches
