@@ -19,7 +19,8 @@ import type { VectorDeleteRecord } from "../vector/client";
 import {
   deriveIngestWorkflowId,
   fitsCloudflareQueueMessage,
-  serializedQueueMessageBytes,
+  isDuplicateWorkflowError,
+  partitionIngestQueueBatch,
 } from "../workflows/ingest-queue";
 import { parseInput, ServiceError } from "./errors";
 import { assertGroupRegisteredIfStrict } from "./groups";
@@ -171,8 +172,16 @@ async function dispatchEpisodeWorkflowDirectly(
     deps.env.ADD_EPISODE_WORKFLOW,
     "ADD_EPISODE_WORKFLOW",
   );
-  const instance = await workflowBinding.create({ params });
-  return toQueuedEpisodeResult(instance.id, params);
+  const workflowId = await deriveIngestWorkflowId(params.tenantId, params.episodeUuid);
+  try {
+    const instance = await workflowBinding.create({ id: workflowId, params });
+    return toQueuedEpisodeResult(instance.id, params);
+  } catch (err) {
+    if (isDuplicateWorkflowError(err)) {
+      return toQueuedEpisodeResult(workflowId, params);
+    }
+    throw err;
+  }
 }
 
 export async function addMemoryService(
@@ -230,29 +239,16 @@ export async function addMemoryBatchService(
     typeof deps.env.INGEST_QUEUE.sendBatch === "function";
 
   if (useQueue && deps.env.INGEST_QUEUE) {
-    // Cloudflare Queues caps sendBatch() at 256 KB total; chunk conservatively at 200 KB.
-    const MAX_SEND_BATCH_BYTES = 200_000;
-    const directParams = new Set<AddEpisodeParams>();
-    let chunk: Array<{ body: AddEpisodeParams }> = [];
-    let chunkBytes = 0;
-
-    for (const body of prepared) {
-      if (!fitsCloudflareQueueMessage(body)) {
-        directParams.add(body);
-        continue;
-      }
-
-      const msgBytes = serializedQueueMessageBytes(body) + 64;
-      if (chunk.length > 0 && chunkBytes + msgBytes > MAX_SEND_BATCH_BYTES) {
-        await deps.env.INGEST_QUEUE.sendBatch(chunk);
-        chunk = [];
-        chunkBytes = 0;
-      }
-      chunk.push({ body });
-      chunkBytes += msgBytes;
+    const { chunks, directParams } = partitionIngestQueueBatch(prepared);
+    if (directParams.size > 0) {
+      requireWorkflowBinding<AddEpisodeParams>(
+        deps.env.ADD_EPISODE_WORKFLOW,
+        "ADD_EPISODE_WORKFLOW",
+      );
     }
-    if (chunk.length > 0) {
-      await deps.env.INGEST_QUEUE.sendBatch(chunk);
+
+    for (const batchChunk of chunks) {
+      await deps.env.INGEST_QUEUE.sendBatch(batchChunk);
     }
 
     const episodes: AddMemoryResult[] = [];

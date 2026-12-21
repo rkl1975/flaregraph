@@ -148,7 +148,7 @@ Common HTTP status codes (allowlisted extra fields such as `issues`, `hint`, `va
 
 | Method & Path | Auth Scope | Request / Query | Response |
 | :--- | :--- | :--- | :--- |
-| `POST /v1/episodes` | `write` | JSON: `{ name, episode_body \| content, group_id? ("main"), source? ("text"\|"json"\|"message"), source_description?, agent_id?, reference_time?, uuid?, saga?, saga_previous_episode_uuid?, entity_types?, edge_types?, tenant_id? }` | `202 { workflow_id, episode_uuid, tenant_id, group_id, status: "queued" }` |
+| `POST /v1/episodes` | `write` | JSON (64 KB max): `{ name, episode_body \| content, group_id? ("main"), source? ("text"\|"json"\|"message"), source_description?, agent_id?, reference_time?, uuid?, saga?, saga_previous_episode_uuid?, entity_types?, edge_types?, tenant_id? }` (queue-sized episodes use Cloudflare Queues `send`, while individually oversized serialized episodes dispatch `AddEpisodeWorkflow` directly) | `202 { workflow_id, episode_uuid, tenant_id, group_id, status: "queued" }` |
 | `POST /v1/episodes/batch` | `write` | JSON (512 KB max): `{ episodes: AddMemoryInput[] }` (`1..100` episodes, validated atomically; queue-sized episodes use Cloudflare Queues `sendBatch`, while individually oversized serialized episodes dispatch `AddEpisodeWorkflow` directly) | `202 { queued, episodes: [...] }` |
 | `GET /v1/episodes` | `read` | Query: `group_id?`, `last_n?` (`1..50`, default `10`), `tenant_id?` | `200 { tenant_id, episodes, count }` (includes `created_by_key_id` and `agent_id`) |
 | `GET /v1/episodes/:uuid/entities` | `read` | Query: `tenant_id?` | `200 { episode, entities, count }` |
