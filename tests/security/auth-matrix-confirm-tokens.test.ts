@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { bytesToBase64Url } from "../../src/auth/keys";
 import { getApiKeyById } from "../../src/db/tenants";
 import { clearJwksCache } from "../../src/middleware/auth";
 import {
@@ -19,6 +20,21 @@ import {
   seedApiKey,
   seedEpisodeAndEdge,
 } from "./_auth-matrix-helpers";
+
+function encodeConfirmPayload(payload: unknown): string {
+  return `fgct_${bytesToBase64Url(new TextEncoder().encode(JSON.stringify(payload)))}`;
+}
+
+function decodeConfirmPayload(token: string): { e: number; n: string; h: string } {
+  const encoded = token.slice("fgct_".length).replace(/-/g, "+").replace(/_/g, "/");
+  const padded = encoded + "=".repeat((4 - (encoded.length % 4)) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return JSON.parse(new TextDecoder().decode(bytes)) as { e: number; n: string; h: string };
+}
 
 describe("src/security/confirm-token: security matrix (two-phase confirm_token)", () => {
   beforeAll(async () => {
@@ -322,6 +338,178 @@ describe("src/security/confirm-token: security matrix (two-phase confirm_token)"
           })
         ).status,
       ).toBe(503);
+    });
+
+    it("allows exactly one consumer when the same confirm_token is executed concurrently", async () => {
+      await seedTenant(baseEnv.DB, {
+        id: "t-ct-race",
+        name: "Confirm Token Race Tenant",
+        createdAt: DEFAULT_TEST_NOW_ISO,
+      });
+
+      const issued = await issueConfirmToken({
+        db: baseEnv.DB,
+        secret: baseEnv.CONFIRM_TOKEN_SECRET,
+        tenantId: "t-ct-race",
+        keyId: "key-race",
+        action: "clear_graph",
+        params: { group_id: "g1" },
+        impact: { episodes: 1 },
+        nowMs: DEFAULT_TEST_NOW_MS,
+      });
+
+      const consume = () =>
+        consumeConfirmToken({
+          db: baseEnv.DB,
+          secret: baseEnv.CONFIRM_TOKEN_SECRET,
+          tenantId: "t-ct-race",
+          keyId: "key-race",
+          action: "clear_graph",
+          params: { group_id: "g1" },
+          confirmToken: issued.confirm_token,
+          nowMs: DEFAULT_TEST_NOW_MS,
+        });
+
+      const results = await Promise.allSettled([consume(), consume()]);
+      const fulfilled = results.filter((result) => result.status === "fulfilled");
+      const rejected = results.filter((result) => result.status === "rejected");
+
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect((rejected[0] as PromiseRejectedResult).reason).toMatchObject({
+        status: 403,
+        code: "confirm_token_rejected",
+      });
+
+      const usedRow = await baseEnv.DB.prepare(
+        "SELECT COUNT(*) AS count FROM confirm_tokens WHERE tenant_id = ? AND used_at = ?",
+      )
+        .bind("t-ct-race", DEFAULT_TEST_NOW_MS)
+        .first<{ count: number }>();
+      expect(usedRow?.count).toBe(1);
+    });
+
+    it("accepts a confirm_token one millisecond before expiry and rejects it at the expiry boundary", async () => {
+      await seedTenant(baseEnv.DB, {
+        id: "t-ct-boundary",
+        name: "Confirm Token Boundary Tenant",
+        createdAt: DEFAULT_TEST_NOW_ISO,
+      });
+
+      const issue = () =>
+        issueConfirmToken({
+          db: baseEnv.DB,
+          secret: baseEnv.CONFIRM_TOKEN_SECRET,
+          tenantId: "t-ct-boundary",
+          keyId: "key-boundary",
+          action: "clear_graph",
+          params: { group_id: "g1" },
+          impact: { episodes: 1 },
+          nowMs: DEFAULT_TEST_NOW_MS,
+        });
+      const consume = (confirmToken: string, nowMs: number) =>
+        consumeConfirmToken({
+          db: baseEnv.DB,
+          secret: baseEnv.CONFIRM_TOKEN_SECRET,
+          tenantId: "t-ct-boundary",
+          keyId: "key-boundary",
+          action: "clear_graph",
+          params: { group_id: "g1" },
+          confirmToken,
+          nowMs,
+        });
+
+      const beforeBoundary = await issue();
+      await expect(
+        consume(beforeBoundary.confirm_token, beforeBoundary.expires_at - 1),
+      ).resolves.toMatchObject({
+        expiresAt: beforeBoundary.expires_at,
+        usedAt: beforeBoundary.expires_at - 1,
+      });
+
+      const atBoundary = await issue();
+      await expect(consume(atBoundary.confirm_token, atBoundary.expires_at)).rejects.toMatchObject({
+        status: 403,
+        code: "confirm_token_expired",
+      });
+    });
+
+    it("fails closed on malformed or tampered serialized confirm tokens", async () => {
+      await seedTenant(baseEnv.DB, {
+        id: "t-ct-parse",
+        name: "Confirm Token Parse Tenant",
+        createdAt: DEFAULT_TEST_NOW_ISO,
+      });
+
+      const consume = (confirmToken: string) =>
+        consumeConfirmToken({
+          db: baseEnv.DB,
+          secret: baseEnv.CONFIRM_TOKEN_SECRET,
+          tenantId: "t-ct-parse",
+          keyId: "key-parse",
+          action: "clear_graph",
+          params: { group_id: "g1" },
+          confirmToken,
+          nowMs: DEFAULT_TEST_NOW_MS,
+        });
+
+      const validNonce = "00".repeat(16);
+      const validHmacShape = "a".repeat(64);
+      const malformedTokens = [
+        "not-a-confirm-token",
+        "fgct_",
+        "fgct_A",
+        encodeConfirmPayload(null),
+        encodeConfirmPayload([]),
+        encodeConfirmPayload({
+          e: String(DEFAULT_TEST_NOW_MS + 1000),
+          n: validNonce,
+          h: validHmacShape,
+        }),
+        encodeConfirmPayload({ e: DEFAULT_TEST_NOW_MS + 1000, n: "not-hex", h: validHmacShape }),
+        encodeConfirmPayload({
+          e: DEFAULT_TEST_NOW_MS + 1000,
+          n: validNonce,
+          h: validHmacShape.toUpperCase(),
+        }),
+      ];
+
+      for (const malformedToken of malformedTokens) {
+        await expect(consume(malformedToken)).rejects.toMatchObject({
+          status: 403,
+          code: "confirm_token_invalid",
+        });
+      }
+
+      const issued = await issueConfirmToken({
+        db: baseEnv.DB,
+        secret: baseEnv.CONFIRM_TOKEN_SECRET,
+        tenantId: "t-ct-parse",
+        keyId: "key-parse",
+        action: "clear_graph",
+        params: { group_id: "g1" },
+        impact: { episodes: 1 },
+        nowMs: DEFAULT_TEST_NOW_MS,
+      });
+      const payload = decodeConfirmPayload(issued.confirm_token);
+      const lastHmacDigit = payload.h.slice(-1);
+      const tamperedSignatureToken = encodeConfirmPayload({
+        ...payload,
+        h: `${payload.h.slice(0, -1)}${lastHmacDigit === "0" ? "1" : "0"}`,
+      });
+      const extendedExpiryToken = encodeConfirmPayload({
+        ...payload,
+        e: payload.e + 60_000,
+      });
+
+      await expect(consume(tamperedSignatureToken)).rejects.toMatchObject({
+        status: 403,
+        code: "confirm_token_invalid",
+      });
+      await expect(consume(extendedExpiryToken)).rejects.toMatchObject({
+        status: 403,
+        code: "confirm_token_invalid",
+      });
     });
   });
 });
