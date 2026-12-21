@@ -337,7 +337,7 @@ npm run deploy:local
 # Equivalent: npx wrangler deploy -c wrangler.local.jsonc --env=""
 ```
 
-When enabled, the Worker verifies the `Cf-Access-Jwt-Assertion` RS256 JWT against `https://<CF_ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs` before checking the `Authorization: Bearer` token.
+The Worker parses `CF_ACCESS_ENABLED` case-insensitively with surrounding whitespace ignored, and missing or unrecognized values fail closed with `503` instead of disabling Access enforcement. When enabled, the Worker verifies the `Cf-Access-Jwt-Assertion` RS256 JWT against `https://<CF_ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs` before checking the `Authorization: Bearer` token.
 
 ### 5. Configure MCP Clients (`/mcp`)
 

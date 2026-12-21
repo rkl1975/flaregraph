@@ -297,6 +297,104 @@ describe("src/middleware/auth + src/observability: security matrix (Cloudflare A
         ).status,
       ).toBe(503);
     });
+
+    it("fails closed on malformed or missing CF_ACCESS_ENABLED values and handles case/whitespace", async () => {
+      await seedTenant(baseEnv.DB, {
+        id: "t-cf-flag",
+        name: "CF Flag Tenant",
+        createdAt: DEFAULT_TEST_NOW_ISO,
+      });
+      const key = await seedApiKey({
+        tenantId: "t-cf-flag",
+        scopes: ["read"],
+        allowedGroupIds: null,
+      });
+
+      const { kid, privateKey, publicJwk } = await generateRsaSigningPair("cf-kid-flag");
+      const nowSec = Math.floor(DEFAULT_TEST_NOW_MS / 1000);
+      const teamDomain = "my-team.cloudflareaccess.com";
+      const expectedAud = "cf-access-aud-123";
+      const fetchStub = vi.fn<typeof fetch>(async () => {
+        return new Response(JSON.stringify({ keys: [publicJwk] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      });
+      const validJwt = await signJwt(
+        privateKey,
+        { alg: "RS256", kid, typ: "JWT" },
+        {
+          iss: `https://${teamDomain}`,
+          aud: [expectedAud],
+          exp: nowSec + 300,
+          nbf: nowSec - 10,
+          sub: "user-123",
+        },
+      );
+
+      // Missing (undefined), empty string, and unrecognized values fail closed with 503 cf_access_misconfigured
+      for (const rawValue of [undefined, "", "yes"]) {
+        const misconfiguredHarness = createSecurityHarness({
+          envOverrides: {
+            CF_ACCESS_ENABLED: rawValue,
+            CF_ACCESS_TEAM_DOMAIN: teamDomain,
+            CF_ACCESS_AUD: expectedAud,
+          },
+          fetchImpl: fetchStub,
+          nowMs: () => DEFAULT_TEST_NOW_MS,
+        });
+        const res = await misconfiguredHarness.request("/v1/status", {
+          headers: { Authorization: `Bearer ${key.rawKey}` },
+        });
+        expect(res.status, `CF_ACCESS_ENABLED=${JSON.stringify(rawValue)}`).toBe(503);
+        const body = (await res.json()) as { error?: string };
+        expect(body.error, `CF_ACCESS_ENABLED=${JSON.stringify(rawValue)}`).toBe(
+          "cf_access_misconfigured",
+        );
+      }
+
+      // Uppercase "TRUE" and whitespace-padded " true " enforce Access (401 without JWT, 200 with valid JWT)
+      for (const enabledValue of ["TRUE", " true "]) {
+        const enabledHarness = createSecurityHarness({
+          envOverrides: {
+            CF_ACCESS_ENABLED: enabledValue,
+            CF_ACCESS_TEAM_DOMAIN: teamDomain,
+            CF_ACCESS_AUD: expectedAud,
+          },
+          fetchImpl: fetchStub,
+          nowMs: () => DEFAULT_TEST_NOW_MS,
+        });
+        const missingJwtRes = await enabledHarness.request("/v1/status", {
+          headers: { Authorization: `Bearer ${key.rawKey}` },
+        });
+        expect(missingJwtRes.status, `CF_ACCESS_ENABLED=${JSON.stringify(enabledValue)}`).toBe(401);
+
+        const validJwtRes = await enabledHarness.request("/v1/status", {
+          headers: {
+            "Cf-Access-Jwt-Assertion": validJwt,
+            Authorization: `Bearer ${key.rawKey}`,
+          },
+        });
+        expect(validJwtRes.status, `CF_ACCESS_ENABLED=${JSON.stringify(enabledValue)}`).toBe(200);
+      }
+
+      // Explicit "FALSE" and whitespace-padded " false " skip Access without JWT
+      for (const disabledValue of ["FALSE", " false "]) {
+        const disabledHarness = createSecurityHarness({
+          envOverrides: {
+            CF_ACCESS_ENABLED: disabledValue,
+            CF_ACCESS_TEAM_DOMAIN: teamDomain,
+            CF_ACCESS_AUD: expectedAud,
+          },
+          fetchImpl: fetchStub,
+          nowMs: () => DEFAULT_TEST_NOW_MS,
+        });
+        const res = await disabledHarness.request("/v1/status", {
+          headers: { Authorization: `Bearer ${key.rawKey}` },
+        });
+        expect(res.status, `CF_ACCESS_ENABLED=${JSON.stringify(disabledValue)}`).toBe(200);
+      }
+    });
   });
 
   describe("6. Secret redaction & response security headers", () => {

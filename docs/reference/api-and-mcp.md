@@ -39,9 +39,9 @@ All `/v1/*` and `/mcp` routes require `Authorization: Bearer <token>`. (`GET /he
      - `[]` (empty array): All group-scoped endpoints and tools are denied (`403`).
      - `["g1", ...]`: Access is restricted to the listed `group_id` values across all reads, searches, writes, and UUID-only lookups (`get_episode_entities`, `get_entity_edge`, `delete_episode`, `delete_entity_edge`).
 
-### Optional Cloudflare Access Layer (`CF_ACCESS_ENABLED === "true"`)
+### Optional Cloudflare Access Layer (`CF_ACCESS_ENABLED`)
 
-When `CF_ACCESS_ENABLED` is `"true"`, the Worker additionally requires `Cf-Access-Jwt-Assertion` on `/v1/*` and `/mcp`, verifying the `RS256` signature against `https://<CF_ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs`, `iss`, `aud` (`CF_ACCESS_AUD`), `exp`, and `nbf`. Missing/misconfigured Access env vars return `503`; missing/invalid JWT returns `401`.
+`CF_ACCESS_ENABLED` is parsed case-insensitively with surrounding whitespace trimmed and accepts only `"true"` or `"false"`; missing or unrecognized values fail closed with `503 cf_access_misconfigured`. When enabled (`"true"`), the Worker additionally requires `Cf-Access-Jwt-Assertion` on `/v1/*` and `/mcp`, verifying the `RS256` signature against `https://<CF_ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs`, `iss`, `aud` (`CF_ACCESS_AUD`), `exp`, and `nbf`. Missing/misconfigured Access env vars return `503`; missing/invalid JWT returns `401`.
 
 ### Identifier, Ingest Hygiene & Payload Limits
 

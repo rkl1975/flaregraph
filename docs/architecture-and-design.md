@@ -147,7 +147,7 @@ Output token caps are enforced by default (`4096` extraction, `1024` text summar
 ## 7. Security & Multi-Tenancy
 
 - **Layered Authentication (`src/middleware/auth.ts`, `src/auth/keys.ts`, `src/auth/scopes.ts`):**
-  1. Optional **Cloudflare Access** edge gate (`CF_ACCESS_ENABLED: "false"` in tracked `wrangler.jsonc`; set `"true"` in `wrangler.local.jsonc`) verifying RS256 JWTs against team JWKS (`CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`), with `/health` configured as a public bypass app.
+  1. Optional **Cloudflare Access** edge gate (`CF_ACCESS_ENABLED: "false"` in tracked `wrangler.jsonc`; set `"true"` in `wrangler.local.jsonc`) verifying RS256 JWTs against team JWKS (`CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`), with `/health` configured as a public bypass app. The flag is parsed case-insensitively with surrounding whitespace ignored, and missing or unrecognized values fail closed with `503`.
   2. **Scoped API Keys (`fg_<key_id>_<secret>`):** Stored as keyed `HMAC-SHA256` digests using `API_KEY_PEPPER` and verified with `timingSafeEqual`. Keys carry `tenant_id`, `label`, `scopes` (`read`, `write`, `admin`), and optional `allowed_group_ids`.
   3. **Bootstrap Admin Separation:** `BOOTSTRAP_ADMIN_TOKEN` is restricted exclusively to tenant creation (`POST /v1/admin/tenants`) and initial key minting (`POST /v1/admin/keys`).
 - **Two-Phase Destructive Guardrails (`src/security/confirm-token.ts`):** `delete_episode`, `delete_entity_edge`, `build_communities`, `clear_graph`, and `POST /v1/admin/reembed` require an initial `dry_run: true` call that mints a single-use `fgct_...` `confirm_token` (10-minute Unix ms TTL). Execution deletes Vectorize IDs before removing D1 rows so orphaned vectors cannot leak.
@@ -164,7 +164,7 @@ Output token caps are enforced by default (`4096` extraction, `1024` text summar
 | `FEATURE_SEARCH_RERANK` | `"false"` | Enables per-request `rerank` (BGE cross-encoder) and `mmr` diversity reranking on search endpoints. |
 | `FEATURE_SCHEDULED_COMMUNITIES` | `"false"` | Enables daily Cron (`0 3 * * *`) to run `BuildCommunitiesWorkflow` on stale groups (capped by `SCHEDULED_COMMUNITIES_MAX_GROUPS`, default `5`). |
 | `FEATURE_BULK_REEMBED` | `"false"` | Enables two-phase `POST /v1/admin/reembed` and `ReembedGraphWorkflow` (keyset-paginated `<= 50`/step). |
-| `CF_ACCESS_ENABLED` | `"false"` in tracked `wrangler.jsonc` (set `"true"` in `wrangler.local.jsonc`) | Requires valid Cloudflare Access JWT headers on all non-`/health` routes (requires `workers_dev: false`). |
+| `CF_ACCESS_ENABLED` | `"false"` in tracked `wrangler.jsonc` (set `"true"` in `wrangler.local.jsonc`) | Parsed case-insensitively with surrounding whitespace trimmed (`"true"` / `"false"`); missing or malformed values fail closed with `503 cf_access_misconfigured`. When `"true"`, requires valid Cloudflare Access JWT headers on all non-`/health` routes (requires `workers_dev: false`). |
 | `VECTOR_CAPACITY_LIMIT` | `"20000000"` | Vectorize vector limit used by `/v1/status` and `get_status` to emit `vector_capacity_warning` at 80% (default `16,000,000` for Workers Paid; lower to e.g. `6510` for custom/Free caps). |
 
 ---
