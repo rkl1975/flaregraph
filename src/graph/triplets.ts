@@ -584,13 +584,13 @@ export async function addTriplet(
       ),
   );
 
-  await deps.db.batch(statements);
-
   let vectorIds: string[] = [];
   if (vectorRecords.length > 0) {
     const mutation = await deps.vectorize.upsertRecords(tenantId, groupId, vectorRecords);
     vectorIds = mutation.ids;
   }
+
+  await deps.db.batch(statements);
 
   return {
     tenant_id: tenantId,
