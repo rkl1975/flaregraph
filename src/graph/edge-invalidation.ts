@@ -193,11 +193,6 @@ async function resolveMissingFactEntities(
   if (stillMissing.length > 0) {
     const embedTexts = stillMissing.map((item) => `${item.name}\n`);
     const vectors = await deps.embedding.embed(embedTexts);
-    if (vectors.length !== embedTexts.length) {
-      throw new Error(
-        `Embedding provider returned ${vectors.length} vectors for ${embedTexts.length} inputs`,
-      );
-    }
     embeddingsComputed += stillMissing.length;
 
     const defaultLabelsJson = JSON.stringify(["Entity"]);
@@ -469,14 +464,8 @@ export async function resolveAndInvalidateEdgeBatch(
     });
   }
 
-  // 3. Batch-embed all fact texts (<= 100/call)
-  const factEmbedTexts = preparedFacts.map((item) => item.embedText);
-  const factVectors = await deps.embedding.embed(factEmbedTexts);
-  if (factVectors.length !== factEmbedTexts.length) {
-    throw new Error(
-      `Embedding provider returned ${factVectors.length} vectors for ${factEmbedTexts.length} inputs`,
-    );
-  }
+  // 3. Batch-embed all fact texts (provider handles batching internally)
+  const factVectors = await deps.embedding.embed(preparedFacts.map((item) => item.embedText));
   stats.embeddingsComputed += preparedFacts.length;
 
   // 4. Fetch existing self edges (for retry vector skip), D1 pair candidates, and Vectorize fact matches

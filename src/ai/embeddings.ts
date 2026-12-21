@@ -11,6 +11,10 @@ export const MAX_EMBEDDING_BATCH_SIZE = 100;
 export interface EmbeddingProvider {
   readonly providerName: string;
   readonly model: string;
+  /**
+   * Embeds texts in order, returning one validated vector per input text (length === texts.length).
+   * Implementations chunk inputs to MAX_EMBEDDING_BATCH_SIZE internally and throw on count or dimension mismatch.
+   */
   embed(texts: string[]): Promise<number[][]>;
 }
 
