@@ -164,7 +164,7 @@ Output token caps are enforced by default (`4096` extraction, `1024` text summar
 | `FEATURE_SEARCH_RERANK` | `"false"` | Enables per-request `rerank` (BGE cross-encoder) and `mmr` diversity reranking on search endpoints. |
 | `FEATURE_SCHEDULED_COMMUNITIES` | `"false"` | Enables daily Cron (`0 3 * * *`) to run `BuildCommunitiesWorkflow` on stale groups (capped by `SCHEDULED_COMMUNITIES_MAX_GROUPS`, default `5`). |
 | `FEATURE_BULK_REEMBED` | `"false"` | Enables two-phase `POST /v1/admin/reembed` and `ReembedGraphWorkflow` (keyset-paginated `<= 50`/step). |
-| `CF_ACCESS_ENABLED` | `"false"` in tracked `wrangler.jsonc` (set `"true"` in `wrangler.local.jsonc`) | Requires valid Cloudflare Access JWT headers on all non-`/health` routes (requires `workers_dev: false`). |
+| `CF_ACCESS_ENABLED` | `"false"` in tracked `wrangler.jsonc` (set `"true"` in `wrangler.local.jsonc`) | Parsed case-insensitively with surrounding whitespace trimmed (`"true"` / `"false"`); missing or malformed values fail closed with `503 cf_access_misconfigured`. When `"true"`, requires valid Cloudflare Access JWT headers on all non-`/health` routes (requires `workers_dev: false`). |
 | `VECTOR_CAPACITY_LIMIT` | `"20000000"` | Vectorize vector limit used by `/v1/status` and `get_status` to emit `vector_capacity_warning` at 80% (default `16,000,000` for Workers Paid; lower to e.g. `6510` for custom/Free caps). |
 
 ---

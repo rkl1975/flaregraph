@@ -379,6 +379,23 @@ class LintInvariantsTests(unittest.TestCase):
             self.assertIn("env.staging.queues.producers[0].queue", errs_res)
             self.assertIn("env.staging.queues.consumers[0].dead_letter_queue", errs_res)
 
+    def test_wrangler_access_lock_trims_whitespace(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            scaffold_minimal_repo(root)
+            local_cfg = make_valid_wrangler()
+            local_cfg["d1_databases"][0]["database_id"] = PROD_UUID
+            local_cfg["env"]["staging"]["d1_databases"][0]["database_id"] = STAGING_UUID
+            local_cfg["vars"]["CF_ACCESS_ENABLED"] = " true "
+            local_cfg["vars"]["CF_ACCESS_AUD"] = ""
+            local_cfg["vars"]["CF_ACCESS_TEAM_DOMAIN"] = ""
+            local_cfg["workers_dev"] = True
+            (root / "wrangler.local.jsonc").write_text(json.dumps(local_cfg), encoding="utf-8")
+            errs = "\n".join(LINT.check_wrangler_config(root))
+            self.assertIn("workers_dev: false", errs)
+            self.assertIn("CF_ACCESS_AUD must be non-empty", errs)
+            self.assertIn("CF_ACCESS_TEAM_DOMAIN must be non-empty", errs)
+
     def test_workflow_export_parity(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

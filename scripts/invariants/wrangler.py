@@ -45,7 +45,7 @@ def _check_access_lock_for_env(
 ) -> list[str]:
     errors: list[str] = []
     env_vars = cfg.get("vars") if isinstance(cfg.get("vars"), dict) else {}
-    if str(env_vars.get("CF_ACCESS_ENABLED", "")).lower() == "true":
+    if str(env_vars.get("CF_ACCESS_ENABLED", "")).strip().lower() == "true":
         if cfg.get("workers_dev") is not False:
             errors.append(
                 f"[wrangler-access-lock] {label} CF_ACCESS_ENABLED='true' requires workers_dev: false"
