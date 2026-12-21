@@ -6,6 +6,57 @@ import type { AddEpisodeParams } from "../types/workflows";
 export const QUEUE_RETRY_BASE_DELAY_SECONDS = 10;
 export const QUEUE_RETRY_MAX_DELAY_SECONDS = 300;
 export const QUEUE_RETRY_JITTER_RATIO = 0.2;
+export const CLOUDFLARE_QUEUE_MESSAGE_MAX_BYTES = 128_000;
+export const QUEUE_MESSAGE_METADATA_RESERVE_BYTES = 512;
+// Cloudflare Queues caps sendBatch() at 256 KB total; chunk conservatively at 200 KB.
+export const MAX_SEND_BATCH_BYTES = 200_000;
+
+const queueMessageSizeEncoder = new TextEncoder();
+
+export function serializedQueueMessageBytes(params: AddEpisodeParams): number {
+  return queueMessageSizeEncoder.encode(JSON.stringify(params)).byteLength;
+}
+
+export function fitsCloudflareQueueMessage(params: AddEpisodeParams): boolean {
+  return (
+    serializedQueueMessageBytes(params) + QUEUE_MESSAGE_METADATA_RESERVE_BYTES <=
+    CLOUDFLARE_QUEUE_MESSAGE_MAX_BYTES
+  );
+}
+
+export interface PartitionedIngestQueueBatch {
+  chunks: Array<Array<{ body: AddEpisodeParams }>>;
+  directParams: Set<AddEpisodeParams>;
+}
+
+export function partitionIngestQueueBatch(
+  prepared: readonly AddEpisodeParams[],
+): PartitionedIngestQueueBatch {
+  const directParams = new Set<AddEpisodeParams>();
+  const chunks: Array<Array<{ body: AddEpisodeParams }>> = [];
+  let chunk: Array<{ body: AddEpisodeParams }> = [];
+  let chunkBytes = 0;
+
+  for (const body of prepared) {
+    const msgBytes = serializedQueueMessageBytes(body) + QUEUE_MESSAGE_METADATA_RESERVE_BYTES;
+    if (msgBytes > CLOUDFLARE_QUEUE_MESSAGE_MAX_BYTES) {
+      directParams.add(body);
+      continue;
+    }
+    if (chunk.length > 0 && chunkBytes + msgBytes > MAX_SEND_BATCH_BYTES) {
+      chunks.push(chunk);
+      chunk = [];
+      chunkBytes = 0;
+    }
+    chunk.push({ body });
+    chunkBytes += msgBytes;
+  }
+  if (chunk.length > 0) {
+    chunks.push(chunk);
+  }
+
+  return { chunks, directParams };
+}
 
 /**
  * Derives a deterministic, tenant-scoped, Cloudflare-Workflow-safe instance ID
@@ -43,7 +94,7 @@ export function computeRetryDelaySeconds(
   return Math.min(QUEUE_RETRY_MAX_DELAY_SECONDS, base + jitterSeconds);
 }
 
-function isDuplicateWorkflowError(err: unknown): boolean {
+export function isDuplicateWorkflowError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return /already exists|duplicate|instance_already_exists/i.test(msg);
 }

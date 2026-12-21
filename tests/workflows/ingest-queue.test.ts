@@ -4,12 +4,18 @@ import { AuthError } from "../../src/auth/keys";
 import { recordIngestionDlq } from "../../src/db/dlq";
 import { revokeApiKey } from "../../src/db/tenants";
 import { createApp } from "../../src/index";
+import { addMemoryService } from "../../src/services/episodes";
+import { resolveServiceDeps } from "../../src/services/runtime";
 import type { AppEnv } from "../../src/types/env";
 import type { AddEpisodeParams } from "../../src/types/workflows";
 import {
+  CLOUDFLARE_QUEUE_MESSAGE_MAX_BYTES,
   computeRetryDelaySeconds,
   deriveIngestWorkflowId,
+  fitsCloudflareQueueMessage,
   handleIngestQueueBatch,
+  QUEUE_MESSAGE_METADATA_RESERVE_BYTES,
+  serializedQueueMessageBytes,
 } from "../../src/workflows/ingest-queue";
 import { createTestAIProviders } from "../helpers/ai";
 import { mintTestKey } from "../helpers/auth";
@@ -25,6 +31,7 @@ describe("src/workflows/ingest-queue: Cloudflare Ingest Queue (250-message burst
   let queuedMessages: AddEpisodeParams[] = [];
   let sendBatchCallSizes: number[] = [];
   let writeKey = "";
+  let writeKeyId = "";
 
   const mockQueue = {
     async send(body: AddEpisodeParams): Promise<void> {
@@ -81,14 +88,14 @@ describe("src/workflows/ingest-queue: Cloudflare Ingest Queue (250-message burst
     sendBatchCallSizes = [];
 
     await seedTenant(baseEnv.DB, { id: "t-queue", name: "Queue Tenant" });
-    writeKey = (
-      await mintTestKey(baseEnv, {
-        tenantId: "t-queue",
-        label: "queue-test",
-        scopes: ["read", "write"],
-        allowedGroupIds: null,
-      })
-    ).rawKey;
+    const minted = await mintTestKey(baseEnv, {
+      tenantId: "t-queue",
+      label: "queue-test",
+      scopes: ["read", "write"],
+      allowedGroupIds: null,
+    });
+    writeKey = minted.rawKey;
+    writeKeyId = minted.keyId;
   });
 
   it("computes exponential backoff with jitter capped at 300 seconds", () => {
@@ -334,6 +341,316 @@ describe("src/workflows/ingest-queue: Cloudflare Ingest Queue (250-message burst
     expect(queuedMessages).toHaveLength(12);
     expect(sendBatchCallSizes.length).toBeGreaterThan(1);
     expect(sendBatchCallSizes.reduce((a, b) => a + b, 0)).toBe(12);
+  });
+
+  it("direct-dispatches an oversized individual Queue message instead of dropping the batch", async () => {
+    const strictQueuedMessages: AddEpisodeParams[] = [];
+    const strictQueue = {
+      async send(body: AddEpisodeParams): Promise<void> {
+        const size = new TextEncoder().encode(JSON.stringify(body)).byteLength;
+        if (size > 128_000) {
+          throw new Error(`message length of ${size} bytes exceeds limit of 128000`);
+        }
+        strictQueuedMessages.push(body);
+      },
+      async sendBatch(messages: Iterable<{ body: AddEpisodeParams }>): Promise<void> {
+        const materialized = Array.from(messages);
+        for (const msg of materialized) {
+          const size = new TextEncoder().encode(JSON.stringify(msg.body)).byteLength;
+          if (size > 128_000) {
+            throw new Error(
+              `message in batch has length ${size} bytes which exceeds single message size limit of 128000 bytes`,
+            );
+          }
+        }
+        strictQueuedMessages.push(...materialized.map((msg) => msg.body));
+      },
+    } as unknown as Queue<AddEpisodeParams>;
+
+    const directWorkflowCreates: Array<{ id?: string; params: AddEpisodeParams }> = [];
+    const strictEnv = {
+      ...testEnv(),
+      INGEST_QUEUE: strictQueue,
+      ADD_EPISODE_WORKFLOW: {
+        async create(opts: { id?: string; params: AddEpisodeParams }) {
+          directWorkflowCreates.push(opts);
+          return { id: opts.id ?? `wf-direct-${directWorkflowCreates.length}` };
+        },
+      } as unknown as Workflow<AddEpisodeParams>,
+    } as unknown as AppEnv;
+
+    const oversizedUuid = "ep-batch-oversized-1";
+    const controlCharacterContent = "\u0000".repeat(24_000);
+    const res = await app.fetch(
+      new Request("https://brain.example.com/v1/episodes/batch", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${writeKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          episodes: [
+            {
+              uuid: oversizedUuid,
+              group_id: "personal",
+              name: "Oversized serialized control characters",
+              episode_body: controlCharacterContent,
+            },
+            {
+              group_id: "personal",
+              name: "Small episode",
+              episode_body: "Small safe body",
+            },
+          ],
+        }),
+      }),
+      strictEnv,
+      {} as ExecutionContext,
+    );
+
+    expect(res.status).toBe(202);
+    expect(strictQueuedMessages).toHaveLength(1);
+    expect(strictQueuedMessages[0]?.content).toBe("Small safe body");
+    expect(directWorkflowCreates).toHaveLength(1);
+    expect(directWorkflowCreates[0]?.params.content).toBe(controlCharacterContent);
+    expect(directWorkflowCreates[0]?.id).toBe(
+      await deriveIngestWorkflowId("t-queue", oversizedUuid),
+    );
+  });
+
+  it("direct-dispatches oversized addMemoryService calls with deterministic id and handles duplicate create idempotently", async () => {
+    const oversizedUuid = "ep-single-oversized-1";
+    const expectedWorkflowId = await deriveIngestWorkflowId("t-queue", oversizedUuid);
+    const controlCharacterContent = "\u0000".repeat(24_000);
+    const directCalls: Array<{ id?: string; params: AddEpisodeParams }> = [];
+    let shouldThrowDuplicate = false;
+
+    const singleEnv = {
+      ...testEnv(),
+      INGEST_QUEUE: {
+        async send() {
+          throw new Error("Queue.send should not be called for oversized single episode");
+        },
+      } as unknown as Queue<AddEpisodeParams>,
+      ADD_EPISODE_WORKFLOW: {
+        async create(opts: { id?: string; params: AddEpisodeParams }) {
+          directCalls.push(opts);
+          if (shouldThrowDuplicate) {
+            throw new Error(`Workflow instance ${opts.id} already exists`);
+          }
+          return { id: opts.id ?? "unexpected-random-id" };
+        },
+      } as unknown as Workflow<AddEpisodeParams>,
+    } as unknown as AppEnv;
+
+    const payload = {
+      uuid: oversizedUuid,
+      group_id: "personal",
+      name: "Oversized single episode",
+      episode_body: controlCharacterContent,
+    };
+
+    // HTTP POST /v1/episodes enforces BODY_LIMIT_64KB before reaching addMemoryService.
+    const httpRes = await app.fetch(
+      new Request("https://brain.example.com/v1/episodes", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${writeKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      }),
+      singleEnv,
+      {} as ExecutionContext,
+    );
+    expect(httpRes.status).toBe(413);
+
+    const deps = resolveServiceDeps(singleEnv, { vectorizeBinding: vectorize, ai: mockAi });
+    const auth = {
+      kind: "api_key" as const,
+      tenantId: "t-queue",
+      keyId: writeKeyId,
+      scopes: ["read" as const, "write" as const],
+      allowedGroupIds: null,
+    };
+
+    const firstResult = await addMemoryService(deps, auth, payload);
+    expect(firstResult).toEqual({
+      workflow_id: expectedWorkflowId,
+      episode_uuid: oversizedUuid,
+      tenant_id: "t-queue",
+      group_id: "personal",
+      status: "queued",
+    });
+    expect(directCalls).toHaveLength(1);
+    expect(directCalls[0]?.id).toBe(expectedWorkflowId);
+    expect(directCalls[0]?.params.content).toBe(controlCharacterContent);
+
+    shouldThrowDuplicate = true;
+    const retryResult = await addMemoryService(deps, auth, payload);
+    expect(retryResult).toEqual({
+      workflow_id: expectedWorkflowId,
+      episode_uuid: oversizedUuid,
+      tenant_id: "t-queue",
+      group_id: "personal",
+      status: "queued",
+    });
+    expect(directCalls).toHaveLength(2);
+    expect(directCalls[1]?.id).toBe(expectedWorkflowId);
+  });
+
+  it("enforces the exact 128000 - 512 byte metadata-reserve boundary for Queue vs direct dispatch", async () => {
+    const referenceTime = "2026-01-01T00:00:00.000Z";
+    const limit = CLOUDFLARE_QUEUE_MESSAGE_MAX_BYTES - QUEUE_MESSAGE_METADATA_RESERVE_BYTES;
+
+    const makeBodyForSerializedBytes = (episodeUuid: string, targetBytes: number): string => {
+      const baseParams: AddEpisodeParams = {
+        tenantId: "t-queue",
+        groupId: "personal",
+        episodeUuid,
+        name: "Boundary check",
+        source: "text",
+        createdByKeyId: writeKeyId,
+        content: "",
+        referenceTime,
+      };
+      const delta = targetBytes - serializedQueueMessageBytes(baseParams);
+      expect(delta).toBeGreaterThan(0);
+      const nulCount = Math.floor(delta / 6);
+      const padCount = delta % 6;
+      const content = `${"\u0000".repeat(nulCount)}${"a".repeat(padCount)}`;
+      expect(serializedQueueMessageBytes({ ...baseParams, content })).toBe(targetBytes);
+      return content;
+    };
+
+    const atUuid = "ep-boundary-at";
+    const overUuid = "ep-boundary-over";
+    const atBody = makeBodyForSerializedBytes(atUuid, limit);
+    const overBody = makeBodyForSerializedBytes(overUuid, limit + 1);
+
+    expect(
+      fitsCloudflareQueueMessage({
+        tenantId: "t-queue",
+        groupId: "personal",
+        episodeUuid: atUuid,
+        name: "Boundary check",
+        source: "text",
+        createdByKeyId: writeKeyId,
+        content: atBody,
+        referenceTime,
+      }),
+    ).toBe(true);
+    expect(
+      fitsCloudflareQueueMessage({
+        tenantId: "t-queue",
+        groupId: "personal",
+        episodeUuid: overUuid,
+        name: "Boundary check",
+        source: "text",
+        createdByKeyId: writeKeyId,
+        content: overBody,
+        referenceTime,
+      }),
+    ).toBe(false);
+
+    const sentToQueue: AddEpisodeParams[] = [];
+    const sentDirect: Array<{ id?: string; params: AddEpisodeParams }> = [];
+    const boundaryEnv = {
+      ...testEnv(),
+      INGEST_QUEUE: {
+        async sendBatch(messages: Iterable<{ body: AddEpisodeParams }>) {
+          for (const msg of messages) {
+            sentToQueue.push(msg.body);
+          }
+        },
+      } as unknown as Queue<AddEpisodeParams>,
+      ADD_EPISODE_WORKFLOW: {
+        async create(opts: { id?: string; params: AddEpisodeParams }) {
+          sentDirect.push(opts);
+          return { id: opts.id ?? "wf-boundary" };
+        },
+      } as unknown as Workflow<AddEpisodeParams>,
+    } as unknown as AppEnv;
+
+    const res = await app.fetch(
+      new Request("https://brain.example.com/v1/episodes/batch", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${writeKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          episodes: [
+            {
+              uuid: atUuid,
+              group_id: "personal",
+              name: "Boundary check",
+              reference_time: referenceTime,
+              episode_body: atBody,
+            },
+            {
+              uuid: overUuid,
+              group_id: "personal",
+              name: "Boundary check",
+              reference_time: referenceTime,
+              episode_body: overBody,
+            },
+          ],
+        }),
+      }),
+      boundaryEnv,
+      {} as ExecutionContext,
+    );
+
+    expect(res.status).toBe(202);
+    expect(sentToQueue).toHaveLength(1);
+    expect(sentToQueue[0]?.episodeUuid).toBe(atUuid);
+    expect(sentDirect).toHaveLength(1);
+    expect(sentDirect[0]?.params.episodeUuid).toBe(overUuid);
+    expect(sentDirect[0]?.id).toBe(await deriveIngestWorkflowId("t-queue", overUuid));
+  });
+
+  it("fails with 503 before calling sendBatch when a mixed batch needs direct dispatch without ADD_EPISODE_WORKFLOW", async () => {
+    let sendBatchCalls = 0;
+    const missingWorkflowEnv = {
+      ...testEnv(),
+      ADD_EPISODE_WORKFLOW: undefined,
+      INGEST_QUEUE: {
+        async sendBatch() {
+          sendBatchCalls += 1;
+        },
+      } as unknown as Queue<AddEpisodeParams>,
+    } as unknown as AppEnv;
+
+    const res = await app.fetch(
+      new Request("https://brain.example.com/v1/episodes/batch", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${writeKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          episodes: [
+            {
+              group_id: "personal",
+              name: "Small episode",
+              episode_body: "Fits in queue",
+            },
+            {
+              group_id: "personal",
+              name: "Oversized episode",
+              episode_body: "\u0000".repeat(24_000),
+            },
+          ],
+        }),
+      }),
+      missingWorkflowEnv,
+      {} as ExecutionContext,
+    );
+
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as { error: string }).error).toBe("server_misconfigured");
+    expect(sendBatchCalls).toBe(0);
   });
 
   it("rejects secrets across all episode fields on POST /v1/episodes", async () => {
