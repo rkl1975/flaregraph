@@ -25,7 +25,7 @@ This reference documents the live Cloudflare D1 (SQLite + FTS5) schema across fo
 | :--- | :--- | :--- | :--- |
 | `tenants` | `created_at` | `TEXT` | ISO-8601 UTC string (`new Date().toISOString()`) |
 | `groups` | `created_at` | `TEXT` | ISO-8601 UTC string (`new Date().toISOString()`) |
-| `episodes` | `reference_time`, `created_at` | `TEXT` | ISO-8601 UTC string (`YYYY-MM-DDTHH:MM:SS.sssZ`) |
+| `episodes` | `reference_time`, `created_at` | `TEXT` | ISO-8601 strings; `created_at` is UTC and `reference_time` may preserve a caller-supplied timezone offset |
 | `entities` | `created_at`, `updated_at` | `TEXT` | ISO-8601 UTC string |
 | `episode_entities` | `created_at` | `TEXT` | ISO-8601 UTC string |
 | `edges` | `created_at`, `valid_at`, `invalid_at`, `expired_at` | `TEXT` | ISO-8601 UTC string (`valid_at`, `invalid_at`, `expired_at` nullable) |
@@ -117,7 +117,7 @@ Primary key: `(tenant_id, group_id)`. Once a tenant has at least one row in `gro
 | `source_description` | `TEXT` | nullable | Optional origin metadata |
 | `content` | `TEXT` | `NOT NULL` | Normalized episode payload (`<= 32768` chars) |
 | `content_sha256` | `TEXT` | `NOT NULL` | SHA-256 hex used for idempotent deduplication |
-| `reference_time` | `TEXT` | `NOT NULL` | ISO-8601 UTC event reference time |
+| `reference_time` | `TEXT` | `NOT NULL` | ISO-8601 event reference time; timezone offsets are preserved as supplied |
 | `saga` | `TEXT` | nullable | Optional saga/timeline identifier |
 | `saga_previous_episode_uuid` | `TEXT` | nullable | Previous episode UUID in the saga chain |
 | `created_at` | `TEXT` | `NOT NULL` | ISO-8601 UTC ingestion timestamp |

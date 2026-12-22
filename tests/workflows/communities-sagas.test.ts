@@ -706,6 +706,90 @@ describe("src/workflows/build-communities + src/graph/sagas: BuildCommunitiesWor
       expect(persisted?.updated_at).toBe(updatedIso);
     });
 
+    it("orders linked episodes by instant when reference_time uses timezone offsets", async () => {
+      await testEnv.DB.batch([
+        testEnv.DB.prepare(
+          `INSERT INTO episodes (
+            tenant_id, uuid, group_id, name, source, content, content_sha256, reference_time, saga, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          "tenant-m4-comm",
+          "ep-offset-first",
+          "g1",
+          "Offset First",
+          "text",
+          "Offset event happened first in UTC.",
+          "sha-ep-offset-first",
+          "2026-12-02T09:00:00+02:00",
+          "offset-saga",
+          "2026-12-02T07:00:00.000Z",
+        ),
+        testEnv.DB.prepare(
+          `INSERT INTO episodes (
+            tenant_id, uuid, group_id, name, source, content, content_sha256, reference_time, saga, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          "tenant-m4-comm",
+          "ep-z-second",
+          "g1",
+          "UTC Second",
+          "text",
+          "UTC event happened second.",
+          "sha-ep-z-second",
+          "2026-12-02T08:30:00.000Z",
+          "offset-saga",
+          "2026-12-02T08:30:00.000Z",
+        ),
+        testEnv.DB.prepare(
+          `INSERT INTO sagas (
+            tenant_id, uuid, group_id, name, summary, episode_uuids, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          "tenant-m4-comm",
+          "saga-offset-uuid",
+          "g1",
+          "offset-saga",
+          null,
+          JSON.stringify(["ep-offset-first", "ep-z-second"]),
+          BASE_ISO,
+        ),
+      ]);
+
+      const extraction = makeMockExtraction();
+      const result = await summarizeSaga(
+        { db: testEnv.DB, extraction },
+        makeApiKeyAuth({ tenantId: "tenant-m4-comm", allowedGroupIds: ["g1"] }),
+        { groupId: "g1", sagaName: "offset-saga" },
+      );
+
+      expect(result.episodeCount).toBe(2);
+      const prompt = extraction.textCalls[0]?.prompt ?? "";
+      const offsetFirstPos = prompt.indexOf("Offset event happened first in UTC.");
+      const zSecondPos = prompt.indexOf("UTC event happened second.");
+      expect(offsetFirstPos).toBeGreaterThan(-1);
+      expect(zSecondPos).toBeGreaterThan(-1);
+      expect(offsetFirstPos).toBeLessThan(zSecondPos);
+
+      await testEnv.DB.prepare(
+        "UPDATE sagas SET episode_uuids = ? WHERE tenant_id = ? AND uuid = ?",
+      )
+        .bind("[]", "tenant-m4-comm", "saga-offset-uuid")
+        .run();
+      const fallbackResult = await summarizeSaga(
+        { db: testEnv.DB, extraction },
+        makeApiKeyAuth({ tenantId: "tenant-m4-comm", allowedGroupIds: ["g1"] }),
+        { groupId: "g1", sagaName: "offset-saga" },
+      );
+
+      expect(fallbackResult.episodeCount).toBe(2);
+      const fallbackPrompt = extraction.textCalls[1]?.prompt ?? "";
+      const fallbackOffsetFirstPos = fallbackPrompt.indexOf("Offset event happened first in UTC.");
+      const fallbackZSecondPos = fallbackPrompt.indexOf("UTC event happened second.");
+      expect(fallbackOffsetFirstPos).toBeGreaterThan(-1);
+      expect(fallbackZSecondPos).toBeGreaterThan(-1);
+      expect(fallbackOffsetFirstPos).toBeLessThan(fallbackZSecondPos);
+    });
+
     it("returns 404 when saga is missing or belongs to another tenant/group, and enforces group/tenant isolation", async () => {
       await testEnv.DB.prepare(
         `INSERT INTO sagas (
