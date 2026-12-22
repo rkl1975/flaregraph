@@ -15,9 +15,15 @@ const NAMED_SECRET_NAMES = [
   "x-api-key",
   "x-goog-api-key",
   "confirm_token",
+  "token",
+  "secret",
+  "api_key",
   "api_key_pepper",
   "bootstrap_admin_token",
   "typesafe_api_key",
+  "pepper",
+  "password",
+  "key_hash",
 ].join("|");
 
 const QUOTED_SECRET_PAIR_PATTERN = new RegExp(
@@ -30,8 +36,7 @@ const HEADER_OR_PARAM_SECRET_PATTERN = new RegExp(
   "gi",
 );
 
-const SENSITIVE_OBJECT_KEY_PATTERN =
-  /^(authorization|cf-access-client-secret|cf-access-jwt-assertion|cookie|x-api-key|x-goog-api-key|confirm_token|token|secret|api_key|api_key_pepper|bootstrap_admin_token|typesafe_api_key|pepper|password|key_hash)$/i;
+const SENSITIVE_OBJECT_KEY_PATTERN = new RegExp(`^(?:${NAMED_SECRET_NAMES})$`, "i");
 
 export type LogLevel = "info" | "warn" | "error";
 

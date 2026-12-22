@@ -444,6 +444,53 @@ describe("src/ai/extraction: ExtractionProvider adapters (all 4 providers)", () 
     }
   });
 
+  it("redacts generic credential fields echoed in upstream provider error bodies", async () => {
+    const echoedSecrets = {
+      apiKey: "opaque-api-key-secret-123456",
+      token: "opaque-token-secret-123456",
+      secret: "opaque-secret-value-123456",
+      password: "opaque-password-secret-123456",
+    };
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              api_key: echoedSecrets.apiKey,
+              token: echoedSecrets.token,
+              secret: echoedSecrets.secret,
+              password: echoedSecrets.password,
+            },
+          }),
+          { status: 401 },
+        ),
+    );
+    const bundle = resolveAIProviders(makeTestEnv(), {
+      extractionProvider: "openai",
+      fetchImpl: fetchMock,
+    });
+
+    let caught: unknown;
+    try {
+      await bundle.extraction.extractStructured({
+        system: "Extract",
+        prompt: "Bob",
+        schema: ExtractionSchema,
+        schemaName: "extract_entities",
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(AIProviderError);
+    expect((caught as AIProviderError).code).toBe("provider_request_failed");
+    const message = (caught as AIProviderError).message;
+    for (const secret of Object.values(echoedSecrets)) {
+      expect(message).not.toContain(secret);
+    }
+    expect(message).toContain("[REDACTED]");
+  });
+
   it("supports workers-ai extraction and throws malformed_structured_output on Zod mismatch", async () => {
     const aiBinding = makeMockAiBinding((_model, input) => {
       if (input.response_format) {
