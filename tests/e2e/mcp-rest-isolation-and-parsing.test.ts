@@ -438,4 +438,61 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity (I
     expect(dlqBadLimit.res.status).toBe(400);
     expect(dlqBadLimit.data.error).toBe("validation_error");
   });
+
+  it("keeps parseable non-canonical timestamps searchable through temporal filters", async () => {
+    const { readKey, writeKey } = await bootstrapTenantAndKeys(harness, "tenant-timeparse");
+    const edgeUuid = "44444444-4444-4444-8444-444444444444";
+
+    const addTriplet = await restRequest<{ edge: { uuid: string; valid_at: string | null } }>(
+      harness,
+      "/v1/triplets",
+      {
+        method: "POST",
+        token: writeKey,
+        body: {
+          group_id: "main",
+          source_entity: { name: "Temporal Alice" },
+          target_entity: { name: "Temporal Workers" },
+          edge: {
+            uuid: edgeUuid,
+            name: "USES",
+            fact: "Temporal Alice uses Temporal Workers for timestamp normalization proof",
+            valid_at: "Mon, 01 Jan 2026 00:00:00 GMT",
+          },
+        },
+      },
+    );
+    expect(addTriplet.res.status).toBe(200);
+    expect(addTriplet.data.edge.uuid).toBe(edgeUuid);
+    expect(addTriplet.data.edge.valid_at).toBe("2026-01-01T00:00:00.000Z");
+
+    const filtered = await restRequest<{
+      facts: Array<{ uuid: string }>;
+      count: number;
+    }>(harness, "/v1/search/facts", {
+      method: "POST",
+      token: readKey,
+      body: {
+        query: "timestamp normalization proof",
+        valid_at: "2025-12-01T00:00:00.000Z",
+        max_facts: 5,
+      },
+    });
+    expect(filtered.res.status).toBe(200);
+    expect(filtered.data.facts.map((fact) => fact.uuid)).toContain(edgeUuid);
+
+    const addEpisode = await restRequest(harness, "/v1/episodes", {
+      method: "POST",
+      token: writeKey,
+      body: {
+        name: "Timestamp episode",
+        episode_body: "Cloudflare timestamp normalization episode",
+        reference_time: "Mon, 01 Jan 2026 00:00:00 GMT",
+      },
+    });
+    expect(addEpisode.res.status).toBe(202);
+    expect(harness.workflows.addEpisode.calls.at(-1)?.params?.referenceTime).toBe(
+      "2026-01-01T00:00:00.000Z",
+    );
+  });
 });
