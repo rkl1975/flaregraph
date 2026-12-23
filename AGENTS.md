@@ -1,6 +1,6 @@
 # FlareGraph Agent Orientation
 
-FlareGraph (`flaregraph.dev`) is a Cloudflare-native TypeScript bi-temporal knowledge graph and Stateless Streamable HTTP MCP server (`POST /mcp`) + REST API (`/v1/*`) backed by Workers, Hono, D1, 768-dim Vectorize, Queues, and Workflows. Requires **Node.js 22+** and **Python 3**.
+FlareGraph (`flaregraph.dev`) is a Cloudflare-native TypeScript bi-temporal knowledge graph and Stateless Streamable HTTP MCP server (`POST /mcp`) + REST API (`/v1/*`) backed by Workers, Hono, D1, 768-dim Vectorize, Queues, and Workflows. Requires **Node.js 22.20+** and **Python 3**.
 
 ## Commands
 

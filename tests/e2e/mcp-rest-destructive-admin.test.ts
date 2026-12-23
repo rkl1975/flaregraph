@@ -572,4 +572,83 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity (D
     expect(restAdminStatus.data.vector_count).toBe(3);
     expect(restAdminStatus.data.vector_capacity_warning).toBe(false);
   });
+
+  it("9: enforces edge.uuid immutability identically across REST POST /v1/triplets and MCP add_triplet", async () => {
+    const { readKey, writeKey } = await bootstrapTenantAndKeys(harness, "tenant-edge-immut");
+    const edgeUuid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb3";
+    const baseTriplet = {
+      group_id: "main",
+      source_entity: { uuid: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1", name: "Alice" },
+      target_entity: { uuid: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2", name: "FlareGraph" },
+      edge: {
+        uuid: edgeUuid,
+        name: "MAINTAINS",
+        fact: "Alice maintains FlareGraph",
+        valid_at: "2026-01-01T00:00:00.000Z",
+      },
+    };
+
+    const created = await restRequest(harness, "/v1/triplets", {
+      method: "POST",
+      token: writeKey,
+      body: baseTriplet,
+    });
+    expect(created.res.status).toBe(200);
+
+    // Exact-idempotent replay succeeds on both REST and MCP
+    const restReplay = await restRequest<{ edge: { created: boolean; embedded: boolean } }>(
+      harness,
+      "/v1/triplets",
+      { method: "POST", token: writeKey, body: baseTriplet },
+    );
+    expect(restReplay.res.status).toBe(200);
+    expect(restReplay.data.edge.created).toBe(false);
+    expect(restReplay.data.edge.embedded).toBe(false);
+
+    const mcpReplay = await callMcpTool<{ edge: { created: boolean; embedded: boolean } }>(
+      harness,
+      writeKey,
+      "add_triplet",
+      baseTriplet,
+    );
+    expect(mcpReplay.raw.isError).toBeUndefined();
+    expect(mcpReplay.data.edge.created).toBe(false);
+    expect(mcpReplay.data.edge.embedded).toBe(false);
+
+    // Overwriting fact via REST returns 409 edge_conflict
+    const restOverwrite = await restRequest<{ error: string }>(harness, "/v1/triplets", {
+      method: "POST",
+      token: writeKey,
+      body: {
+        ...baseTriplet,
+        edge: { ...baseTriplet.edge, fact: "Replacement fact" },
+      },
+    });
+    expect(restOverwrite.res.status).toBe(409);
+    expect(restOverwrite.data.error).toBe("edge_conflict");
+
+    // Silent invalidation via MCP returns isError: true with 409 edge_conflict
+    const mcpInvalidate = await callMcpTool<{ error: string; status: number }>(
+      harness,
+      writeKey,
+      "add_triplet",
+      {
+        ...baseTriplet,
+        edge: { ...baseTriplet.edge, invalid_at: "2026-06-01T00:00:00.000Z" },
+      },
+    );
+    expect(mcpInvalidate.raw.isError).toBe(true);
+    expect(mcpInvalidate.data.status).toBe(409);
+    expect(mcpInvalidate.data.error).toBe("edge_conflict");
+
+    // Original edge remains active in search_memory_facts
+    const search = await callMcpTool<{ facts: Array<{ uuid: string; fact: string }> }>(
+      harness,
+      readKey,
+      "search_memory_facts",
+      { query: "maintains FlareGraph", only_active: true },
+    );
+    expect(search.raw.isError).toBeUndefined();
+    expect(search.data.facts.map((fact) => fact.uuid)).toContain(edgeUuid);
+  });
 });

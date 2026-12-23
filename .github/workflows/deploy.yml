@@ -114,7 +114,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version: ">=22.20.0 <23"
           cache: "npm"
 
       - name: Setup Python
@@ -177,6 +177,11 @@ jobs:
           done
           echo "ERROR: Post-deploy /health probe failed after 5 attempts." >&2
           exit 1
+
+      - name: Probe post-deploy hybrid PQC TLS
+        env:
+          WORKER_URL: ${{ steps.target.outputs.worker_url }}
+        run: node scripts/probe-tls-pqc.mjs --url "$WORKER_URL"
 
       - name: Run post-deploy smoke test (/v1/status & /mcp)
         env:

@@ -9,6 +9,8 @@ import {
 } from "../auth/keys";
 import { resolveTargetTenantId } from "../db/tenants";
 import type { EdgeRecord, EntityRecord } from "../db/types";
+import { canonicalJson } from "../security/confirm-token";
+import { ServiceError } from "../services/errors";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
 import { normalizeEntityName } from "./entity-resolution";
 
@@ -167,6 +169,20 @@ function parseLabelsJson(raw: string): string[] {
     return parsed.filter((item): item is string => typeof item === "string" && item.length > 0);
   } catch {
     return [];
+  }
+}
+
+function attributesJsonEqual(a: string | null, b: string | null): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a === null || b === null) {
+    return false;
+  }
+  try {
+    return canonicalJson(JSON.parse(a)) === canonicalJson(JSON.parse(b));
+  } catch {
+    return false;
   }
 }
 
@@ -414,6 +430,10 @@ export async function addTriplet(
     );
   }
 
+  // Deduplicate entity embedding/upsert when source and target share the same UUID.
+  // If both point to the same UUID, the target draft carries the final persisted text.
+  const finalSourceDraft = isSameAsSource ? targetDraft : sourceDraft;
+
   const existingEdge =
     edgeUuidInput !== undefined
       ? await lookupEdgeInD1(deps.db, auth, tenantId, groupId, edgeUuidInput)
@@ -449,9 +469,24 @@ export async function addTriplet(
   const episodesJson = existingEdge ? existingEdge.episodes : "[]";
   const edgeCreatedAt = existingEdge ? existingEdge.created_at : nowIso;
 
-  // Deduplicate entity embedding/upsert when source and target share the same UUID.
-  // If both point to the same UUID, the target draft carries the final persisted text.
-  const finalSourceDraft = isSameAsSource ? targetDraft : sourceDraft;
+  if (existingEdge !== null) {
+    const edgeMatches =
+      finalSourceDraft.uuid === existingEdge.source_node_uuid &&
+      targetDraft.uuid === existingEdge.target_node_uuid &&
+      edgeName === existingEdge.name &&
+      edgeFact === existingEdge.fact &&
+      validAt === existingEdge.valid_at &&
+      invalidAt === existingEdge.invalid_at &&
+      expiredAt === existingEdge.expired_at &&
+      attributesJsonEqual(edgeAttributesJson, existingEdge.attributes);
+    if (!edgeMatches) {
+      throw new ServiceError(
+        409,
+        "edge_conflict",
+        `Edge '${edgeUuid}' already exists with different endpoints, fact, temporal state, or attributes. Use delete_entity_edge before recreating it.`,
+      );
+    }
+  }
 
   const embedItems: Array<{ kind: "e" | "f"; uuid: string; text: string }> = [];
   if (finalSourceDraft.needsEmbed) {
@@ -549,40 +584,33 @@ export async function addTriplet(
     );
   }
 
-  statements.push(
-    deps.db
-      .prepare(
-        `INSERT INTO edges (
-          tenant_id, uuid, group_id, source_node_uuid, target_node_uuid, name, fact, text_sha256, episodes, created_at, valid_at, invalid_at, expired_at, attributes
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(tenant_id, uuid) DO UPDATE SET
-          source_node_uuid = excluded.source_node_uuid,
-          target_node_uuid = excluded.target_node_uuid,
-          name = excluded.name,
-          fact = excluded.fact,
-          text_sha256 = excluded.text_sha256,
-          valid_at = excluded.valid_at,
-          invalid_at = excluded.invalid_at,
-          expired_at = excluded.expired_at,
-          attributes = excluded.attributes`,
-      )
-      .bind(
-        tenantId,
-        edgeUuid,
-        groupId,
-        finalSourceDraft.uuid,
-        targetDraft.uuid,
-        edgeName,
-        edgeFact,
-        edgeTextSha256,
-        episodesJson,
-        edgeCreatedAt,
-        validAt,
-        invalidAt,
-        expiredAt,
-        edgeAttributesJson,
-      ),
-  );
+  if (existingEdge === null) {
+    statements.push(
+      deps.db
+        .prepare(
+          `INSERT INTO edges (
+            tenant_id, uuid, group_id, source_node_uuid, target_node_uuid, name, fact, text_sha256, episodes, created_at, valid_at, invalid_at, expired_at, attributes
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(tenant_id, uuid) DO NOTHING`,
+        )
+        .bind(
+          tenantId,
+          edgeUuid,
+          groupId,
+          finalSourceDraft.uuid,
+          targetDraft.uuid,
+          edgeName,
+          edgeFact,
+          edgeTextSha256,
+          episodesJson,
+          edgeCreatedAt,
+          validAt,
+          invalidAt,
+          expiredAt,
+          edgeAttributesJson,
+        ),
+    );
+  }
 
   let vectorIds: string[] = [];
   if (vectorRecords.length > 0) {
