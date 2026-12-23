@@ -3,6 +3,14 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import { isSupportedNodeVersion } from "./probe-tls-pqc.mjs";
+
+if (!isSupportedNodeVersion(process.versions.node)) {
+  process.stderr.write(
+    `Node.js ${process.versions.node} is too old (>= 22.20.0 required for OpenSSL 3.5+ hybrid PQC TLS).\n`,
+  );
+  process.exit(1);
+}
 
 const args = process.argv.slice(2);
 const isFast = args.includes("--fast");

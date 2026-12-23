@@ -23,18 +23,20 @@ fail() {
 
 echo "FlareGraph dev environment doctor (${REPO_ROOT}):"
 
-# 1. Node.js >= 22
+# 1. Node.js >= 22.20.0
 if command -v node >/dev/null 2>&1; then
   node_ver="$(node -v)"
-  node_major="${node_ver#v}"
-  node_major="${node_major%%.*}"
-  if [[ "$node_major" -ge 22 ]]; then
-    ok "node ${node_ver} (>= 22 required)"
+  node_raw="${node_ver#v}"
+  node_major="${node_raw%%.*}"
+  node_rest="${node_raw#*.}"
+  node_minor="${node_rest%%.*}"
+  if [[ "$node_major" -gt 22 ]] || { [[ "$node_major" -eq 22 ]] && [[ "$node_minor" -ge 20 ]]; }; then
+    ok "node ${node_ver} (>= 22.20.0 required)"
   else
-    fail "node ${node_ver} is too old (>= 22 required; CI uses Node 22)"
+    fail "node ${node_ver} is too old (>= 22.20.0 required for OpenSSL 3.5+ hybrid PQC TLS)"
   fi
 else
-  fail "node not found (>= 22 required)"
+  fail "node not found (>= 22.20.0 required)"
 fi
 
 # 2. npm
@@ -64,6 +66,12 @@ for tool in git bash curl; do
     fail "${tool} not found in PATH"
   fi
 done
+if command -v curl >/dev/null 2>&1; then
+  curl_ver="$(curl --version | head -n 1 || true)"
+  if echo "$curl_ver" | grep -Eqi 'LibreSSL|SecureTransport'; then
+    warn "curl uses ${curl_ver} (may not negotiate X25519MLKEM768; use node scripts/probe-tls-pqc.mjs)"
+  fi
+fi
 
 # 5. Project build & test libraries (node_modules/.bin)
 if [[ -d "${REPO_ROOT}/node_modules" ]]; then

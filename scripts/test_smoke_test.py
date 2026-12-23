@@ -345,6 +345,13 @@ class SmokeTestAndDeployWorkflowTests(unittest.TestCase):
         mat_idx = content.find("base64 -d > wrangler.local.jsonc")
         self.assertGreater(npm_ci_idx, 0)
         self.assertGreater(mat_idx, npm_ci_idx)
+        # Ensure Node >=22.20.0 floor and hybrid PQC TLS probe run after /health and before rollback
+        self.assertIn('node-version: ">=22.20.0 <23"', content)
+        health_idx = content.find("Probe post-deploy /health endpoint")
+        tls_probe_idx = content.find('node scripts/probe-tls-pqc.mjs --url "$WORKER_URL"')
+        self.assertGreater(health_idx, 0)
+        self.assertGreater(tls_probe_idx, health_idx)
+        self.assertLess(tls_probe_idx, rollback_idx)
         # Ensure fragile wrangler stdout https:// grep fallback is gone
         self.assertIsNone(re.search(r"grep\s+-Eo\s+['\"]https://", content))
 
