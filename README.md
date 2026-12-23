@@ -86,7 +86,7 @@ See [`docs/architecture-and-design.md`](docs/architecture-and-design.md) for ful
 
 ## Local Development & Offline Verification
 
-Requires **Node.js 22.20+** and **Python 3**. All tests run offline with zero network calls across two Vitest projects: fast pure-TypeScript `unit` suites in Node and Workers/D1 `workers` suites in Miniflare (`remoteBindings: false`).
+Requires **Node.js 24.19+** and **Python 3**. All tests run offline with zero network calls across two Vitest projects: fast pure-TypeScript `unit` suites in Node and Workers/D1 `workers` suites in Miniflare (`remoteBindings: false`).
 
 ```bash
 npm ci

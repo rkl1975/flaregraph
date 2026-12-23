@@ -23,20 +23,20 @@ fail() {
 
 echo "FlareGraph dev environment doctor (${REPO_ROOT}):"
 
-# 1. Node.js >= 22.20.0
+# 1. Node.js >= 24.19.0
 if command -v node >/dev/null 2>&1; then
   node_ver="$(node -v)"
   node_raw="${node_ver#v}"
   node_major="${node_raw%%.*}"
   node_rest="${node_raw#*.}"
   node_minor="${node_rest%%.*}"
-  if [[ "$node_major" -gt 22 ]] || { [[ "$node_major" -eq 22 ]] && [[ "$node_minor" -ge 20 ]]; }; then
-    ok "node ${node_ver} (>= 22.20.0 required)"
+  if [[ "$node_major" -gt 24 ]] || { [[ "$node_major" -eq 24 ]] && [[ "$node_minor" -ge 19 ]]; }; then
+    ok "node ${node_ver} (>= 24.19.0 required)"
   else
-    fail "node ${node_ver} is too old (>= 22.20.0 required for OpenSSL 3.5+ hybrid PQC TLS)"
+    fail "node ${node_ver} is too old (>= 24.19.0 required for OpenSSL 3.5+ hybrid PQC TLSGroup introspection)"
   fi
 else
-  fail "node not found (>= 22.20.0 required)"
+  fail "node not found (>= 24.19.0 required)"
 fi
 
 # 2. npm

@@ -11,7 +11,7 @@ For Day-2 operations (account pinning, token blast radius, Vectorize metadata ch
 ### 1. Local Toolchain & Dependencies
 
 Ensure you have:
-- **Node.js 22.20+** and **npm**
+- **Node.js 24.19+** and **npm**
 - **Python 3** (for `scripts/lint-invariants.py`)
 - **OpenSSL** (`openssl rand`) for generating cryptographically random secrets
 - A **Cloudflare Workers Paid ($5/month)** account authenticated with Wrangler (`npx wrangler login`)
