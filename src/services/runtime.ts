@@ -40,7 +40,7 @@ interface AiBundleMetadata {
 
 const aiBundleMetadata = new WeakMap<AIProviderBundle, AiBundleMetadata>();
 
-export function resolveServiceVectorize(
+function resolveServiceVectorize(
   env: AppEnv,
   overrides?: Pick<
     ResolveServiceDepsOverrides,

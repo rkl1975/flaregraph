@@ -12,7 +12,13 @@ import {
   SearchFactsSchema,
   SearchNodesSchema,
 } from "../schemas/graphiti";
-import { type ScoredFact, type ScoredNode, searchMemoryFacts, searchNodes } from "../search/hybrid";
+import {
+  type HybridSearchDeps,
+  type ScoredFact,
+  type ScoredNode,
+  searchMemoryFacts,
+  searchNodes,
+} from "../search/hybrid";
 import type { RerankerBinding } from "../search/rerank";
 import type { IssueConfirmTokenResult } from "../security/confirm-token";
 import { parseInput } from "./errors";
@@ -57,6 +63,43 @@ export async function addTripletService(
   );
 }
 
+interface SearchExecutionContext {
+  tenantId: string;
+  searchDeps: HybridSearchDeps;
+  rerankEnabled: boolean;
+}
+
+async function resolveSearchExecutionContext(
+  deps: ServiceRuntimeDeps,
+  auth: AuthContext,
+  requestedTenantId: string | undefined,
+  rerankRequested: boolean,
+): Promise<SearchExecutionContext> {
+  const tenantId = await resolveServiceTenantId(deps.db, auth, requestedTenantId);
+  const tenant = await getTenantById(deps.db, tenantId);
+  const tenantAi = resolveAiForTenant(deps, tenant);
+
+  const rerankEnabled = isFeatureFlagEnabled(deps.env.FEATURE_SEARCH_RERANK);
+  const rerankerAi =
+    rerankEnabled && rerankRequested
+      ? (deps.env.AI as unknown as RerankerBinding | undefined)
+      : undefined;
+
+  return {
+    tenantId,
+    rerankEnabled,
+    searchDeps: {
+      db: deps.db,
+      vectorize: deps.vectorize,
+      embedding: tenantAi.embedding,
+      ...(rerankerAi ? { rerankerAi } : {}),
+      ...(deps.env.CLOUDFLARE_AI_RERANKER_MODEL
+        ? { rerankerModel: deps.env.CLOUDFLARE_AI_RERANKER_MODEL }
+        : {}),
+    },
+  };
+}
+
 export interface SearchFactsResult {
   tenant_id: string;
   facts: ScoredFact[];
@@ -70,43 +113,28 @@ export async function searchFactsService(
 ): Promise<SearchFactsResult> {
   requireScope(auth, "read");
   const parsed = parseInput(SearchFactsSchema, input);
-  const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
-  const tenant = await getTenantById(deps.db, tenantId);
-  const tenantAi = resolveAiForTenant(deps, tenant);
-
-  const rerankEnabled = isFeatureFlagEnabled(deps.env.FEATURE_SEARCH_RERANK);
-  const rerankerAi =
-    rerankEnabled && parsed.rerank === true
-      ? (deps.env.AI as unknown as RerankerBinding | undefined)
-      : undefined;
-
-  const facts = await searchMemoryFacts(
-    {
-      db: deps.db,
-      vectorize: deps.vectorize,
-      embedding: tenantAi.embedding,
-      ...(rerankerAi ? { rerankerAi } : {}),
-      ...(deps.env.CLOUDFLARE_AI_RERANKER_MODEL
-        ? { rerankerModel: deps.env.CLOUDFLARE_AI_RERANKER_MODEL }
-        : {}),
-    },
+  const { tenantId, searchDeps, rerankEnabled } = await resolveSearchExecutionContext(
+    deps,
     auth,
-    {
-      tenantId,
-      query: parsed.query,
-      groupIds: parsed.group_ids,
-      maxFacts: parsed.max_facts,
-      centerNodeUuid: parsed.center_node_uuid,
-      edgeTypes: parsed.edge_types,
-      onlyActive: parsed.only_active,
-      validAt: parsed.valid_at,
-      invalidAt: parsed.invalid_at,
-      maxHops: parsed.max_hops,
-      rerank: rerankEnabled && parsed.rerank === true,
-      mmr: rerankEnabled && parsed.mmr === true,
-      mmrLambda: parsed.mmr_lambda,
-    },
+    parsed.tenant_id,
+    parsed.rerank === true,
   );
+
+  const facts = await searchMemoryFacts(searchDeps, auth, {
+    tenantId,
+    query: parsed.query,
+    groupIds: parsed.group_ids,
+    maxFacts: parsed.max_facts,
+    centerNodeUuid: parsed.center_node_uuid,
+    edgeTypes: parsed.edge_types,
+    onlyActive: parsed.only_active,
+    validAt: parsed.valid_at,
+    invalidAt: parsed.invalid_at,
+    maxHops: parsed.max_hops,
+    rerank: rerankEnabled && parsed.rerank === true,
+    mmr: rerankEnabled && parsed.mmr === true,
+    mmrLambda: parsed.mmr_lambda,
+  });
 
   return {
     tenant_id: tenantId,
@@ -128,41 +156,26 @@ export async function searchNodesService(
 ): Promise<SearchNodesResult> {
   requireScope(auth, "read");
   const parsed = parseInput(SearchNodesSchema, input);
-  const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
-  const tenant = await getTenantById(deps.db, tenantId);
-  const tenantAi = resolveAiForTenant(deps, tenant);
-
-  const rerankEnabled = isFeatureFlagEnabled(deps.env.FEATURE_SEARCH_RERANK);
-  const rerankerAi =
-    rerankEnabled && parsed.rerank === true
-      ? (deps.env.AI as unknown as RerankerBinding | undefined)
-      : undefined;
-
-  const nodes = await searchNodes(
-    {
-      db: deps.db,
-      vectorize: deps.vectorize,
-      embedding: tenantAi.embedding,
-      ...(rerankerAi ? { rerankerAi } : {}),
-      ...(deps.env.CLOUDFLARE_AI_RERANKER_MODEL
-        ? { rerankerModel: deps.env.CLOUDFLARE_AI_RERANKER_MODEL }
-        : {}),
-    },
+  const { tenantId, searchDeps, rerankEnabled } = await resolveSearchExecutionContext(
+    deps,
     auth,
-    {
-      tenantId,
-      query: parsed.query,
-      groupIds: parsed.group_ids,
-      maxNodes: parsed.max_nodes,
-      centerNodeUuid: parsed.center_node_uuid,
-      edgeTypes: parsed.edge_types,
-      onlyActive: parsed.only_active,
-      maxHops: parsed.max_hops,
-      rerank: rerankEnabled && parsed.rerank === true,
-      mmr: rerankEnabled && parsed.mmr === true,
-      mmrLambda: parsed.mmr_lambda,
-    },
+    parsed.tenant_id,
+    parsed.rerank === true,
   );
+
+  const nodes = await searchNodes(searchDeps, auth, {
+    tenantId,
+    query: parsed.query,
+    groupIds: parsed.group_ids,
+    maxNodes: parsed.max_nodes,
+    centerNodeUuid: parsed.center_node_uuid,
+    edgeTypes: parsed.edge_types,
+    onlyActive: parsed.only_active,
+    maxHops: parsed.max_hops,
+    rerank: rerankEnabled && parsed.rerank === true,
+    mmr: rerankEnabled && parsed.mmr === true,
+    mmrLambda: parsed.mmr_lambda,
+  });
 
   return {
     tenant_id: tenantId,
@@ -187,16 +200,6 @@ export async function getEdgeService(
     throw new AuthError(404, "edge_not_found", `Edge '${parsed.uuid}' not found`);
   }
   return edge;
-}
-
-export interface DeleteEdgeServiceInput {
-  uuid: string;
-  tenantId?: string;
-  tenant_id?: string;
-  dryRun?: boolean;
-  dry_run?: boolean;
-  confirmToken?: string;
-  confirm_token?: string;
 }
 
 export interface DeleteEdgeResult {

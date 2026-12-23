@@ -373,16 +373,6 @@ export async function getEpisodeEntitiesService(
   };
 }
 
-export interface DeleteEpisodeServiceInput {
-  uuid: string;
-  tenantId?: string;
-  tenant_id?: string;
-  dryRun?: boolean;
-  dry_run?: boolean;
-  confirmToken?: string;
-  confirm_token?: string;
-}
-
 export interface DeleteEpisodeImpact {
   episodes: number;
   pruned_edges: number;
