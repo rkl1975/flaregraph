@@ -238,16 +238,6 @@ export async function createKeyService(
   };
 }
 
-export interface RevokeKeyServiceInput {
-  id: string;
-  tenantId?: string;
-  tenant_id?: string;
-  dryRun?: boolean;
-  dry_run?: boolean;
-  confirmToken?: string;
-  confirm_token?: string;
-}
-
 export interface RevokeKeyResult {
   revoked: boolean;
   key_id: string;
