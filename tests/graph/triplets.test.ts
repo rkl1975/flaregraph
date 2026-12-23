@@ -304,7 +304,36 @@ describe("src/graph/triplets: synchronous addTriplet", () => {
     expect(third.vector_ids).toEqual([]);
     expect(embeddingMock.calls).toHaveLength(2);
 
-    // 3) Update source entity summary & edge fact via ON CONFLICT DO UPDATE -> re-embeds only changed texts and updates FTS5
+    // 3) Attempting to overwrite or invalidate existing edge-fixed-1 rejects with 409 edge_conflict
+    await expect(
+      addTriplet({ db: testEnv.DB, vectorize, embedding: embeddingMock.provider }, auth, {
+        groupId: "g1",
+        sourceEntity: {
+          uuid: first.source_entity.uuid,
+          name: "Alice",
+          summary: "Principal architect",
+        },
+        targetEntity: {
+          uuid: first.target_entity.uuid,
+          name: "D1 Database",
+        },
+        edge: {
+          uuid: "edge-fixed-1",
+          name: "USES",
+          fact: "Alice architects D1 Database",
+        },
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "edge_conflict" });
+    expect(embeddingMock.calls).toHaveLength(2);
+
+    const unchangedEdge = await testEnv.DB.prepare(
+      "SELECT fact, invalid_at FROM edges WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind("tenant-alpha", "edge-fixed-1")
+      .first<{ fact: string; invalid_at: string | null }>();
+    expect(unchangedEdge).toEqual({ fact: "Alice uses D1 Database", invalid_at: null });
+
+    // 4) Updating source entity summary alongside a NEW edge re-embeds only changed entity + new edge and updates FTS5
     const fourth = await addTriplet(
       { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
       auth,
@@ -320,7 +349,7 @@ describe("src/graph/triplets: synchronous addTriplet", () => {
           name: "D1 Database",
         },
         edge: {
-          uuid: "edge-fixed-1",
+          uuid: "edge-fixed-2",
           name: "USES",
           fact: "Alice architects D1 Database",
         },
@@ -544,5 +573,148 @@ describe("src/graph/triplets: synchronous addTriplet", () => {
     ).rejects.toMatchObject({ status: 400, code: "tenant_id_required" });
 
     expect(normalizeEntityName("  Foo   Bar  ")).toBe("foo bar");
+  });
+
+  it("rejects overwriting or invalidating an existing edge.uuid while allowing exact-idempotent replay", async () => {
+    const auth = makeApiKeyAuth({ tenantId: "tenant-alpha" });
+    const created = await addTriplet(
+      { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+      auth,
+      {
+        groupId: "g1",
+        sourceEntity: { uuid: "ent-a", name: "Alice", summary: "Engineer" },
+        targetEntity: { uuid: "ent-b", name: "Acme", summary: "Company" },
+        edge: {
+          uuid: "edge-immutable-1",
+          name: "WORKS_AT",
+          fact: "Alice works at Acme",
+          valid_at: "2026-01-01T00:00:00.000Z",
+          attributes: { a: 1, b: 2 },
+        },
+      },
+    );
+    expect(created.edge.created).toBe(true);
+    const callsAfterCreate = embeddingMock.calls.length;
+
+    // Exact-idempotent replay with omitted temporal fields and reordered attribute keys succeeds
+    const replay = await addTriplet(
+      { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+      auth,
+      {
+        groupId: "g1",
+        sourceEntity: { uuid: "ent-a", name: "Alice", summary: "Engineer" },
+        targetEntity: { uuid: "ent-b", name: "Acme", summary: "Company" },
+        edge: {
+          uuid: "edge-immutable-1",
+          name: "WORKS_AT",
+          fact: "Alice works at Acme",
+          attributes: { b: 2, a: 1 },
+        },
+      },
+    );
+    expect(replay.edge.created).toBe(false);
+    expect(replay.edge.embedded).toBe(false);
+    expect(embeddingMock.calls).toHaveLength(callsAfterCreate);
+
+    const conflictingPayloads = [
+      {
+        label: "invalid_at",
+        targetEntity: { uuid: "ent-b", name: "Acme", summary: "Company" },
+        edge: {
+          uuid: "edge-immutable-1",
+          name: "WORKS_AT",
+          fact: "Alice works at Acme",
+          invalid_at: "2026-06-01T00:00:00.000Z",
+          attributes: { a: 1, b: 2 },
+        },
+      },
+      {
+        label: "valid_at",
+        targetEntity: { uuid: "ent-b", name: "Acme", summary: "Company" },
+        edge: {
+          uuid: "edge-immutable-1",
+          name: "WORKS_AT",
+          fact: "Alice works at Acme",
+          valid_at: "2026-02-01T00:00:00.000Z",
+          attributes: { a: 1, b: 2 },
+        },
+      },
+      {
+        label: "fact",
+        targetEntity: { uuid: "ent-b", name: "Acme", summary: "Company" },
+        edge: {
+          uuid: "edge-immutable-1",
+          name: "WORKS_AT",
+          fact: "Replacement fact",
+          attributes: { a: 1, b: 2 },
+        },
+      },
+      {
+        label: "name",
+        targetEntity: { uuid: "ent-b", name: "Acme", summary: "Company" },
+        edge: {
+          uuid: "edge-immutable-1",
+          name: "LEFT",
+          fact: "Alice works at Acme",
+          attributes: { a: 1, b: 2 },
+        },
+      },
+      {
+        label: "targetEntity",
+        targetEntity: { uuid: "ent-c", name: "Globex", summary: "Other" },
+        edge: {
+          uuid: "edge-immutable-1",
+          name: "WORKS_AT",
+          fact: "Alice works at Acme",
+          attributes: { a: 1, b: 2 },
+        },
+      },
+      {
+        label: "attributes",
+        targetEntity: { uuid: "ent-b", name: "Acme", summary: "Company" },
+        edge: {
+          uuid: "edge-immutable-1",
+          name: "WORKS_AT",
+          fact: "Alice works at Acme",
+          attributes: { a: 1, b: 99 },
+        },
+      },
+    ];
+
+    for (const item of conflictingPayloads) {
+      await expect(
+        addTriplet({ db: testEnv.DB, vectorize, embedding: embeddingMock.provider }, auth, {
+          groupId: "g1",
+          sourceEntity: { uuid: "ent-a", name: "Alice", summary: "Engineer" },
+          targetEntity: item.targetEntity,
+          edge: item.edge,
+        }),
+        `expected edge_conflict for ${item.label}`,
+      ).rejects.toMatchObject({ status: 409, code: "edge_conflict" });
+    }
+
+    expect(embeddingMock.calls).toHaveLength(callsAfterCreate);
+    const persisted = await testEnv.DB.prepare(
+      "SELECT target_node_uuid, name, fact, valid_at, invalid_at, expired_at, attributes FROM edges WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind("tenant-alpha", "edge-immutable-1")
+      .first<{
+        target_node_uuid: string;
+        name: string;
+        fact: string;
+        valid_at: string | null;
+        invalid_at: string | null;
+        expired_at: string | null;
+        attributes: string | null;
+      }>();
+    expect(persisted).toEqual({
+      target_node_uuid: "ent-b",
+      name: "WORKS_AT",
+      fact: "Alice works at Acme",
+      valid_at: "2026-01-01T00:00:00.000Z",
+      invalid_at: null,
+      expired_at: null,
+      attributes: JSON.stringify({ a: 1, b: 2 }),
+    });
   });
 });
