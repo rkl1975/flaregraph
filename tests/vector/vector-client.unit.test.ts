@@ -10,16 +10,29 @@ import {
 } from "../helpers/pure";
 
 describe("src/vector/client: toVectorId", () => {
-  it("builds a deterministic 51-byte ASCII ID for standard UUIDs", async () => {
-    const uuidUpper = "550E8400-E29B-41D4-A716-446655440000";
-    const uuidLower = "550e8400e29b41d4a716446655440000";
+  it("builds a deterministic 51-byte ASCII ID for canonical lowercase UUIDs", async () => {
+    const canonicalUuid = "550e8400-e29b-41d4-a716-446655440000";
 
-    const idA = await toVectorId("tenant-1", "e", uuidUpper);
-    const idB = await toVectorId("tenant-1", "e", uuidLower);
+    const idA = await toVectorId("tenant-1", "e", canonicalUuid);
+    const idB = await toVectorId("tenant-1", "e", canonicalUuid);
 
     expect(idA).toBe(idB);
     expect(new TextEncoder().encode(idA).byteLength).toBe(51);
     expect(idA).toMatch(/^[0-9a-f]{16}:e:550e8400e29b41d4a716446655440000$/);
+  });
+
+  it("does not collide distinct UUID spellings that are distinct D1 primary keys", async () => {
+    const canonicalUuid = "550e8400-e29b-41d4-a716-446655440000";
+    const compactUuid = "550e8400e29b41d4a716446655440000";
+    const upperUuid = "550E8400-E29B-41D4-A716-446655440000";
+
+    const ids = new Set([
+      await toVectorId("tenant-1", "e", canonicalUuid),
+      await toVectorId("tenant-1", "e", compactUuid),
+      await toVectorId("tenant-1", "e", upperUuid),
+    ]);
+
+    expect(ids.size).toBe(3);
   });
 
   it("produces deterministic 51-byte IDs via SHA-256 fallback for >45-char legacy IDs", async () => {
@@ -332,6 +345,59 @@ describe("src/vector/client: TenantVectorizeClient", () => {
       group_id: { $in: ["g1", "g3"] },
     });
     expect(matches.map((m) => m.uuid)).toEqual(["u1"]);
+  });
+
+  it("removes a legacy alias vector only when its metadata belongs to the upserted record", async () => {
+    const compactUuid = "550e8400e29b41d4a716446655440000";
+    const canonicalUuid = "550e8400-e29b-41d4-a716-446655440000";
+    const legacyId = await toVectorId("tenant-alpha", "e", canonicalUuid);
+    const currentId = await toVectorId("tenant-alpha", "e", compactUuid);
+    expect(currentId).not.toBe(legacyId);
+
+    await mock.upsert([
+      {
+        id: legacyId,
+        values: makeBasisVector(0),
+        metadata: {
+          tenant_id: "tenant-alpha",
+          group_id: "group-a",
+          kind: "entity",
+          uuid: compactUuid,
+        },
+      },
+    ]);
+
+    await client.upsertRecords("tenant-alpha", "group-a", [
+      { kind: "e", uuid: compactUuid, values: makeBasisVector(1) },
+    ]);
+
+    expect(await mock.getByIds([legacyId])).toEqual([]);
+    expect(await mock.getByIds([currentId])).toHaveLength(1);
+  });
+
+  it("preserves a legacy alias vector owned by a different UUID spelling", async () => {
+    const compactUuid = "550e8400e29b41d4a716446655440000";
+    const canonicalUuid = "550e8400-e29b-41d4-a716-446655440000";
+    const legacyId = await toVectorId("tenant-alpha", "e", canonicalUuid);
+
+    await mock.upsert([
+      {
+        id: legacyId,
+        values: makeBasisVector(0),
+        metadata: {
+          tenant_id: "tenant-alpha",
+          group_id: "group-a",
+          kind: "entity",
+          uuid: canonicalUuid,
+        },
+      },
+    ]);
+
+    await client.upsertRecords("tenant-alpha", "group-a", [
+      { kind: "e", uuid: compactUuid, values: makeBasisVector(1) },
+    ]);
+
+    expect(await mock.getByIds([legacyId])).toHaveLength(1);
   });
 
   it("chunks upsertRecords and deleteByIds into <= 1000-item batches and deletes by record", async () => {
