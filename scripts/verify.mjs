@@ -7,7 +7,7 @@ import { isSupportedNodeVersion } from "./probe-tls-pqc.mjs";
 
 if (!isSupportedNodeVersion(process.versions.node)) {
   process.stderr.write(
-    `Node.js ${process.versions.node} is too old (>= 22.20.0 required for OpenSSL 3.5+ hybrid PQC TLS).\n`,
+    `Node.js ${process.versions.node} is too old (>= 24.19.0 required for OpenSSL 3.5+ hybrid PQC TLSGroup introspection).\n`,
   );
   process.exit(1);
 }

@@ -4,7 +4,7 @@ import process from "node:process";
 import tls from "node:tls";
 import { pathToFileURL } from "node:url";
 
-export const MIN_NODE_VERSION = [22, 20, 0];
+export const MIN_NODE_VERSION = [24, 19, 0];
 export const DEFAULT_EXPECTED_TLS_GROUP = "X25519MLKEM768";
 const DEFAULT_TIMEOUT_MS = 10_000;
 
@@ -24,9 +24,12 @@ export function isSupportedNodeVersion(version) {
   if (!parsed) {
     return false;
   }
-  const [major, minor] = parsed;
-  const [minMajor, minMinor] = MIN_NODE_VERSION;
-  return major > minMajor || (major === minMajor && minor >= minMinor);
+  const [major, minor, patch] = parsed;
+  const [minMajor, minMinor, minPatch] = MIN_NODE_VERSION;
+  return (
+    major > minMajor ||
+    (major === minMajor && (minor > minMinor || (minor === minMinor && patch >= minPatch)))
+  );
 }
 
 export function parseCliArgs(argv, env = process.env) {
@@ -261,7 +264,7 @@ async function main() {
 
   if (!isSupportedNodeVersion(process.versions.node)) {
     process.stderr.write(
-      `FAIL: Node.js ${process.versions.node} is too old (>= 22.20.0 required for OpenSSL 3.5+ hybrid PQC TLS)\n`,
+      `FAIL: Node.js ${process.versions.node} is too old (>= 24.19.0 required for OpenSSL 3.5+ hybrid PQC TLSGroup introspection)\n`,
     );
     process.exitCode = 1;
     return;

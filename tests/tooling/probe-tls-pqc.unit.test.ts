@@ -55,16 +55,16 @@ function makeFakeConnect(behavior: {
 }
 
 describe("scripts/probe-tls-pqc.mjs", () => {
-  it("parses and enforces the Node >= 22.20.0 floor", () => {
-    expect(parseNodeVersion("v22.20.0")).toEqual([22, 20, 0]);
-    expect(parseNodeVersion("24.1.2-rc.1")).toEqual([24, 1, 2]);
+  it("parses and enforces the Node >= 24.19.0 floor", () => {
+    expect(parseNodeVersion("v24.19.0")).toEqual([24, 19, 0]);
+    expect(parseNodeVersion("26.15.1-rc.1")).toEqual([26, 15, 1]);
     expect(parseNodeVersion("invalid")).toBeNull();
 
-    expect(isSupportedNodeVersion("22.19.9")).toBe(false);
-    expect(isSupportedNodeVersion("v20.18.0")).toBe(false);
-    expect(isSupportedNodeVersion("22.20.0")).toBe(true);
-    expect(isSupportedNodeVersion("v22.24.0")).toBe(true);
-    expect(isSupportedNodeVersion("23.0.0")).toBe(true);
+    expect(isSupportedNodeVersion("22.24.0")).toBe(false);
+    expect(isSupportedNodeVersion("v24.18.9")).toBe(false);
+    expect(isSupportedNodeVersion("24.19.0")).toBe(true);
+    expect(isSupportedNodeVersion("v24.24.0")).toBe(true);
+    expect(isSupportedNodeVersion("26.15.1")).toBe(true);
     expect(isSupportedNodeVersion("bad")).toBe(false);
   });
 

@@ -6,7 +6,7 @@ For a concise cold-start overview of commands, directory layout, deterministic i
 
 ## Local Setup & Verification
 
-Requires **Node.js 22.20+** and **Python 3**.
+Requires **Node.js 24.19+** and **Python 3**.
 
 ```bash
 npm ci
