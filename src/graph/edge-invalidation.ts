@@ -10,6 +10,7 @@ import {
 import { chunkArray } from "../db/batch";
 import type { EdgeRecord } from "../db/types";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
+import { cosineSimilarity } from "../vector/constants";
 import {
   computeEntityTextSha256,
   createEpisodeEntityStatement,
@@ -519,6 +520,7 @@ export async function resolveAndInvalidateEdgeBatch(
 
   // Track active edges in memory across the batch (pre-seeded from D1, updated as batch runs)
   const activeEdgesByUuid = new Map<string, EdgeRecord>();
+  const activeBatchEdgeVectors = new Map<string, number[]>();
   for (const row of activePairEdges) {
     activeEdgesByUuid.set(row.uuid, row);
   }
@@ -567,6 +569,29 @@ export async function resolveAndInvalidateEdgeBatch(
       const hydrated = activeEdgesByUuid.get(match.uuid);
       if (hydrated) {
         candidatesByUuid.set(hydrated.uuid, hydrated);
+      }
+    }
+
+    // Check active edges inserted earlier in this same batch (not yet present in Vectorize)
+    const batchVectorMatches: Array<{ uuid: string; score: number }> = [];
+    for (const [batchEdgeUuid, batchVector] of activeBatchEdgeVectors.entries()) {
+      if (
+        batchEdgeUuid === item.newEdgeUuid ||
+        invalidatedInBatch.has(batchEdgeUuid) ||
+        candidatesByUuid.has(batchEdgeUuid)
+      ) {
+        continue;
+      }
+      const score = cosineSimilarity(vector, batchVector);
+      if (score >= EDGE_SIMILARITY_CANDIDATE_THRESHOLD) {
+        batchVectorMatches.push({ uuid: batchEdgeUuid, score });
+      }
+    }
+    batchVectorMatches.sort((a, b) => b.score - a.score);
+    for (const match of batchVectorMatches.slice(0, EDGE_VECTOR_TOP_K)) {
+      const batchEdge = activeEdgesByUuid.get(match.uuid);
+      if (batchEdge) {
+        candidatesByUuid.set(batchEdge.uuid, batchEdge);
       }
     }
 
@@ -635,6 +660,7 @@ export async function resolveAndInvalidateEdgeBatch(
           );
           invalidatedInBatch.add(candidate.uuid);
           activeEdgesByUuid.delete(candidate.uuid);
+          activeBatchEdgeVectors.delete(candidate.uuid);
           invalidatedEdgeUuids.push(candidate.uuid);
           stats.invalidated += 1;
         } else {
@@ -720,6 +746,7 @@ export async function resolveAndInvalidateEdgeBatch(
         expired_at: null,
         attributes: attributesJson,
       });
+      activeBatchEdgeVectors.set(item.newEdgeUuid, vector);
     }
 
     const existingSelf = existingSelfMap.get(item.newEdgeUuid);

@@ -1,5 +1,6 @@
 import {
   assertValidVectorValues,
+  cosineSimilarity,
   MAX_VECTOR_ID_BYTES,
   MAX_VECTORIZE_BATCH_SIZE,
   VECTOR_DIMENSIONS,
@@ -69,23 +70,6 @@ function filterMetadataKeys(
     }
   }
   return filtered;
-}
-
-function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
-  let dot = 0;
-  let normA = 0;
-  let normB = 0;
-  for (let i = 0; i < a.length; i++) {
-    const av = a[i] ?? 0;
-    const bv = b[i] ?? 0;
-    dot += av * bv;
-    normA += av * av;
-    normB += bv * bv;
-  }
-  if (normA === 0 || normB === 0) {
-    return 0;
-  }
-  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
 }
 
 function scalarMatches(
