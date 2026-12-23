@@ -550,6 +550,55 @@ describe("src/ai/extraction: ExtractionProvider adapters (all 4 providers)", () 
     });
     expect(extracted).toEqual({ entities: [{ name: "D1", label: "Database" }] });
   });
+
+  it("redacts configured openai-compat credentials echoed in upstream error bodies", async () => {
+    const echoedSecret = "compat-token-without-a-standard-secret-format";
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: { message: `Invalid API key ${echoedSecret}; authentication failed` },
+          }),
+          { status: 401 },
+        ),
+    );
+
+    const bundle = resolveAIProviders(
+      makeTestEnv({
+        OPENAI_COMPAT_API_KEY: echoedSecret,
+        OPENAI_COMPAT_BASE_URL: "https://openrouter.ai/api/v1",
+        OPENAI_COMPAT_MODEL: "meta-llama/llama-3.3-70b-instruct",
+        ALLOWED_AI_HOSTS: "openrouter.ai",
+      }),
+      {
+        extractionProvider: "openai-compat",
+        fetchImpl: fetchMock,
+      },
+    );
+
+    let thrown: unknown;
+    try {
+      await bundle.extraction.extractStructured({
+        system: "Extract",
+        prompt: "D1",
+        schema: ExtractionSchema,
+        schemaName: "extract_entities",
+      });
+    } catch (err) {
+      thrown = err;
+    }
+
+    expect(thrown).toBeInstanceOf(AIProviderError);
+    expect(thrown).toMatchObject({
+      code: "provider_request_failed",
+      provider: "openai-compat",
+      status: 401,
+    });
+    expect((thrown as Error).message).not.toContain(echoedSecret);
+    expect((thrown as Error).message).toContain(
+      "Invalid API key [REDACTED]; authentication failed",
+    );
+  });
 });
 
 describe("src/ai/decisions: DecisionProvider adapters (jev, workers-ai, gemini, openai)", () => {

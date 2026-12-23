@@ -1,8 +1,7 @@
 import { choice, type Fetch, noul, TypeSafeClient } from "@typesafe-ai/sdk";
 import { z } from "zod";
-import { redactText } from "../observability/logger";
 import type { AppEnv } from "../types/env";
-import { AIProviderError } from "./errors";
+import { AIProviderError, redactConfiguredSecretValues } from "./errors";
 import { parseStructuredOutput, toOpenAIJsonSchema } from "./extraction";
 import { buildAllowedAiHosts, safeFetch } from "./ssrf";
 
@@ -233,7 +232,10 @@ export function createJevDecisionProvider(
         throw new AIProviderError(
           "provider_request_failed",
           providerName,
-          redactText(`Jev decision failed: ${err instanceof Error ? err.message : String(err)}`),
+          redactConfiguredSecretValues(
+            `Jev decision failed: ${err instanceof Error ? err.message : String(err)}`,
+            [env.TYPESAFE_API_KEY],
+          ),
           status,
           { cause: err },
         );
@@ -274,8 +276,9 @@ export function createJevDecisionProvider(
         throw new AIProviderError(
           "provider_request_failed",
           providerName,
-          redactText(
+          redactConfiguredSecretValues(
             `Jev choice decision failed: ${err instanceof Error ? err.message : String(err)}`,
+            [env.TYPESAFE_API_KEY],
           ),
           status,
           { cause: err },
@@ -320,7 +323,7 @@ export function createGeminiDecisionProvider(
     );
 
     if (!res.ok) {
-      const errBody = await res.text().catch(() => "");
+      const errBody = redactConfiguredSecretValues(await res.text().catch(() => ""), [apiKey]);
       throw new AIProviderError(
         "provider_request_failed",
         providerName,
@@ -455,7 +458,7 @@ export function createOpenAIDecisionProvider(
     );
 
     if (!res.ok) {
-      const errBody = await res.text().catch(() => "");
+      const errBody = redactConfiguredSecretValues(await res.text().catch(() => ""), [apiKey]);
       throw new AIProviderError(
         "provider_request_failed",
         providerName,
