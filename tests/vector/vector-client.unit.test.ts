@@ -400,6 +400,180 @@ describe("src/vector/client: TenantVectorizeClient", () => {
     expect(await mock.getByIds([legacyId])).toHaveLength(1);
   });
 
+  it("upserts replacement vectors before deleting owned legacy aliases", async () => {
+    const compactUuid = "550e8400e29b41d4a716446655440000";
+    const canonicalUuid = "550e8400-e29b-41d4-a716-446655440000";
+    const legacyId = await toVectorId("tenant-alpha", "e", canonicalUuid);
+    const currentId = await toVectorId("tenant-alpha", "e", compactUuid);
+
+    await mock.upsert([
+      {
+        id: legacyId,
+        values: makeBasisVector(0),
+        metadata: {
+          tenant_id: "tenant-alpha",
+          group_id: "group-a",
+          kind: "entity",
+          uuid: compactUuid,
+        },
+      },
+    ]);
+
+    let failUpsert = true;
+    const flakyIndex: VectorizeIndex = {
+      describe: () => mock.describe(),
+      query: (v, o) => mock.query(v, o),
+      insert: (v) => mock.insert(v),
+      getByIds: (ids) => mock.getByIds(ids),
+      deleteByIds: (ids) => mock.deleteByIds(ids),
+      upsert: async (vectors) => {
+        if (failUpsert) {
+          throw new Error("transient upsert failure");
+        }
+        return mock.upsert(vectors);
+      },
+    };
+    const flakyClient = new TenantVectorizeClient(flakyIndex);
+
+    await expect(
+      flakyClient.upsertRecords("tenant-alpha", "group-a", [
+        { kind: "e", uuid: compactUuid, values: makeBasisVector(1) },
+      ]),
+    ).rejects.toThrow("transient upsert failure");
+    expect(await mock.getByIds([legacyId])).toHaveLength(1);
+    expect(await mock.getByIds([currentId])).toEqual([]);
+
+    failUpsert = false;
+    await flakyClient.upsertRecords("tenant-alpha", "group-a", [
+      { kind: "e", uuid: compactUuid, values: makeBasisVector(1) },
+    ]);
+    expect(await mock.getByIds([currentId])).toHaveLength(1);
+    expect(await mock.getByIds([legacyId])).toEqual([]);
+  });
+
+  it("preserves legacy alias vectors whose tenant_id, kind, or group_id metadata mismatches", async () => {
+    const compactUuid = "550e8400e29b41d4a716446655440000";
+    const canonicalUuid = "550e8400-e29b-41d4-a716-446655440000";
+    const legacyId = await toVectorId("tenant-alpha", "e", canonicalUuid);
+
+    const mismatchedMetadata: Array<Record<string, VectorizeVectorMetadata>> = [
+      { tenant_id: "tenant-alpha", group_id: "group-other", kind: "entity", uuid: compactUuid },
+      { tenant_id: "tenant-alpha", group_id: "group-a", kind: "fact", uuid: compactUuid },
+      { tenant_id: "tenant-other", group_id: "group-a", kind: "entity", uuid: compactUuid },
+    ];
+
+    for (const metadata of mismatchedMetadata) {
+      await mock.upsert([
+        {
+          id: legacyId,
+          values: makeBasisVector(0),
+          metadata,
+        },
+      ]);
+
+      await client.upsertRecords("tenant-alpha", "group-a", [
+        { kind: "e", uuid: compactUuid, values: makeBasisVector(1) },
+      ]);
+
+      expect(await mock.getByIds([legacyId])).toHaveLength(1);
+    }
+  });
+
+  it("cleans owned legacy aliases in deleteByRecords, preserves mismatched metadata, and dedupes IDs", async () => {
+    const compactUuid = "550e8400e29b41d4a716446655440000";
+    const canonicalUuid = "550e8400-e29b-41d4-a716-446655440000";
+    const compactCurrentId = await toVectorId("tenant-alpha", "e", compactUuid);
+    const legacyId = await toVectorId("tenant-alpha", "e", canonicalUuid);
+
+    // Owned legacy alias is removed when deleting compactUuid
+    await mock.upsert([
+      {
+        id: compactCurrentId,
+        values: makeBasisVector(0),
+        metadata: {
+          tenant_id: "tenant-alpha",
+          group_id: "group-a",
+          kind: "entity",
+          uuid: compactUuid,
+        },
+      },
+      {
+        id: legacyId,
+        values: makeBasisVector(1),
+        metadata: {
+          tenant_id: "tenant-alpha",
+          group_id: "group-b",
+          kind: "entity",
+          uuid: compactUuid,
+        },
+      },
+    ]);
+
+    await client.deleteByRecords("tenant-alpha", [{ kind: "e", uuid: compactUuid }]);
+    expect(await mock.getByIds([compactCurrentId, legacyId])).toEqual([]);
+
+    // Mismatched owner/kind/tenant vectors at legacyId are preserved
+    for (const metadata of [
+      { tenant_id: "tenant-alpha", group_id: "group-a", kind: "entity", uuid: canonicalUuid },
+      { tenant_id: "tenant-alpha", group_id: "group-a", kind: "fact", uuid: compactUuid },
+      { tenant_id: "tenant-other", group_id: "group-a", kind: "entity", uuid: compactUuid },
+    ]) {
+      await mock.upsert([{ id: legacyId, values: makeBasisVector(2), metadata }]);
+      await client.deleteByRecords("tenant-alpha", [{ kind: "e", uuid: compactUuid }]);
+      expect(await mock.getByIds([legacyId])).toHaveLength(1);
+    }
+
+    // Deleting [compactUuid, canonicalUuid] skips getByIds for canonicalId and deduplicates deleteByIds
+    const getByIdsBatches: string[][] = [];
+    const deleteByIdsBatches: string[][] = [];
+    const spyingIndex: VectorizeIndex = {
+      describe: () => mock.describe(),
+      query: (v, o) => mock.query(v, o),
+      insert: (v) => mock.insert(v),
+      upsert: (v) => mock.upsert(v),
+      getByIds: async (ids) => {
+        getByIdsBatches.push([...ids]);
+        return mock.getByIds(ids);
+      },
+      deleteByIds: async (ids) => {
+        deleteByIdsBatches.push([...ids]);
+        return mock.deleteByIds(ids);
+      },
+    };
+    const spyClient = new TenantVectorizeClient(spyingIndex);
+
+    await spyClient.deleteByRecords("tenant-alpha", [
+      { kind: "e", uuid: compactUuid },
+      { kind: "e", uuid: canonicalUuid },
+    ]);
+    expect(getByIdsBatches).toEqual([]);
+    expect(deleteByIdsBatches).toEqual([[compactCurrentId, legacyId]]);
+  });
+
+  it("chunks legacy alias getByIds lookups into batches of at most 50 IDs", async () => {
+    const getByIdsBatches: number[] = [];
+    const spyingIndex: VectorizeIndex = {
+      describe: () => mock.describe(),
+      query: (v, o) => mock.query(v, o),
+      insert: (v) => mock.insert(v),
+      upsert: (v) => mock.upsert(v),
+      deleteByIds: (ids) => mock.deleteByIds(ids),
+      getByIds: async (ids) => {
+        getByIdsBatches.push(ids.length);
+        return mock.getByIds(ids);
+      },
+    };
+    const spyClient = new TenantVectorizeClient(spyingIndex);
+    const records = Array.from({ length: 60 }, (_, idx) => ({
+      kind: "e" as const,
+      uuid: idx.toString(16).padStart(32, "0"),
+      values: makeBasisVector(idx % VECTOR_DIMENSIONS),
+    }));
+
+    await spyClient.upsertRecords("tenant-alpha", "group-a", records);
+    expect(getByIdsBatches).toEqual([50, 10]);
+  });
+
   it("chunks upsertRecords and deleteByIds into <= 1000-item batches and deletes by record", async () => {
     const deleteBatches: number[] = [];
     const upsertBatches: number[] = [];
