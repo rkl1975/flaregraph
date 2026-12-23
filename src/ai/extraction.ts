@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { redactText } from "../observability/logger";
 import type { AppEnv } from "../types/env";
-import { AIProviderError } from "./errors";
+import { AIProviderError, redactConfiguredSecretValues } from "./errors";
 import { buildAllowedAiHosts, safeFetch } from "./ssrf";
 
 export const DEFAULT_EXTRACTION_MAX_OUTPUT_TOKENS = 4096;
@@ -195,7 +195,7 @@ export function createGeminiExtractionProvider(
     );
 
     if (!res.ok) {
-      const errBody = await res.text().catch(() => "");
+      const errBody = redactConfiguredSecretValues(await res.text().catch(() => ""), [apiKey]);
       throw new AIProviderError(
         "provider_request_failed",
         providerName,
@@ -305,7 +305,7 @@ function createOpenAICompatibleProvider(params: {
     );
 
     if (!res.ok) {
-      const errBody = await res.text().catch(() => "");
+      const errBody = redactConfiguredSecretValues(await res.text().catch(() => ""), [apiKey]);
       throw new AIProviderError(
         "provider_request_failed",
         providerName,

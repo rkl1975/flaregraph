@@ -64,7 +64,7 @@ openssl rand -base64 32   # CONFIRM_TOKEN_SECRET
 
 `wrangler.jsonc` defaults to:
 - `DEFAULT_EXTRACTION_PROVIDER`: `"gemini"` (`gemini-3.5-flash-lite`)
-- `DEFAULT_DECISION_PROVIDER`: `"gemini"` (`gemini-decision-1`)
+- `DEFAULT_DECISION_PROVIDER`: `"gemini"` (`gemini-decision-2`)
 - `DEFAULT_EMBEDDING_PROVIDER`: `"gemini"` (`gemini-embedding-001`, truncated to 768 dims)
 
 Depending on which providers you enable globally in `wrangler.local.jsonc` or per tenant (`llm_provider`, `embedding_provider`, `decision_provider`), prepare the corresponding API keys:

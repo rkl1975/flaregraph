@@ -14,19 +14,6 @@ import {
   type ServiceRuntimeDeps,
 } from "./runtime";
 
-export interface ClearGraphServiceInput {
-  tenantId?: string;
-  tenant_id?: string;
-  groupId?: string;
-  group_id?: string;
-  groupIds?: string[];
-  group_ids?: string[];
-  dryRun?: boolean;
-  dry_run?: boolean;
-  confirmToken?: string;
-  confirm_token?: string;
-}
-
 export interface ClearGraphImpact {
   episodes: number;
   entities: number;

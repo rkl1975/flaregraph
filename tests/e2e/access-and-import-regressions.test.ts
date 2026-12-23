@@ -3,6 +3,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { ExtractStructuredParams } from "../../src/ai/extraction";
 import type { AppEnv } from "../../src/types/env";
 import { runAddEpisodePipeline } from "../../src/workflows/add-episode";
+import { createMockEmbeddingProvider } from "../helpers/ai";
 import { createTestHarness, restRequest } from "../helpers/app";
 import {
   DEFAULT_TEST_NOW_ISO,
@@ -10,15 +11,17 @@ import {
   ensureTestMigrations,
   resetAllTables,
 } from "../helpers/db";
-import { makeBasisVector } from "../helpers/vectors";
+import { MockVectorize } from "../helpers/mock-vectorize";
+import { makeBasisVector, makeDeterministicVector } from "../helpers/vectors";
 import { createRecordingStep } from "../helpers/workflows";
 
 const baseEnv = env as unknown as AppEnv;
 
-function createRegressionHarness() {
+function createRegressionHarness(vectorize?: MockVectorize) {
   return createTestHarness({
     baseEnv,
     nowMs: DEFAULT_TEST_NOW_MS,
+    vectorize,
     ai: {
       embedding: {
         providerName: "mock",
@@ -267,6 +270,99 @@ describe("src/routes + src/services: group isolation, admin import & key-scoping
     expect(escalateDenyAll.res.status).toBe(403);
   });
 
+  it("does not commit admin import changes when Vectorize upsert fails, allowing a retry to re-embed", async () => {
+    const vectorize = new MockVectorize({
+      indexedMetadataKeys: ["tenant_id", "group_id", "kind"],
+    });
+    const originalUpsert = vectorize.upsert.bind(vectorize);
+    let failVectorUpserts = false;
+    vectorize.upsert = async (vectors) => {
+      if (failVectorUpserts) {
+        throw new Error("injected vectorize failure");
+      }
+      return originalUpsert(vectors);
+    };
+    h = createRegressionHarness(vectorize);
+    h.setAiOverrides({ embedding: createMockEmbeddingProvider() });
+
+    const { tenantId, mint } = await setupTenant(h);
+    const adminKey = await mint(["read", "write", "admin"], null);
+    const entityUuid = "33333333-3333-4333-8333-000000000001";
+    const entityName = "VectorPersistenceEntity";
+    const originalSummary = "original import summary";
+    const updatedSummary = "updated import summary";
+    const importEntity = (summary: string) => ({
+      entities: [
+        {
+          uuid: entityUuid,
+          group_id: "main",
+          name: entityName,
+          summary,
+        },
+      ],
+    });
+
+    const initial = await req(h, "/v1/admin/import", {
+      method: "POST",
+      token: adminKey.rawKey,
+      body: importEntity(originalSummary),
+    });
+    expect(initial.res.status).toBe(200);
+
+    failVectorUpserts = true;
+    const failedUpdate = await req(h, "/v1/admin/import", {
+      method: "POST",
+      token: adminKey.rawKey,
+      body: importEntity(updatedSummary),
+    });
+    const rowAfterFailure = await baseEnv.DB.prepare(
+      "SELECT summary FROM entities WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind(tenantId, entityUuid)
+      .first<{ summary: string }>();
+
+    failVectorUpserts = false;
+    const retry = await req<{ embedded_count: number; vector_count: number }>(
+      h,
+      "/v1/admin/import",
+      {
+        method: "POST",
+        token: adminKey.rawKey,
+        body: importEntity(updatedSummary),
+      },
+    );
+
+    const updatedVector = makeDeterministicVector(`${entityName}\n${updatedSummary}`);
+    const matches = await vectorize.query(updatedVector, {
+      topK: 5,
+      filter: { tenant_id: tenantId, kind: "entity" },
+      returnMetadata: "all",
+      returnValues: true,
+    });
+    const match = matches.matches.find((item) => item.metadata?.uuid === entityUuid);
+    const actualValues = match?.values === undefined ? undefined : Array.from(match.values);
+    const vectorMatchesUpdated =
+      actualValues !== undefined &&
+      actualValues.length === updatedVector.length &&
+      actualValues.every((value, index) => value === updatedVector[index]);
+
+    expect({
+      failedStatus: failedUpdate.res.status,
+      summaryAfterFailure: rowAfterFailure?.summary,
+      retryStatus: retry.res.status,
+      retryEmbeddedCount: retry.data.embedded_count,
+      retryVectorCount: retry.data.vector_count,
+      vectorMatchesUpdated,
+    }).toEqual({
+      failedStatus: 500,
+      summaryAfterFailure: originalSummary,
+      retryStatus: 200,
+      retryEmbeddedCount: 1,
+      retryVectorCount: 1,
+      vectorMatchesUpdated: true,
+    });
+  });
+
   it("returns 400 (not 500) on POST /v1/admin/import when FK references do not exist", async () => {
     const { mint } = await setupTenant(h);
     const adminKey = await mint(["read", "write", "admin"], null);
@@ -288,6 +384,162 @@ describe("src/routes + src/services: group isolation, admin import & key-scoping
       },
     });
     expect(badFk.res.status).toBe(400);
+  });
+
+  it("skips re-embedding unchanged import records and embeds only changed entities and edges", async () => {
+    const embedding = createMockEmbeddingProvider();
+    const importHarness = createTestHarness({
+      baseEnv,
+      nowMs: DEFAULT_TEST_NOW_MS,
+      ai: { embedding },
+    });
+    const { tenantId, mint } = await setupTenant(importHarness, "import-reembed-tenant");
+    const adminKey = await mint(["read", "write", "admin"], null);
+
+    const baseImport = {
+      episodes: [
+        {
+          uuid: "33333333-3333-4333-8333-000000000001",
+          group_id: "imported",
+          name: "Imported migration episode",
+          content: "Imported migration history",
+          reference_time: DEFAULT_TEST_NOW_ISO,
+        },
+      ],
+      entities: [
+        {
+          uuid: "33333333-3333-4333-8333-000000000002",
+          group_id: "imported",
+          name: "Neo4j Legacy",
+          labels: ["Database"],
+          summary: "Source graph store",
+        },
+        {
+          uuid: "33333333-3333-4333-8333-000000000003",
+          group_id: "imported",
+          name: "FlareGraph",
+          labels: ["System"],
+          summary: "Target Cloudflare Workers graph",
+        },
+      ],
+      episode_entities: [
+        {
+          group_id: "imported",
+          episode_uuid: "33333333-3333-4333-8333-000000000001",
+          entity_uuid: "33333333-3333-4333-8333-000000000002",
+        },
+        {
+          group_id: "imported",
+          episode_uuid: "33333333-3333-4333-8333-000000000001",
+          entity_uuid: "33333333-3333-4333-8333-000000000003",
+        },
+      ],
+      edges: [
+        {
+          uuid: "33333333-3333-4333-8333-000000000004",
+          group_id: "imported",
+          source_node_uuid: "33333333-3333-4333-8333-000000000002",
+          target_node_uuid: "33333333-3333-4333-8333-000000000003",
+          name: "MIGRATED_TO",
+          fact: "Neo4j Legacy migrated to FlareGraph",
+          episodes: ["33333333-3333-4333-8333-000000000001"],
+          valid_at: DEFAULT_TEST_NOW_ISO,
+        },
+      ],
+    };
+
+    const first = await req<{ embedded_count: number; vector_count: number }>(
+      importHarness,
+      "/v1/admin/import",
+      {
+        method: "POST",
+        token: adminKey.rawKey,
+        body: baseImport,
+      },
+    );
+    expect(first.res.status).toBe(200);
+    expect(first.data.embedded_count).toBe(3);
+    expect(first.data.vector_count).toBe(3);
+    expect(embedding.calls).toHaveLength(1);
+    expect(embedding.calls[0]).toHaveLength(3);
+    expect((await importHarness.vectorize.describe()).vectorsCount).toBe(3);
+
+    const identical = await req<{ embedded_count: number; vector_count: number }>(
+      importHarness,
+      "/v1/admin/import",
+      {
+        method: "POST",
+        token: adminKey.rawKey,
+        body: baseImport,
+      },
+    );
+    expect(identical.res.status).toBe(200);
+    expect(identical.data.embedded_count).toBe(0);
+    expect(identical.data.vector_count).toBe(0);
+    expect(embedding.calls).toHaveLength(1);
+    expect((await importHarness.vectorize.describe()).vectorsCount).toBe(3);
+
+    const changed = await req<{ embedded_count: number; vector_count: number }>(
+      importHarness,
+      "/v1/admin/import",
+      {
+        method: "POST",
+        token: adminKey.rawKey,
+        body: {
+          ...baseImport,
+          entities: [
+            {
+              uuid: "33333333-3333-4333-8333-000000000002",
+              group_id: "imported",
+              name: "Neo4j Legacy",
+              labels: ["Database"],
+              summary: "Changed source graph store",
+            },
+            {
+              uuid: "33333333-3333-4333-8333-000000000003",
+              group_id: "imported",
+              name: "FlareGraph",
+              labels: ["System"],
+              summary: "Target Cloudflare Workers graph",
+            },
+          ],
+          edges: [
+            {
+              uuid: "33333333-3333-4333-8333-000000000004",
+              group_id: "imported",
+              source_node_uuid: "33333333-3333-4333-8333-000000000002",
+              target_node_uuid: "33333333-3333-4333-8333-000000000003",
+              name: "MIGRATED_TO",
+              fact: "Neo4j Legacy fully migrated to FlareGraph",
+              episodes: ["33333333-3333-4333-8333-000000000001"],
+              valid_at: DEFAULT_TEST_NOW_ISO,
+            },
+          ],
+        },
+      },
+    );
+    expect(changed.res.status).toBe(200);
+    expect(changed.data.embedded_count).toBe(2);
+    expect(changed.data.vector_count).toBe(2);
+    expect(embedding.calls).toHaveLength(2);
+    expect(embedding.calls[1]).toEqual([
+      "Neo4j Legacy\nChanged source graph store",
+      "MIGRATED_TO\nNeo4j Legacy fully migrated to FlareGraph",
+    ]);
+    expect((await importHarness.vectorize.describe()).vectorsCount).toBe(3);
+
+    const changedEntity = await baseEnv.DB.prepare(
+      "SELECT summary FROM entities WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind(tenantId, "33333333-3333-4333-8333-000000000002")
+      .first<{ summary: string }>();
+    const changedEdge = await baseEnv.DB.prepare(
+      "SELECT fact FROM edges WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind(tenantId, "33333333-3333-4333-8333-000000000004")
+      .first<{ fact: string }>();
+    expect(changedEntity?.summary).toBe("Changed source graph store");
+    expect(changedEdge?.fact).toBe("Neo4j Legacy fully migrated to FlareGraph");
   });
 
   it("does not select whitespace-only episode_body over non-empty content in AddMemory", async () => {

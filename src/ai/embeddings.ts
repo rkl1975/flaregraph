@@ -1,6 +1,6 @@
 import type { AppEnv } from "../types/env";
 import { VECTOR_DIMENSIONS } from "../vector/constants";
-import { AIProviderError } from "./errors";
+import { AIProviderError, redactConfiguredSecretValues } from "./errors";
 import { buildAllowedAiHosts, safeFetch } from "./ssrf";
 
 export const EXPECTED_EMBEDDING_DIMENSIONS = VECTOR_DIMENSIONS;
@@ -202,7 +202,7 @@ export function createGeminiEmbeddingProvider(
         );
 
         if (!res.ok) {
-          const errBody = await res.text().catch(() => "");
+          const errBody = redactConfiguredSecretValues(await res.text().catch(() => ""), [apiKey]);
           throw new AIProviderError(
             "provider_request_failed",
             providerName,
@@ -280,7 +280,7 @@ export function createOpenAIEmbeddingProvider(
         );
 
         if (!res.ok) {
-          const errBody = await res.text().catch(() => "");
+          const errBody = redactConfiguredSecretValues(await res.text().catch(() => ""), [apiKey]);
           throw new AIProviderError(
             "provider_request_failed",
             providerName,
