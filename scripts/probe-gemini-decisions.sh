@@ -7,7 +7,7 @@ set -euo pipefail
 # Never runs in offline CI; requires GEMINI_API_KEY in the environment.
 
 GEMINI_API_KEY="${GEMINI_API_KEY:-}"
-GEMINI_DECISION_MODEL="${GEMINI_DECISION_MODEL:-gemini-decision-1}"
+GEMINI_DECISION_MODEL="${GEMINI_DECISION_MODEL:-gemini-decision-2}"
 API_URL="https://generativelanguage.googleapis.com/v1beta/decisions"
 
 if [[ -z "$GEMINI_API_KEY" ]]; then

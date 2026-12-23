@@ -7,6 +7,7 @@ import type { EntityRecord, EpisodeRecord } from "../db/types";
 import {
   AddMemoryBatchSchema,
   AddMemorySchema,
+  canonicalizeIsoTimestamp,
   type DeleteEpisodeInput,
   DeleteEpisodeSchema,
   GetEpisodeEntitiesSchema,
@@ -99,7 +100,7 @@ async function prepareEpisodeParams(
   }
   const content = normalized.content;
   const nowMs = deps.nowMs?.() ?? Date.now();
-  const referenceTime = parsed.reference_time ?? new Date(nowMs).toISOString();
+  const inputReferenceTime = parsed.reference_time ?? new Date(nowMs).toISOString();
 
   const params: AddEpisodeParams = {
     tenantId,
@@ -113,7 +114,7 @@ async function prepareEpisodeParams(
     createdByKeyId: auth.keyId,
     ...(parsed.agent_id !== undefined ? { agentId: parsed.agent_id } : {}),
     content,
-    referenceTime,
+    referenceTime: inputReferenceTime,
     ...(parsed.saga !== undefined ? { saga: parsed.saga } : {}),
     ...(parsed.saga_previous_episode_uuid !== undefined
       ? { sagaPreviousEpisodeUuid: parsed.saga_previous_episode_uuid }
@@ -130,6 +131,7 @@ async function prepareEpisodeParams(
       `Episode rejected: detected potential secret or credential (${secretMatch.category}). Remove secrets before storing in memory.`,
     );
   }
+  params.referenceTime = canonicalizeIsoTimestamp(inputReferenceTime);
 
   const contentSha256 = await sha256Hex(content);
   if (parsed.uuid !== undefined) {
@@ -371,16 +373,6 @@ export async function getEpisodeEntitiesService(
     entities,
     count: entities.length,
   };
-}
-
-export interface DeleteEpisodeServiceInput {
-  uuid: string;
-  tenantId?: string;
-  tenant_id?: string;
-  dryRun?: boolean;
-  dry_run?: boolean;
-  confirmToken?: string;
-  confirm_token?: string;
 }
 
 export interface DeleteEpisodeImpact {

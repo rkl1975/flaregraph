@@ -89,26 +89,62 @@ function assertValidKindLabel(kind: string): asserts kind is VectorKindLabel {
   }
 }
 
-export async function toVectorId(
-  tenantId: string,
-  kind: VectorKind,
-  uuid: string,
-): Promise<string> {
-  assertUtf8MaxBytes(tenantId, "tenant_id", MAX_IDENTIFIER_BYTES);
-  assertValidKind(kind);
-  if (typeof uuid !== "string" || uuid.length === 0) {
-    throw new AuthError(400, "invalid_input", "uuid must be a non-empty string");
-  }
+const CANONICAL_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const COMPACT_UUID_PATTERN = /^[0-9a-f]{32}$/;
+const LEGACY_LOOKUP_BATCH_SIZE = 50;
 
-  const tenantHash16 = (await sha256Hex(tenantId)).slice(0, 16);
-  const raw = uuid.replaceAll("-", "").toLowerCase();
-  const uuid32 = /^[0-9a-f]{32}$/.test(raw) ? raw : (await sha256Hex(uuid)).slice(0, 32);
-
+function formatVectorId(tenantHash16: string, kind: VectorKind, uuid32: string): string {
   const vectorId = `${tenantHash16}:${kind}:${uuid32}`;
   if (textEncoder.encode(vectorId).byteLength > MAX_VECTOR_ID_BYTES) {
     throw new Error(`Generated vector id exceeded ${MAX_VECTOR_ID_BYTES} UTF-8 bytes`);
   }
   return vectorId;
+}
+
+function assertValidVectorUuid(uuid: string): void {
+  if (typeof uuid !== "string" || uuid.length === 0) {
+    throw new AuthError(400, "invalid_input", "uuid must be a non-empty string");
+  }
+}
+
+function assertValidVectorIdInputs(tenantId: string, kind: string, uuid: string): void {
+  assertUtf8MaxBytes(tenantId, "tenant_id", MAX_IDENTIFIER_BYTES);
+  assertValidKind(kind);
+  assertValidVectorUuid(uuid);
+}
+
+async function resolveVectorIds(
+  tenantHash16: string,
+  kind: VectorKind,
+  uuid: string,
+): Promise<{ currentId: string; legacyId: string | null }> {
+  if (CANONICAL_UUID_PATTERN.test(uuid)) {
+    return {
+      currentId: formatVectorId(tenantHash16, kind, uuid.replaceAll("-", "")),
+      legacyId: null,
+    };
+  }
+
+  const hashed32 = (await sha256Hex(uuid)).slice(0, 32);
+  const currentId = formatVectorId(tenantHash16, kind, hashed32);
+  const strippedLower = uuid.replaceAll("-", "").toLowerCase();
+  const legacyId = COMPACT_UUID_PATTERN.test(strippedLower)
+    ? formatVectorId(tenantHash16, kind, strippedLower)
+    : null;
+  return {
+    currentId,
+    legacyId: legacyId !== null && legacyId !== currentId ? legacyId : null,
+  };
+}
+
+export async function toVectorId(
+  tenantId: string,
+  kind: VectorKind,
+  uuid: string,
+): Promise<string> {
+  assertValidVectorIdInputs(tenantId, kind, uuid);
+  const tenantHash16 = (await sha256Hex(tenantId)).slice(0, 16);
+  return (await resolveVectorIds(tenantHash16, kind, uuid)).currentId;
 }
 
 function chunkArray<T>(items: readonly T[], chunkSize: number): T[][] {
@@ -117,6 +153,59 @@ function chunkArray<T>(items: readonly T[], chunkSize: number): T[][] {
     chunks.push(items.slice(i, i + chunkSize));
   }
   return chunks;
+}
+
+interface LegacyVectorCandidate {
+  kindLabel: VectorKindLabel;
+  uuids: Set<string>;
+}
+
+function addLegacyVectorIdCandidate(
+  candidates: Map<string, LegacyVectorCandidate>,
+  legacyId: string,
+  kindLabel: VectorKindLabel,
+  uuid: string,
+): void {
+  const existing = candidates.get(legacyId);
+  if (existing) {
+    existing.uuids.add(uuid);
+    return;
+  }
+  candidates.set(legacyId, { kindLabel, uuids: new Set([uuid]) });
+}
+
+async function findOwnedLegacyVectorIds(
+  vectorize: VectorizeIndex,
+  tenantId: string,
+  candidates: Map<string, LegacyVectorCandidate>,
+  expectedGroupId?: string,
+): Promise<string[]> {
+  const candidateIds = Array.from(candidates.keys());
+  if (candidateIds.length === 0) {
+    return [];
+  }
+
+  const ownedIds: string[] = [];
+  for (const batch of chunkArray(candidateIds, LEGACY_LOOKUP_BATCH_SIZE)) {
+    const storedVectors = await vectorize.getByIds(batch);
+    for (const vector of storedVectors) {
+      const candidate = candidates.get(vector.id);
+      const metadata = vector.metadata;
+      if (!candidate || !metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+        continue;
+      }
+      if (
+        metadata.tenant_id === tenantId &&
+        metadata.kind === candidate.kindLabel &&
+        (expectedGroupId === undefined || metadata.group_id === expectedGroupId) &&
+        typeof metadata.uuid === "string" &&
+        candidate.uuids.has(metadata.uuid)
+      ) {
+        ownedIds.push(vector.id);
+      }
+    }
+  }
+  return ownedIds;
 }
 
 export class TenantVectorizeClient {
@@ -141,18 +230,31 @@ export class TenantVectorizeClient {
       return { ids: [], count: 0 };
     }
 
+    const tenantHash16 = (await sha256Hex(tenantId)).slice(0, 16);
     const prepared: VectorizeVector[] = [];
+    const upsertedIdSet = new Set<string>();
+    const legacyCandidates = new Map<string, LegacyVectorCandidate>();
     for (const record of records) {
       assertValidKind(record.kind);
+      assertValidVectorUuid(record.uuid);
       const values = assertValidVectorValues(record.values, VECTOR_DIMENSIONS);
-      const id = await toVectorId(tenantId, record.kind, record.uuid);
+      const kindLabel = kindToLabel(record.kind);
+      const { currentId, legacyId } = await resolveVectorIds(
+        tenantHash16,
+        record.kind,
+        record.uuid,
+      );
+      upsertedIdSet.add(currentId);
+      if (legacyId !== null) {
+        addLegacyVectorIdCandidate(legacyCandidates, legacyId, kindLabel, record.uuid);
+      }
       prepared.push({
-        id,
+        id: currentId,
         values,
         metadata: {
           tenant_id: tenantId,
           group_id: groupId,
-          kind: kindToLabel(record.kind),
+          kind: kindLabel,
           uuid: record.uuid,
         },
       });
@@ -169,6 +271,19 @@ export class TenantVectorizeClient {
       const batchIds = Array.isArray(mutation?.ids) ? mutation.ids : batch.map((v) => v.id);
       ids.push(...batchIds);
       count += typeof mutation?.count === "number" ? mutation.count : batchIds.length;
+    }
+
+    for (const upsertedId of upsertedIdSet) {
+      legacyCandidates.delete(upsertedId);
+    }
+    const ownedLegacyIds = await findOwnedLegacyVectorIds(
+      this.vectorize,
+      tenantId,
+      legacyCandidates,
+      groupId,
+    );
+    if (ownedLegacyIds.length > 0) {
+      await this.deleteByIds(ownedLegacyIds);
     }
 
     return { ids, count };
@@ -288,11 +403,39 @@ export class TenantVectorizeClient {
       return { ids: [], count: 0 };
     }
 
-    const ids: string[] = [];
+    const tenantHash16 = (await sha256Hex(tenantId)).slice(0, 16);
+    const currentIds: string[] = [];
+    const currentIdSet = new Set<string>();
+    const legacyCandidates = new Map<string, LegacyVectorCandidate>();
     for (const record of records) {
-      ids.push(await toVectorId(tenantId, record.kind, record.uuid));
+      assertValidKind(record.kind);
+      assertValidVectorUuid(record.uuid);
+      const { currentId, legacyId } = await resolveVectorIds(
+        tenantHash16,
+        record.kind,
+        record.uuid,
+      );
+      currentIds.push(currentId);
+      currentIdSet.add(currentId);
+      if (legacyId !== null) {
+        addLegacyVectorIdCandidate(
+          legacyCandidates,
+          legacyId,
+          kindToLabel(record.kind),
+          record.uuid,
+        );
+      }
     }
-    return this.deleteByIds(ids);
+
+    for (const currentId of currentIdSet) {
+      legacyCandidates.delete(currentId);
+    }
+    const ownedLegacyIds = await findOwnedLegacyVectorIds(
+      this.vectorize,
+      tenantId,
+      legacyCandidates,
+    );
+    return this.deleteByIds(Array.from(new Set([...currentIds, ...ownedLegacyIds])));
   }
 
   async describe(): Promise<VectorIndexDescribeResult> {

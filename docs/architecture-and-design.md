@@ -66,7 +66,7 @@ Live Cloudflare Workers Observability telemetry shows warm REST calls averaging 
 | **Graph & Search DB** | D1 (`DB`, `migrations/`) | 25B row reads/mo, 50M row writes/mo, 5 GB storage | Authoritative bi-temporal SQLite + FTS5 + iterative BFS store |
 | **Semantic Vectors** | Vectorize (`VECTORIZE`, 768-dim cosine) | 50M queried + 10M stored dimensions/mo | `/v1/status` emits `vector_capacity_warning` at 80% of `VECTOR_CAPACITY_LIMIT` (default `20,000,000` vectors for Workers Paid, warning at `16,000,000`) |
 | **Durable Ingestion** | Queues (`INGEST_QUEUE` + DLQ) + Workflows | 1M queue ops/mo; Workflows: 500,000 steps/mo + 1 GB-month | Buffers 250+ message bursts, exponential backoff retries, D1 `ingestion_dlq` |
-| **AI & Embeddings** | Gemini (`gemini-3.5-flash-lite`, `gemini-embedding-001`, `gemini-decision-1`) + Workers AI (`AI`) | 10,000 Neurons/day free on Workers AI; Gemini billed via Google API | Set all `DEFAULT_*_PROVIDER` vars to `"workers-ai"` for 100% Cloudflare-hosted inference |
+| **AI & Embeddings** | Gemini (`gemini-3.5-flash-lite`, `gemini-embedding-001`, `gemini-decision-2`) + Workers AI (`AI`) | 10,000 Neurons/day free on Workers AI; Gemini billed via Google API | Set all `DEFAULT_*_PROVIDER` vars to `"workers-ai"` for 100% Cloudflare-hosted inference |
 
 ---
 
@@ -88,7 +88,7 @@ Out-of-order historical episodes are inserted safely: if an incoming fact has an
 
 ### Multi-Tenant & Group Isolation
 - Every D1 table and query is strictly scoped by `tenant_id` (derived from the authenticated API key) and `group_id` (canonical lowercase slug `^[a-z0-9_][a-z0-9._-]{0,63}$`).
-- Vectorize IDs use a fixed 51-byte deterministic format: `<sha256_16hex(tenant_id)>:<kind>:<uuid_32hex>` with string metadata indexes on `tenant_id`, `group_id`, and `kind`.
+- Vectorize IDs use a fixed 51-byte deterministic format: `<sha256_16hex(tenant_id)>:<kind>:<uuid_32hex>` with string metadata indexes on `tenant_id`, `group_id`, and `kind`. Canonical lowercase hyphenated UUIDs embed their 32 hex digits directly; every other exact record UUID string uses the first 32 hex characters of `sha256(uuid)`, so UUID formatting variants no longer share the same Vectorize ID. Legacy pre-canonical vector IDs are removed during upsert/delete when their stored metadata belongs to the same record.
 - Once a tenant registers at least one group via `register_group` or `POST /v1/groups`, writes to unregistered `group_id`s fail fast with `400 unknown_group` and return the valid registered list so agents can self-correct.
 
 ---
@@ -138,7 +138,7 @@ AI capabilities are split into three independent slots (`src/ai/provider.ts`), c
 | :--- | :--- | :--- | :--- |
 | **Extraction** (`DEFAULT_EXTRACTION_PROVIDER`) | `gemini` | `gemini-3.5-flash-lite` | `gemini` (`GEMINI_EXTRACTION_MODEL`), `workers-ai` (`CLOUDFLARE_AI_EXTRACTION_MODEL` = `@cf/meta/llama-3.3-70b-instruct-fp8-fast`), `openai` (`OPENAI_EXTRACTION_MODEL` = `gpt-5-mini`), `openai-compat` (`OPENAI_COMPAT_BASE_URL` + `ALLOWED_AI_HOSTS` SSRF allowlist) |
 | **Embeddings** (`DEFAULT_EMBEDDING_PROVIDER`) | `gemini` | `gemini-embedding-001` | Strictly **768-dim**, `<= 512` tokens, `<= 100`/batch: `gemini` (`GEMINI_EMBEDDING_MODEL`), `workers-ai` (`CLOUDFLARE_AI_EMBEDDING_MODEL` = `@cf/baai/bge-base-en-v1.5`), `openai` (`OPENAI_EMBEDDING_MODEL` = `text-embedding-3-small`) |
-| **Decisions** (`DEFAULT_DECISION_PROVIDER`) | `gemini` | `gemini-decision-1` | Calibrated yes/no & choice: `gemini` (`GEMINI_DECISION_MODEL`, 0 output tokens), `workers-ai` (`CLOUDFLARE_AI_DECISION_MODEL` = `@cf/meta/llama-4-scout-17b-16e-instruct` + `CLOUDFLARE_AI_RERANKER_MODEL` = `@cf/baai/bge-reranker-base`), `jev` (`JEV_DECISION_MODEL`, powered by `@typesafe-ai/sdk` via `TYPESAFE_API_KEY`), `openai` (`OPENAI_DECISION_MODEL` = `gpt-5-mini`) |
+| **Decisions** (`DEFAULT_DECISION_PROVIDER`) | `gemini` | `gemini-decision-2` | Calibrated yes/no & choice: `gemini` (`GEMINI_DECISION_MODEL`, 0 output tokens), `workers-ai` (`CLOUDFLARE_AI_DECISION_MODEL` = `@cf/meta/llama-4-scout-17b-16e-instruct` + `CLOUDFLARE_AI_RERANKER_MODEL` = `@cf/baai/bge-reranker-base`), `jev` (`JEV_DECISION_MODEL`, powered by `@typesafe-ai/sdk` via `TYPESAFE_API_KEY`), `openai` (`OPENAI_DECISION_MODEL` = `gpt-5-mini`) |
 
 Output token caps are enforced by default (`4096` extraction, `1024` text summaries, `256` decisions) to bound latency and cost.
 
