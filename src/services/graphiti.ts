@@ -9,7 +9,6 @@ export {
   listDlqService,
   type ReplayDlqResult,
   type RevokeKeyResult,
-  type RevokeKeyServiceInput,
   replayDlqService,
   revokeKeyService,
   type StatusCounts,
@@ -18,7 +17,6 @@ export {
 export {
   type ClearGraphImpact,
   type ClearGraphResult,
-  type ClearGraphServiceInput,
   clearGraphService,
   type ReembedGraphResultResponse,
   reembedGraphService,
@@ -30,7 +28,6 @@ export {
   addMemoryService,
   type DeleteEpisodeImpact,
   type DeleteEpisodeResult,
-  type DeleteEpisodeServiceInput,
   deleteEpisodeService,
   type GetEpisodeEntitiesResult,
   type GetEpisodesResult,
@@ -53,7 +50,6 @@ export {
 export {
   addTripletService,
   type DeleteEdgeResult,
-  type DeleteEdgeServiceInput,
   deleteEdgeService,
   getEdgeService,
   type SearchFactsResult,

@@ -52,13 +52,23 @@ export type EpisodeSource = z.infer<typeof EpisodeSourceSchema>;
 export const NonEmptyStringSchema = z.string().trim().min(1);
 export const RecordIdSchema = z.string().trim().min(1).max(128);
 
+export function canonicalizeIsoTimestamp(value: string): string {
+  const parsedMs = Date.parse(value);
+  if (!Number.isFinite(parsedMs)) {
+    throw new Error("Must be a valid ISO-8601 timestamp");
+  }
+  return new Date(parsedMs).toISOString();
+}
+
 export const IsoTimestampSchema = z
   .string()
   .trim()
   .min(1)
-  .refine((value) => !Number.isNaN(Date.parse(value)), {
+  .refine((value) => Number.isFinite(Date.parse(value)), {
     message: "Must be a valid ISO-8601 timestamp",
   });
+
+const CanonicalIsoTimestampSchema = IsoTimestampSchema.transform(canonicalizeIsoTimestamp);
 
 export const ScopeSchema = z.enum(["read", "write", "admin"]);
 export const LlmProviderSchema = z.enum(["gemini", "openai", "workers-ai", "openai-compat"]);
@@ -106,8 +116,8 @@ export const SearchFactsSchema = z.object({
   center_node_uuid: RecordIdSchema.optional(),
   edge_types: z.array(NonEmptyStringSchema).max(MAX_SEARCH_LIMIT).optional(),
   only_active: z.boolean().default(true),
-  valid_at: IsoTimestampSchema.optional(),
-  invalid_at: IsoTimestampSchema.optional(),
+  valid_at: CanonicalIsoTimestampSchema.optional(),
+  invalid_at: CanonicalIsoTimestampSchema.optional(),
   max_hops: z.number().int().min(1).max(MAX_TRAVERSAL_HOPS).default(2),
   rerank: z.boolean().optional(),
   mmr: z.boolean().optional(),
@@ -143,9 +153,9 @@ export const TripletEdgeSchema = z.object({
   uuid: RecordIdSchema.optional(),
   name: NonEmptyStringSchema,
   fact: NonEmptyStringSchema,
-  valid_at: IsoTimestampSchema.nullable().optional(),
-  invalid_at: IsoTimestampSchema.nullable().optional(),
-  expired_at: IsoTimestampSchema.nullable().optional(),
+  valid_at: CanonicalIsoTimestampSchema.nullable().optional(),
+  invalid_at: CanonicalIsoTimestampSchema.nullable().optional(),
+  expired_at: CanonicalIsoTimestampSchema.nullable().optional(),
   attributes: z.record(z.string(), z.unknown()).nullable().optional(),
 });
 export type TripletEdgeSchemaInput = z.infer<typeof TripletEdgeSchema>;
@@ -298,10 +308,10 @@ export const ImportEpisodeRecordSchema = z.object({
   source_description: z.string().nullable().optional(),
   content: z.string(),
   content_sha256: NonEmptyStringSchema.optional(),
-  reference_time: IsoTimestampSchema,
+  reference_time: CanonicalIsoTimestampSchema,
   saga: z.string().nullable().optional(),
   saga_previous_episode_uuid: z.string().nullable().optional(),
-  created_at: IsoTimestampSchema.optional(),
+  created_at: CanonicalIsoTimestampSchema.optional(),
 });
 export type ImportEpisodeRecord = z.infer<typeof ImportEpisodeRecordSchema>;
 
@@ -314,8 +324,8 @@ export const ImportEntityRecordSchema = z.object({
   summary: z.string().default(""),
   text_sha256: NonEmptyStringSchema.optional(),
   attributes: z.record(z.string(), z.unknown()).nullable().optional(),
-  created_at: IsoTimestampSchema.optional(),
-  updated_at: IsoTimestampSchema.optional(),
+  created_at: CanonicalIsoTimestampSchema.optional(),
+  updated_at: CanonicalIsoTimestampSchema.optional(),
 });
 export type ImportEntityRecord = z.infer<typeof ImportEntityRecordSchema>;
 
@@ -323,7 +333,7 @@ export const ImportEpisodeEntityRecordSchema = z.object({
   group_id: GroupIdSchema.default("main"),
   episode_uuid: RecordIdSchema,
   entity_uuid: RecordIdSchema,
-  created_at: IsoTimestampSchema.optional(),
+  created_at: CanonicalIsoTimestampSchema.optional(),
 });
 export type ImportEpisodeEntityRecord = z.infer<typeof ImportEpisodeEntityRecordSchema>;
 
@@ -336,10 +346,10 @@ export const ImportEdgeRecordSchema = z.object({
   fact: NonEmptyStringSchema,
   text_sha256: NonEmptyStringSchema.optional(),
   episodes: z.array(RecordIdSchema).default([]),
-  created_at: IsoTimestampSchema.optional(),
-  valid_at: IsoTimestampSchema.nullable().optional(),
-  invalid_at: IsoTimestampSchema.nullable().optional(),
-  expired_at: IsoTimestampSchema.nullable().optional(),
+  created_at: CanonicalIsoTimestampSchema.optional(),
+  valid_at: CanonicalIsoTimestampSchema.nullable().optional(),
+  invalid_at: CanonicalIsoTimestampSchema.nullable().optional(),
+  expired_at: CanonicalIsoTimestampSchema.nullable().optional(),
   attributes: z.record(z.string(), z.unknown()).nullable().optional(),
 });
 export type ImportEdgeRecord = z.infer<typeof ImportEdgeRecordSchema>;

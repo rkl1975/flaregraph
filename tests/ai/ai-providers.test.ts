@@ -444,6 +444,53 @@ describe("src/ai/extraction: ExtractionProvider adapters (all 4 providers)", () 
     }
   });
 
+  it("redacts generic credential fields echoed in upstream provider error bodies", async () => {
+    const echoedSecrets = {
+      apiKey: ["opaque", "api", "key", "secret", "123456"].join("-"),
+      token: ["opaque", "token", "secret", "123456"].join("-"),
+      secret: ["opaque", "secret", "value", "123456"].join("-"),
+      password: ["opaque", "password", "secret", "123456"].join("-"),
+    };
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              api_key: echoedSecrets.apiKey,
+              token: echoedSecrets.token,
+              secret: echoedSecrets.secret,
+              password: echoedSecrets.password,
+            },
+          }),
+          { status: 401 },
+        ),
+    );
+    const bundle = resolveAIProviders(makeTestEnv(), {
+      extractionProvider: "openai",
+      fetchImpl: fetchMock,
+    });
+
+    let caught: unknown;
+    try {
+      await bundle.extraction.extractStructured({
+        system: "Extract",
+        prompt: "Bob",
+        schema: ExtractionSchema,
+        schemaName: "extract_entities",
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(AIProviderError);
+    expect((caught as AIProviderError).code).toBe("provider_request_failed");
+    const message = (caught as AIProviderError).message;
+    for (const secret of Object.values(echoedSecrets)) {
+      expect(message).not.toContain(secret);
+    }
+    expect(message).toContain("[REDACTED]");
+  });
+
   it("supports workers-ai extraction and throws malformed_structured_output on Zod mismatch", async () => {
     const aiBinding = makeMockAiBinding((_model, input) => {
       if (input.response_format) {
@@ -549,6 +596,55 @@ describe("src/ai/extraction: ExtractionProvider adapters (all 4 providers)", () 
       schemaName: "extract_entities",
     });
     expect(extracted).toEqual({ entities: [{ name: "D1", label: "Database" }] });
+  });
+
+  it("redacts configured openai-compat credentials echoed in upstream error bodies", async () => {
+    const echoedSecret = "compat-token-without-a-standard-secret-format";
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: { message: `Invalid API key ${echoedSecret}; authentication failed` },
+          }),
+          { status: 401 },
+        ),
+    );
+
+    const bundle = resolveAIProviders(
+      makeTestEnv({
+        OPENAI_COMPAT_API_KEY: echoedSecret,
+        OPENAI_COMPAT_BASE_URL: "https://openrouter.ai/api/v1",
+        OPENAI_COMPAT_MODEL: "meta-llama/llama-3.3-70b-instruct",
+        ALLOWED_AI_HOSTS: "openrouter.ai",
+      }),
+      {
+        extractionProvider: "openai-compat",
+        fetchImpl: fetchMock,
+      },
+    );
+
+    let thrown: unknown;
+    try {
+      await bundle.extraction.extractStructured({
+        system: "Extract",
+        prompt: "D1",
+        schema: ExtractionSchema,
+        schemaName: "extract_entities",
+      });
+    } catch (err) {
+      thrown = err;
+    }
+
+    expect(thrown).toBeInstanceOf(AIProviderError);
+    expect(thrown).toMatchObject({
+      code: "provider_request_failed",
+      provider: "openai-compat",
+      status: 401,
+    });
+    expect((thrown as Error).message).not.toContain(echoedSecret);
+    expect((thrown as Error).message).toContain(
+      "Invalid API key [REDACTED]; authentication failed",
+    );
   });
 });
 
@@ -726,7 +822,7 @@ describe("src/ai/decisions: DecisionProvider adapters (jev, workers-ai, gemini, 
       };
       // Enforce exact CreateDecisionRequest top-level keys (blocks Jev 'state' regression)
       expect(Object.keys(body).sort()).toEqual(["input", "model", "questions"]);
-      expect(body.model).toBe("gemini-decision-1");
+      expect(body.model).toBe("gemini-decision-2");
       expect(body.input).toBe("x");
       expect("state" in body).toBe(false);
 
@@ -787,6 +883,32 @@ describe("src/ai/decisions: DecisionProvider adapters (jev, workers-ai, gemini, 
       confidence: 0.81,
       probabilities: { a: 0.19, b: 0.81 },
     });
+  });
+
+  it("accepts exact 0 and 1 noul probabilities from gemini-decision-2", async () => {
+    const scores = [0, 1];
+    let call = 0;
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      const score = scores[call++];
+      return new Response(
+        JSON.stringify({
+          answers: { q: { type: "noul", noul: score, confidence: 1 } },
+        }),
+        { status: 200 },
+      );
+    });
+
+    const bundle = resolveAIProviders(makeTestEnv(), {
+      decisionProvider: "gemini",
+      fetchImpl: fetchMock,
+    });
+
+    await expect(
+      bundle.decision.decideYesNo({ input: "x", instructions: "Check false" }),
+    ).resolves.toEqual({ answer: false, yesProbability: 0, confidence: 1 });
+    await expect(
+      bundle.decision.decideYesNo({ input: "x", instructions: "Check true" }),
+    ).resolves.toEqual({ answer: true, yesProbability: 1, confidence: 1 });
   });
 
   it("propagates Gemini /v1beta/decisions HTTP 400 schema rejections as AIProviderError", async () => {

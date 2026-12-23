@@ -10,6 +10,21 @@ export type AIProviderErrorCode =
   | "provider_request_failed"
   | "unsupported_provider";
 
+export function redactConfiguredSecretValues(
+  input: string,
+  secrets: Array<string | null | undefined>,
+): string {
+  let redacted = input;
+  for (const secret of secrets) {
+    const value = secret?.trim();
+    if (!value) {
+      continue;
+    }
+    redacted = redacted.split(value).join("[REDACTED]");
+  }
+  return redactText(redacted);
+}
+
 export class AIProviderError extends Error {
   readonly code: AIProviderErrorCode;
   readonly provider: string;

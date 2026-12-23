@@ -499,13 +499,13 @@ export async function importRecordsService(
     );
   }
 
-  await runD1Batches(deps.db, statements);
-
   let upsertedVectorCount = 0;
   for (const [groupId, records] of vectorsByGroup.entries()) {
     const res = await deps.vectorize.upsertRecords(targetTenantId, groupId, records);
     upsertedVectorCount += res.count;
   }
+
+  await runD1Batches(deps.db, statements);
 
   return {
     tenant_id: targetTenantId,
