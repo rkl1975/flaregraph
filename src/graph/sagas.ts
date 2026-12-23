@@ -44,7 +44,7 @@ function compareLex(a: string, b: string): number {
 function compareDateTimeStrings(a: string, b: string): number {
   const aMs = Date.parse(a);
   const bMs = Date.parse(b);
-  if (!Number.isNaN(aMs) && !Number.isNaN(bMs)) {
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
     return aMs - bMs;
   }
   return compareLex(a, b);
