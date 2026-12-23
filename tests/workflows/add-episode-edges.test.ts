@@ -378,6 +378,109 @@ describe("src/workflows/add-episode + src/graph/edge-invalidation: edge invalida
     expect(newEdge?.expired_at).toBeNull();
   });
 
+  it("treats equal valid_at as a replacement and invalidates the existing edge", async () => {
+    const oldEpisodeUuid = "25000000-0000-0000-0000-000000000001";
+    const newEpisodeUuid = "25000000-0000-0000-0000-000000000002";
+    const aliceUuid = "e2500000-0000-0000-0000-000000000001";
+    const acmeUuid = "e2500000-0000-0000-0000-000000000002";
+    const oldEdgeUuid = "f2500000-0000-0000-0000-000000000001";
+    const validAt = "2026-04-01T00:00:00.000Z";
+
+    await seedEpisodeRow(testEnv.DB, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      episodeUuid: oldEpisodeUuid,
+      content: "Alice works at Acme.",
+      referenceTime: validAt,
+    });
+    await seedEpisodeRow(testEnv.DB, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      episodeUuid: newEpisodeUuid,
+      content: "Correction: Alice works at Acme part time.",
+      referenceTime: validAt,
+    });
+    await seedEntityRow(testEnv.DB, vectorize, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      uuid: aliceUuid,
+      name: "Alice",
+    });
+    await seedEntityRow(testEnv.DB, vectorize, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      uuid: acmeUuid,
+      name: "Acme",
+    });
+    await seedEdgeRow(testEnv.DB, vectorize, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      uuid: oldEdgeUuid,
+      sourceUuid: aliceUuid,
+      targetUuid: acmeUuid,
+      name: "WORKS_AT",
+      fact: "Alice works at Acme full time",
+      episodeUuid: oldEpisodeUuid,
+      validAt,
+      createdAt: validAt,
+    });
+
+    const { ai, decideYesNoSpy } = makeMockAi({
+      embed: async () => [makeBasisVector(18)],
+      decideYesNo: async () => ({ answer: true, confidence: 0.9, yesProbability: 0.9 }),
+    });
+
+    const result = await resolveAndInvalidateEdgeBatch(
+      {
+        db: testEnv.DB,
+        vectorize,
+        embedding: ai.embedding,
+        decision: ai.decision,
+      },
+      {
+        tenantId: "tenant-a",
+        groupId: "main",
+        episodeUuid: newEpisodeUuid,
+        referenceTime: validAt,
+        nowIso: NOW_ISO,
+        nameToUuid: {
+          alice: aliceUuid,
+          acme: acmeUuid,
+        },
+        facts: [
+          {
+            source_entity_name: "Alice",
+            target_entity_name: "Acme",
+            name: "WORKS_AT",
+            fact: "Alice works at Acme part time",
+            valid_at: validAt,
+          },
+        ],
+      },
+    );
+
+    expect(decideYesNoSpy).toHaveBeenCalledTimes(1);
+    expect(result.invalidatedUuids).toEqual([oldEdgeUuid]);
+
+    const oldEdge = await testEnv.DB.prepare(
+      "SELECT valid_at, invalid_at, expired_at FROM edges WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind("tenant-a", oldEdgeUuid)
+      .first<Pick<EdgeRecord, "valid_at" | "invalid_at" | "expired_at">>();
+    expect(oldEdge?.valid_at).toBe(validAt);
+    expect(oldEdge?.invalid_at).toBe(validAt);
+    expect(oldEdge?.expired_at).toBe(NOW_ISO);
+
+    const newEdge = await testEnv.DB.prepare(
+      "SELECT valid_at, invalid_at, expired_at FROM edges WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind("tenant-a", result.edgeUuids[0])
+      .first<Pick<EdgeRecord, "valid_at" | "invalid_at" | "expired_at">>();
+    expect(newEdge?.valid_at).toBe(validAt);
+    expect(newEdge?.invalid_at).toBeNull();
+    expect(newEdge?.expired_at).toBeNull();
+  });
+
   it("handles out-of-order history (new.valid_at < existing.valid_at) by pre-closing the historical edge and keeping the newer edge active", async () => {
     const newerEpisodeUuid = "30000000-0000-0000-0000-000000000001";
     const olderEpisodeUuid = "30000000-0000-0000-0000-000000000002";
@@ -491,6 +594,106 @@ describe("src/workflows/add-episode + src/graph/edge-invalidation: edge invalida
     expect(Date.parse(historicalEdge?.invalid_at ?? "")).toBeGreaterThanOrEqual(
       Date.parse(historicalEdge?.valid_at ?? ""),
     );
+  });
+
+  it.fails("invalidates a contradictory active edge inserted earlier in the same batch across different entity pairs", async () => {
+    const episodeUuid = "35000000-0000-0000-0000-000000000001";
+    const aliceUuid = "e3500000-0000-0000-0000-000000000001";
+    const acmeUuid = "e3500000-0000-0000-0000-000000000002";
+    const globexUuid = "e3500000-0000-0000-0000-000000000003";
+    const firstValidAt = "2026-01-10T00:00:00.000Z";
+    const secondValidAt = "2026-06-15T00:00:00.000Z";
+
+    await seedEpisodeRow(testEnv.DB, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      episodeUuid,
+      content: "Alice left Acme and joined Globex.",
+      referenceTime: secondValidAt,
+    });
+    await seedEntityRow(testEnv.DB, vectorize, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      uuid: aliceUuid,
+      name: "Alice",
+    });
+    await seedEntityRow(testEnv.DB, vectorize, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      uuid: acmeUuid,
+      name: "Acme",
+    });
+    await seedEntityRow(testEnv.DB, vectorize, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      uuid: globexUuid,
+      name: "Globex",
+    });
+
+    const sharedFactVector = makeBasisVector(33);
+    const { ai, decideYesNoSpy } = makeMockAi({
+      embed: async (texts) => texts.map(() => sharedFactVector),
+      decideYesNo: async () => ({ answer: true, confidence: 0.95, yesProbability: 0.95 }),
+    });
+
+    const result = await resolveAndInvalidateEdgeBatch(
+      {
+        db: testEnv.DB,
+        vectorize,
+        embedding: ai.embedding,
+        decision: ai.decision,
+      },
+      {
+        tenantId: "tenant-a",
+        groupId: "main",
+        episodeUuid,
+        referenceTime: secondValidAt,
+        nowIso: NOW_ISO,
+        nameToUuid: {
+          alice: aliceUuid,
+          acme: acmeUuid,
+          globex: globexUuid,
+        },
+        facts: [
+          {
+            source_entity_name: "Alice",
+            target_entity_name: "Acme",
+            name: "WORKS_AT",
+            fact: "Alice works at Acme",
+            valid_at: firstValidAt,
+          },
+          {
+            source_entity_name: "Alice",
+            target_entity_name: "Globex",
+            name: "WORKS_AT",
+            fact: "Alice works at Globex",
+            valid_at: secondValidAt,
+          },
+        ],
+      },
+    );
+
+    expect(decideYesNoSpy).toHaveBeenCalledTimes(1);
+    expect(result.edgeUuids).toHaveLength(2);
+    expect(result.invalidatedUuids).toEqual([result.edgeUuids[0]]);
+
+    const firstEdge = await testEnv.DB.prepare(
+      "SELECT valid_at, invalid_at, expired_at FROM edges WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind("tenant-a", result.edgeUuids[0])
+      .first<Pick<EdgeRecord, "valid_at" | "invalid_at" | "expired_at">>();
+    expect(firstEdge?.valid_at).toBe(firstValidAt);
+    expect(firstEdge?.invalid_at).toBe(secondValidAt);
+    expect(firstEdge?.expired_at).toBe(NOW_ISO);
+
+    const secondEdge = await testEnv.DB.prepare(
+      "SELECT valid_at, invalid_at, expired_at FROM edges WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind("tenant-a", result.edgeUuids[1])
+      .first<Pick<EdgeRecord, "valid_at" | "invalid_at" | "expired_at">>();
+    expect(secondEdge?.valid_at).toBe(secondValidAt);
+    expect(secondEdge?.invalid_at).toBeNull();
+    expect(secondEdge?.expired_at).toBeNull();
   });
 
   it("auto-resolves/creates missing fact entities (Audit #9) without FK failure and chunks > 10 facts in workflow", async () => {
