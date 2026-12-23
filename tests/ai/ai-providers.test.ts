@@ -726,7 +726,7 @@ describe("src/ai/decisions: DecisionProvider adapters (jev, workers-ai, gemini, 
       };
       // Enforce exact CreateDecisionRequest top-level keys (blocks Jev 'state' regression)
       expect(Object.keys(body).sort()).toEqual(["input", "model", "questions"]);
-      expect(body.model).toBe("gemini-decision-1");
+      expect(body.model).toBe("gemini-decision-2");
       expect(body.input).toBe("x");
       expect("state" in body).toBe(false);
 
@@ -787,6 +787,32 @@ describe("src/ai/decisions: DecisionProvider adapters (jev, workers-ai, gemini, 
       confidence: 0.81,
       probabilities: { a: 0.19, b: 0.81 },
     });
+  });
+
+  it("accepts exact 0 and 1 noul probabilities from gemini-decision-2", async () => {
+    const scores = [0, 1];
+    let call = 0;
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      const score = scores[call++];
+      return new Response(
+        JSON.stringify({
+          answers: { q: { type: "noul", noul: score, confidence: 1 } },
+        }),
+        { status: 200 },
+      );
+    });
+
+    const bundle = resolveAIProviders(makeTestEnv(), {
+      decisionProvider: "gemini",
+      fetchImpl: fetchMock,
+    });
+
+    await expect(
+      bundle.decision.decideYesNo({ input: "x", instructions: "Check false" }),
+    ).resolves.toEqual({ answer: false, yesProbability: 0, confidence: 1 });
+    await expect(
+      bundle.decision.decideYesNo({ input: "x", instructions: "Check true" }),
+    ).resolves.toEqual({ answer: true, yesProbability: 1, confidence: 1 });
   });
 
   it("propagates Gemini /v1beta/decisions HTTP 400 schema rejections as AIProviderError", async () => {
