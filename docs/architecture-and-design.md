@@ -88,7 +88,7 @@ Out-of-order historical episodes are inserted safely: if an incoming fact has an
 
 ### Multi-Tenant & Group Isolation
 - Every D1 table and query is strictly scoped by `tenant_id` (derived from the authenticated API key) and `group_id` (canonical lowercase slug `^[a-z0-9_][a-z0-9._-]{0,63}$`).
-- Vectorize IDs use a fixed 51-byte deterministic format: `<sha256_16hex(tenant_id)>:<kind>:<uuid_32hex>` with string metadata indexes on `tenant_id`, `group_id`, and `kind`.
+- Vectorize IDs use a fixed 51-byte deterministic format: `<sha256_16hex(tenant_id)>:<kind>:<uuid_32hex>` with string metadata indexes on `tenant_id`, `group_id`, and `kind`. Canonical lowercase hyphenated UUIDs embed their 32 hex digits directly; every other exact record UUID string uses the first 32 hex characters of `sha256(uuid)`, so UUID formatting variants no longer share the same Vectorize ID. Legacy pre-canonical vector IDs are removed during upsert/delete when their stored metadata belongs to the same record.
 - Once a tenant registers at least one group via `register_group` or `POST /v1/groups`, writes to unregistered `group_id`s fail fast with `400 unknown_group` and return the valid registered list so agents can self-correct.
 
 ---

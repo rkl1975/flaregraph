@@ -578,4 +578,72 @@ describe("src/routes + src/services: group isolation, admin import & key-scoping
       expect(manyKeyRes.res.status).toBe(400);
     }
   });
+
+  it("keeps semantic search isolated when entity UUID spellings differ only by UUID formatting", async () => {
+    h.setAiOverrides({
+      embedding: {
+        providerName: "mock",
+        model: "uniform-768",
+        embed: async (texts: string[]) => texts.map(() => makeBasisVector(0)),
+      },
+    });
+
+    const { mint } = await setupTenant(h);
+    const writerSecret = await mint(["read", "write"], ["secret"]);
+    const writerPublic = await mint(["read", "write"], ["public"]);
+
+    const secretUuid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const publicAliasUuid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+
+    const tripletBody = (
+      groupId: string,
+      sourceUuid: string,
+      sourceName: string,
+      suffix: string,
+    ) => ({
+      group_id: groupId,
+      source_entity: {
+        uuid: sourceUuid,
+        name: sourceName,
+        summary: `${sourceName} summary`,
+      },
+      target_entity: {
+        uuid: `target-${suffix}`,
+        name: `Target ${suffix}`,
+        summary: `Target ${suffix} summary`,
+      },
+      edge: {
+        uuid: `edge-${suffix}`,
+        name: "LINKS",
+        fact: `${sourceName} links Target ${suffix}`,
+      },
+    });
+
+    const secretWrite = await req(h, "/v1/triplets", {
+      method: "POST",
+      token: writerSecret.rawKey,
+      body: tripletBody("secret", secretUuid, "SecretCollisionEntity", "secret"),
+    });
+    expect(secretWrite.res.status).toBe(200);
+
+    const publicWrite = await req(h, "/v1/triplets", {
+      method: "POST",
+      token: writerPublic.rawKey,
+      body: tripletBody("public", publicAliasUuid, "PublicCollisionEntity", "public"),
+    });
+    expect(publicWrite.res.status).toBe(200);
+
+    const search = await req<{ nodes: Array<{ uuid: string }> }>(h, "/v1/search/nodes", {
+      method: "POST",
+      token: writerSecret.rawKey,
+      body: {
+        query: "zxqvbnm",
+        group_ids: ["secret"],
+        max_nodes: 10,
+      },
+    });
+
+    expect(search.res.status).toBe(200);
+    expect(search.data.nodes.map((node) => node.uuid)).toContain(secretUuid);
+  });
 });
