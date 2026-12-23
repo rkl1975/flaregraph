@@ -41,6 +41,24 @@ function compareLex(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+function compareDateTimeStrings(a: string, b: string): number {
+  const aMs = Date.parse(a);
+  const bMs = Date.parse(b);
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+    return aMs - bMs;
+  }
+  return compareLex(a, b);
+}
+
+function sortSagaEpisodesChronologically(episodes: SagaEpisodeRow[]): void {
+  episodes.sort(
+    (a, b) =>
+      compareDateTimeStrings(a.reference_time, b.reference_time) ||
+      compareDateTimeStrings(a.created_at, b.created_at) ||
+      compareLex(a.uuid, b.uuid),
+  );
+}
+
 function parseEpisodeUuids(raw: string): string[] {
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -97,7 +115,9 @@ async function loadChronologicalEpisodes(
       )
       .bind(tenantId, groupId, sagaName)
       .all<SagaEpisodeRow>();
-    return res.results;
+    const loaded = [...res.results];
+    sortSagaEpisodesChronologically(loaded);
+    return loaded;
   }
 
   const loaded: SagaEpisodeRow[] = [];
@@ -117,12 +137,7 @@ async function loadChronologicalEpisodes(
     loaded.push(...res.results);
   }
 
-  loaded.sort(
-    (a, b) =>
-      compareLex(a.reference_time, b.reference_time) ||
-      compareLex(a.created_at, b.created_at) ||
-      compareLex(a.uuid, b.uuid),
-  );
+  sortSagaEpisodesChronologically(loaded);
   return loaded;
 }
 
