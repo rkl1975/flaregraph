@@ -3,6 +3,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { ExtractStructuredParams } from "../../src/ai/extraction";
 import type { AppEnv } from "../../src/types/env";
 import { runAddEpisodePipeline } from "../../src/workflows/add-episode";
+import { createMockEmbeddingProvider } from "../helpers/ai";
 import { createTestHarness, restRequest } from "../helpers/app";
 import {
   DEFAULT_TEST_NOW_ISO,
@@ -10,15 +11,17 @@ import {
   ensureTestMigrations,
   resetAllTables,
 } from "../helpers/db";
-import { makeBasisVector } from "../helpers/vectors";
+import { MockVectorize } from "../helpers/mock-vectorize";
+import { makeBasisVector, makeDeterministicVector } from "../helpers/vectors";
 import { createRecordingStep } from "../helpers/workflows";
 
 const baseEnv = env as unknown as AppEnv;
 
-function createRegressionHarness() {
+function createRegressionHarness(vectorize?: MockVectorize) {
   return createTestHarness({
     baseEnv,
     nowMs: DEFAULT_TEST_NOW_MS,
+    vectorize,
     ai: {
       embedding: {
         providerName: "mock",
@@ -265,6 +268,99 @@ describe("src/routes + src/services: group isolation, admin import & key-scoping
       body: { scopes: ["read"], allowed_group_ids: ["public"] },
     });
     expect(escalateDenyAll.res.status).toBe(403);
+  });
+
+  it("does not commit admin import changes when Vectorize upsert fails, allowing a retry to re-embed", async () => {
+    const vectorize = new MockVectorize({
+      indexedMetadataKeys: ["tenant_id", "group_id", "kind"],
+    });
+    const originalUpsert = vectorize.upsert.bind(vectorize);
+    let failVectorUpserts = false;
+    vectorize.upsert = async (vectors) => {
+      if (failVectorUpserts) {
+        throw new Error("injected vectorize failure");
+      }
+      return originalUpsert(vectors);
+    };
+    h = createRegressionHarness(vectorize);
+    h.setAiOverrides({ embedding: createMockEmbeddingProvider() });
+
+    const { tenantId, mint } = await setupTenant(h);
+    const adminKey = await mint(["read", "write", "admin"], null);
+    const entityUuid = "33333333-3333-4333-8333-000000000001";
+    const entityName = "VectorPersistenceEntity";
+    const originalSummary = "original import summary";
+    const updatedSummary = "updated import summary";
+    const importEntity = (summary: string) => ({
+      entities: [
+        {
+          uuid: entityUuid,
+          group_id: "main",
+          name: entityName,
+          summary,
+        },
+      ],
+    });
+
+    const initial = await req(h, "/v1/admin/import", {
+      method: "POST",
+      token: adminKey.rawKey,
+      body: importEntity(originalSummary),
+    });
+    expect(initial.res.status).toBe(200);
+
+    failVectorUpserts = true;
+    const failedUpdate = await req(h, "/v1/admin/import", {
+      method: "POST",
+      token: adminKey.rawKey,
+      body: importEntity(updatedSummary),
+    });
+    const rowAfterFailure = await baseEnv.DB.prepare(
+      "SELECT summary FROM entities WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind(tenantId, entityUuid)
+      .first<{ summary: string }>();
+
+    failVectorUpserts = false;
+    const retry = await req<{ embedded_count: number; vector_count: number }>(
+      h,
+      "/v1/admin/import",
+      {
+        method: "POST",
+        token: adminKey.rawKey,
+        body: importEntity(updatedSummary),
+      },
+    );
+
+    const updatedVector = makeDeterministicVector(`${entityName}\n${updatedSummary}`);
+    const matches = await vectorize.query(updatedVector, {
+      topK: 5,
+      filter: { tenant_id: tenantId, kind: "entity" },
+      returnMetadata: "all",
+      returnValues: true,
+    });
+    const match = matches.matches.find((item) => item.metadata?.uuid === entityUuid);
+    const actualValues = match?.values === undefined ? undefined : Array.from(match.values);
+    const vectorMatchesUpdated =
+      actualValues !== undefined &&
+      actualValues.length === updatedVector.length &&
+      actualValues.every((value, index) => value === updatedVector[index]);
+
+    expect({
+      failedStatus: failedUpdate.res.status,
+      summaryAfterFailure: rowAfterFailure?.summary,
+      retryStatus: retry.res.status,
+      retryEmbeddedCount: retry.data.embedded_count,
+      retryVectorCount: retry.data.vector_count,
+      vectorMatchesUpdated,
+    }).toEqual({
+      failedStatus: 500,
+      summaryAfterFailure: originalSummary,
+      retryStatus: 200,
+      retryEmbeddedCount: 1,
+      retryVectorCount: 1,
+      vectorMatchesUpdated: true,
+    });
   });
 
   it("returns 400 (not 500) on POST /v1/admin/import when FK references do not exist", async () => {
