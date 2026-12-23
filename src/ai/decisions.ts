@@ -289,7 +289,7 @@ export function createGeminiDecisionProvider(
   env: AppEnv,
   options?: DecisionProviderOptions,
 ): DecisionProvider {
-  const model = env.GEMINI_DECISION_MODEL || "gemini-decision-1";
+  const model = env.GEMINI_DECISION_MODEL || "gemini-decision-2";
   const providerName = "gemini";
   const fetchImpl = options?.fetchImpl ?? fetch;
   const allowlistedHosts = options?.allowlistedHosts ?? buildAllowedAiHosts(env);
