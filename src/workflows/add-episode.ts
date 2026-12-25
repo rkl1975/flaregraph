@@ -10,12 +10,8 @@ import {
   EDGE_RESOLUTION_BATCH_SIZE,
   resolveAndInvalidateEdgeBatch,
 } from "../graph/edge-invalidation";
-import {
-  ENTITY_RESOLUTION_BATCH_SIZE,
-  type EpisodeExtraction,
-  EpisodeExtractionSchema,
-  resolveEntityBatch,
-} from "../graph/entity-resolution";
+import { ENTITY_RESOLUTION_BATCH_SIZE, resolveEntityBatch } from "../graph/entity-resolution";
+import { type EpisodeExtraction, EpisodeExtractionSchema } from "../graph/extraction-schema";
 import { chunkArray, parseJsonStringArray } from "../lib/collections";
 import { sha256Hex } from "../lib/crypto";
 import { createLogger } from "../observability/logger";

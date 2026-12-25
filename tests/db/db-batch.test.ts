@@ -15,8 +15,7 @@ import type {
   SagaRecord,
   TenantRecord,
 } from "../../src/db/types";
-import { normalizeEntityName } from "../../src/graph/entity-resolution";
-import { normalizeEntityName as tripletsNormalizeEntityName } from "../../src/graph/triplets";
+import { normalizeEntityName } from "../../src/graph/text";
 import { chunkArray } from "../../src/lib/collections";
 import type { EntityRecord as FtsEntityRecord } from "../../src/search/fts";
 import type {
@@ -66,10 +65,9 @@ describe("src/db/batch helpers", () => {
   });
 });
 
-describe("src/graph/entity-resolution: normalizeEntityName deduplication", () => {
-  it("shares the exact canonical function between entity-resolution and triplets", () => {
-    expect(tripletsNormalizeEntityName).toBe(normalizeEntityName);
-    expect(tripletsNormalizeEntityName("  Alice\t\nSmith  ")).toBe("alice smith");
+describe("src/graph/text: normalizeEntityName", () => {
+  it("normalizes whitespace and casing deterministically", () => {
+    expect(normalizeEntityName("  Alice\t\nSmith  ")).toBe("alice smith");
   });
 });
 

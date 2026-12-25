@@ -4,11 +4,10 @@ import { AuthError } from "../../src/auth/types";
 import { revokeApiKey } from "../../src/db/api-keys";
 import { listIngestionDlq } from "../../src/db/dlq";
 import {
-  computeEntityTextSha256,
   ENTITY_RESOLUTION_BATCH_SIZE,
-  normalizeEntityName,
   resolveEntityBatch,
 } from "../../src/graph/entity-resolution";
+import { computeEntityTextSha256, normalizeEntityName } from "../../src/graph/text";
 import type { AppEnv } from "../../src/types/env";
 import type { AddEpisodeParams } from "../../src/types/workflows";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";

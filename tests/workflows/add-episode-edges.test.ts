@@ -3,10 +3,10 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { claimDlqEntryForReplay, listIngestionDlq, recordIngestionDlq } from "../../src/db/dlq";
 import type { EdgeRecord } from "../../src/db/types";
 import {
-  computeEdgeTextSha256,
   EDGE_RESOLUTION_BATCH_SIZE,
   resolveAndInvalidateEdgeBatch,
 } from "../../src/graph/edge-invalidation";
+import { computeEdgeTextSha256 } from "../../src/graph/text";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
 import { VECTOR_DIMENSIONS } from "../../src/vector/constants";
 import { runAddEpisodePipeline } from "../../src/workflows/add-episode";

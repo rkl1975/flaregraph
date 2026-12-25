@@ -35,9 +35,9 @@ npm run deploy:local    # Deploy Worker using gitignored wrangler.local.jsonc
 - `src/config/`: Typed environment, feature-flag (`isFeatureFlagEnabled`), and numeric config parsers (`env.ts`).
 - `src/observability/`: Structured JSON logger (`logger.ts`) and deterministic secret redaction (`redact.ts`).
 - `src/workflows/`: Durable Workflows (`add-episode.ts`, `build-communities.ts`, `reembed-graph.ts`), queue consumer (`ingest-queue.ts`), and cron scheduler (`scheduled-communities.ts`).
-- `src/graph/`: Entity resolution, bi-temporal edge invalidation, triplets, and sagas.
-- `src/search/`: Hybrid RRF search (`hybrid.ts`), FTS5 sanitizer (`fts.ts`), iterative level-wise BFS traversal with global deduplication (`traversal.ts`), and BGE/MMR reranking (`rerank.ts`).
-- `src/ai/`: 3-slot pluggable AI adapters (`errors.ts`, `provider.ts`, `extraction.ts`, `embeddings.ts`, `decisions.ts`, `ssrf.ts`; embeddings are strictly 768-dim).
+- `src/graph/`: Extraction schema & text helpers (`extraction-schema.ts`, `text.ts`), entity store & resolution (`entity-store.ts`, `entity-resolution.ts`), bi-temporal edge invalidation (`edge-store.ts`, `fallback-entities.ts`, `edge-candidates.ts`, `edge-invalidation.ts`), triplets (`triplet-validation.ts`, `triplet-store.ts`, `triplets.ts`), and sagas (`sagas.ts`).
+- `src/search/`: Shared search scope/filter/sort helpers (`common.ts`), D1 hydration & BM25 stripping (`hydrate.ts`), hybrid RRF search (`hybrid.ts`), FTS5 sanitizer (`fts.ts`), iterative level-wise BFS traversal with global deduplication (`traversal.ts`), and BGE/MMR reranking (`rerank.ts`).
+- `src/ai/`: 3-slot pluggable AI adapters (`errors.ts`, `provider.ts`, `structured-output.ts`, `extraction.ts` + `extraction/`, `embeddings.ts`, `decisions.ts` + `decisions/`, `ssrf.ts`; embeddings are strictly 768-dim).
 - `src/auth/`: Core auth types (`types.ts`), keyed `HMAC-SHA256` `fg_` API key hashing and verification (`keys.ts`), transport-agnostic scope/auth guards (`scopes.ts`), and Cloudflare Access RS256 JWKS verification (`cloudflare-access.ts`).
 - `src/middleware/`: Layered auth middleware (`auth.ts`), security response headers (`security-headers.ts`), and structured request logging (`logging.ts`).
 - `src/security/`: Two-phase `confirm_token` (`fgct_`, `confirm-token.ts`) and ingest secret/group hygiene (`ingest-hygiene.ts`).
