@@ -22,7 +22,7 @@ If your local Wrangler CLI is logged into multiple Cloudflare accounts, always v
    ```bash
    export CLOUDFLARE_ACCOUNT_ID="<YOUR_CLOUDFLARE_ACCOUNT_ID>"
    ```
-3. Pass `-c wrangler.local.jsonc` to every operational Wrangler command (or use `npm run dev:local` / `npm run deploy:local`). When updating binding types, always run `npm run types` (so you do not regenerate the 17k-line runtime types file).
+3. Pass `-c wrangler.local.jsonc` to every operational Wrangler command (or use `npm run deploy:local`). Offline verification uses `npm run verify` / `npm test`. Because `npm run dev:local` passes `--env=""` (targeting production `flaregraph-vec`), interactive remote `wrangler dev` MUST target `--env staging` (`flaregraph-vec-staging`) or a dedicated dev index, never `--env=""` production `flaregraph-vec`. When updating binding types, always run `npm run types` (so you do not regenerate the 17k-line runtime types file).
 
 ### Shared-Account Staging vs. Production Token Blast Radius
 

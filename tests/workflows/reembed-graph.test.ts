@@ -1,12 +1,12 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { sha256Hex } from "../../src/auth/keys";
+import { AuthError, sha256Hex } from "../../src/auth/keys";
 import { createApp } from "../../src/index";
 import { reembedGraphService, resolveServiceDeps } from "../../src/services/graphiti";
 import type { AppEnv } from "../../src/types/env";
 import type { ReembedGraphParams } from "../../src/types/workflows";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
-import { runReembedGraphPipeline } from "../../src/workflows/reembed-graph";
+import { ReembedGraphWorkflow, runReembedGraphPipeline } from "../../src/workflows/reembed-graph";
 import { createMockEmbeddingProvider } from "../helpers/ai";
 import { makeApiKeyAuth } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
@@ -234,5 +234,56 @@ describe("src/workflows/reembed-graph: feature-flagged bulk re-embedding Workflo
     expect(res.entitiesReembedded).toBe(55);
     expect(stepNames).toContain("reembed-entities-batch-1");
     expect(stepNames).toContain("reembed-entities-batch-2");
+  });
+
+  it("fails closed with AuthError(503, server_misconfigured) before getTenantById when DB or VECTORIZE is missing even with TEST_MIGRATIONS", async () => {
+    const { step } = createRecordingStep();
+    const event = {
+      payload: { tenantId: "nonexistent-tenant", groupId: "main" },
+      timestamp: new Date("2026-12-06T00:00:00.000Z"),
+      instanceId: "reembed-missing-binding",
+      workflowName: "reembed-graph-workflow",
+    };
+
+    expect(testEnv.TEST_MIGRATIONS).toBeDefined();
+
+    const missingDbWorkflow = Object.assign(
+      Object.create(ReembedGraphWorkflow.prototype) as ReembedGraphWorkflow,
+      {
+        env: {
+          ...testEnv,
+          DB: undefined as unknown as D1Database,
+          VECTORIZE: new MockVectorize(),
+        } as unknown as AppEnv,
+      },
+    );
+    await expect(
+      missingDbWorkflow.run(event, step as unknown as import("cloudflare:workers").WorkflowStep),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof AuthError &&
+        error.status === 503 &&
+        error.code === "server_misconfigured" &&
+        error.message === "DB binding is not configured",
+    );
+
+    const missingVecWorkflow = Object.assign(
+      Object.create(ReembedGraphWorkflow.prototype) as ReembedGraphWorkflow,
+      {
+        env: {
+          ...testEnv,
+          VECTORIZE: undefined as unknown as VectorizeIndex,
+        } as unknown as AppEnv,
+      },
+    );
+    await expect(
+      missingVecWorkflow.run(event, step as unknown as import("cloudflare:workers").WorkflowStep),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof AuthError &&
+        error.status === 503 &&
+        error.code === "server_misconfigured" &&
+        error.message === "VECTORIZE binding is not configured",
+    );
   });
 });

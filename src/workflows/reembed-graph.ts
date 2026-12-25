@@ -1,14 +1,13 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 import type { EmbeddingProvider } from "../ai/embeddings";
 import { resolveAIProviders } from "../ai/provider";
-import { assertUtf8MaxBytes, MAX_IDENTIFIER_BYTES, sha256Hex } from "../auth/keys";
+import { AuthError, assertUtf8MaxBytes, MAX_IDENTIFIER_BYTES, sha256Hex } from "../auth/keys";
 import { runD1Batches } from "../db/batch";
 import { getTenantById } from "../db/tenants";
 import { createLogger } from "../observability/logger";
 import type { AppEnv } from "../types/env";
 import type { ReembedGraphParams, WorkflowStepLike } from "../types/workflows";
 import { TenantVectorizeClient, type VectorUpsertRecord } from "../vector/client";
-import { getSharedMockVectorize, resolveVectorizeBinding } from "../vector/mock";
 
 export const REEMBED_BATCH_SIZE = 50;
 const MAX_REEMBED_BATCHES_PER_KIND = 500;
@@ -297,6 +296,13 @@ export class ReembedGraphWorkflow extends WorkflowEntrypoint<AppEnv, ReembedGrap
     });
     logger.info("reembed_workflow_started", {});
 
+    if (!this.env.DB) {
+      throw new AuthError(503, "server_misconfigured", "DB binding is not configured");
+    }
+    if (!this.env.VECTORIZE) {
+      throw new AuthError(503, "server_misconfigured", "VECTORIZE binding is not configured");
+    }
+
     const tenant = await getTenantById(this.env.DB, event.payload.tenantId);
     if (!tenant) {
       logger.warn("reembed_workflow_tenant_missing", {});
@@ -310,17 +316,8 @@ export class ReembedGraphWorkflow extends WorkflowEntrypoint<AppEnv, ReembedGrap
       };
     }
 
-    if (!this.env.VECTORIZE && !this.env.TEST_MIGRATIONS) {
-      throw new Error("VECTORIZE binding is not configured");
-    }
-
     const ai = resolveAIProviders(this.env, { tenant });
-    const vectorize = new TenantVectorizeClient(
-      resolveVectorizeBinding({
-        binding: this.env.VECTORIZE,
-        fallbackMock: getSharedMockVectorize(),
-      }),
-    );
+    const vectorize = new TenantVectorizeClient(this.env.VECTORIZE);
 
     const result = await runReembedGraphPipeline(
       {

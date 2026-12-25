@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { generateApiKey } from "../../src/auth/keys";
+import { AuthError, generateApiKey } from "../../src/auth/keys";
 import { insertApiKey } from "../../src/db/tenants";
 import { createApp } from "../../src/index";
 import { createJwksCache, verifyCloudflareAccessJwt } from "../../src/middleware/auth";
@@ -30,15 +30,40 @@ describe("src/security + src/middleware/auth: pre-deploy security hardening", ()
     await resetAllTables(testEnv.DB);
   });
 
-  it("fails closed with 503 when VECTORIZE is missing outside test mode", () => {
-    const prodLikeEnv = {
+  it("fails closed with AuthError(503, server_misconfigured) when DB or VECTORIZE is missing even with TEST_MIGRATIONS", () => {
+    const missingVectorizeEnv = {
       ...testEnv,
       VECTORIZE: undefined as unknown as VectorizeIndex,
-      TEST_MIGRATIONS: undefined,
     };
-    expect(() => resolveServiceDeps(prodLikeEnv)).toThrowError(
-      /VECTORIZE binding is not configured/,
-    );
+    expect(missingVectorizeEnv.TEST_MIGRATIONS).toBeDefined();
+    expect(() => resolveServiceDeps(missingVectorizeEnv)).toThrow(AuthError);
+    try {
+      resolveServiceDeps(missingVectorizeEnv);
+    } catch (error) {
+      expect(error).toBeInstanceOf(AuthError);
+      expect(error).toMatchObject({
+        status: 503,
+        code: "server_misconfigured",
+        message: "VECTORIZE binding is not configured",
+      });
+    }
+
+    const missingDbEnv = {
+      ...testEnv,
+      DB: undefined as unknown as D1Database,
+    };
+    expect(missingDbEnv.TEST_MIGRATIONS).toBeDefined();
+    expect(() => resolveServiceDeps(missingDbEnv)).toThrow(AuthError);
+    try {
+      resolveServiceDeps(missingDbEnv);
+    } catch (error) {
+      expect(error).toBeInstanceOf(AuthError);
+      expect(error).toMatchObject({
+        status: 503,
+        code: "server_misconfigured",
+        message: "DB binding is not configured",
+      });
+    }
   });
 
   it("prevents group-restricted admin keys from revoking unrestricted or other-group keys", async () => {
