@@ -23,13 +23,16 @@ max_retries_per_story = 2
 max_fix_attempts = 2
 max_review_rounds = 2
 agent_timeout_minutes = 20
-max_wall_clock_minutes = 90
+max_wall_clock_minutes = 120
 command_timeout_seconds = 900
 
 [guardrails]
 extra_protected_paths = [
   "migrations/CHECKSUMS",
   "scripts/tenant-global-allowlist.txt",
+  "scripts/invariants/**",
+  "scripts/lib/**",
+  "scripts/check-licenses.py",
   ".github/CODEOWNERS",
   ".gitleaksignore",
 ]
