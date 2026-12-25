@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuthError } from "../../src/auth/keys";
+import { AuthError } from "../../src/auth/types";
 import { listIngestionDlq } from "../../src/db/dlq";
 import { ensureTenantExists, revokeApiKey } from "../../src/db/tenants";
 import {

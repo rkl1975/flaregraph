@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { type AuthContext, generateApiKey, verifyApiKey } from "../../src/auth/keys";
+import { generateApiKey, verifyApiKey } from "../../src/auth/keys";
+import type { AuthContext } from "../../src/auth/types";
 import { getEdgeWithGroupCheck, getEpisodeWithGroupCheck } from "../../src/db/tenants";
 import {
   DEFAULT_TEST_NOW_ISO,

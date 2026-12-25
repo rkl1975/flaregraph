@@ -1,5 +1,6 @@
 import type { EmbeddingProvider } from "../ai/embeddings";
-import { type AuthContext, AuthError, resolveReadableGroupIds } from "../auth/keys";
+import { resolveReadableGroupIds } from "../auth/scopes";
+import { type AuthContext, AuthError } from "../auth/types";
 import { type EdgeRecord, resolveTargetTenantId } from "../db/tenants";
 import type { TenantVectorizeClient } from "../vector/client";
 import {

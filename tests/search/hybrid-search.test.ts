@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
-import { AuthError } from "../../src/auth/keys";
+import { AuthError } from "../../src/auth/types";
 import {
   computeRrfScore,
   type HybridSearchFactsParams,

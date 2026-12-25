@@ -1,5 +1,6 @@
 import type { ExtractionProvider } from "../ai/extraction";
-import { type AuthContext, AuthError, assertGroupAllowed } from "../auth/keys";
+import { assertGroupAllowed } from "../auth/scopes";
+import { type AuthContext, AuthError } from "../auth/types";
 import { D1_MAX_IN_PARAMS } from "../db/batch";
 import { resolveTargetTenantId } from "../db/tenants";
 import type { SagaRecord } from "../db/types";

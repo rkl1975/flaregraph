@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuthError } from "../../src/auth/keys";
+import { AuthError } from "../../src/auth/types";
 import { createApp } from "../../src/index";
 import { sha256Hex } from "../../src/lib/crypto";
 import { reembedGraphService, resolveServiceDeps } from "../../src/services/graphiti";

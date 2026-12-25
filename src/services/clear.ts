@@ -1,5 +1,10 @@
-import { assertGroupAllowed, resolveReadableGroupIds } from "../auth/keys";
-import { type AuthContext, AuthError, requireScope } from "../auth/scopes";
+import {
+  type AuthContext,
+  AuthError,
+  assertGroupAllowed,
+  requireScope,
+  resolveReadableGroupIds,
+} from "../auth/scopes";
 import { isFeatureFlagEnabled } from "../config/env";
 import { type ClearGraphInput, ClearGraphSchema, ReembedGraphSchema } from "../schemas/synthesis";
 import type { IssueConfirmTokenResult } from "../security/confirm-token";

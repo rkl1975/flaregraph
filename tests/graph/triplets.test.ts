@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EmbeddingProvider } from "../../src/ai/embeddings";
-import { AuthError } from "../../src/auth/keys";
+import { AuthError } from "../../src/auth/types";
 import { addTriplet, normalizeEntityName } from "../../src/graph/triplets";
 import { sha256Hex } from "../../src/lib/crypto";
 import { searchEdgesFts, searchEntitiesFts } from "../../src/search/fts";
