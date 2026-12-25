@@ -611,11 +611,15 @@ describe("src/workflows/build-communities + src/graph/sagas: BuildCommunitiesWor
           error.message === "DB binding is not configured",
       );
 
+      const prepareSpy = vi.fn(() => {
+        throw new Error("DB.prepare should not be called when VECTORIZE is missing");
+      });
       const missingVecWorkflow = Object.assign(
         Object.create(BuildCommunitiesWorkflow.prototype) as BuildCommunitiesWorkflow,
         {
           env: {
             ...testEnv,
+            DB: { prepare: prepareSpy } as unknown as D1Database,
             VECTORIZE: undefined as unknown as VectorizeIndex,
           } as unknown as AppEnv,
           resolveProviders,
@@ -631,6 +635,7 @@ describe("src/workflows/build-communities + src/graph/sagas: BuildCommunitiesWor
           error.message === "VECTORIZE binding is not configured",
       );
 
+      expect(prepareSpy).not.toHaveBeenCalled();
       expect(resolveProviders).not.toHaveBeenCalled();
     });
 

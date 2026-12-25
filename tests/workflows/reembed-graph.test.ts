@@ -268,11 +268,15 @@ describe("src/workflows/reembed-graph: feature-flagged bulk re-embedding Workflo
         error.message === "DB binding is not configured",
     );
 
+    const prepareSpy = vi.fn(() => {
+      throw new Error("DB.prepare should not be called when VECTORIZE is missing");
+    });
     const missingVecWorkflow = Object.assign(
       Object.create(ReembedGraphWorkflow.prototype) as ReembedGraphWorkflow,
       {
         env: {
           ...testEnv,
+          DB: { prepare: prepareSpy } as unknown as D1Database,
           VECTORIZE: undefined as unknown as VectorizeIndex,
         } as unknown as AppEnv,
       },
@@ -286,5 +290,6 @@ describe("src/workflows/reembed-graph: feature-flagged bulk re-embedding Workflo
         error.code === "server_misconfigured" &&
         error.message === "VECTORIZE binding is not configured",
     );
+    expect(prepareSpy).not.toHaveBeenCalled();
   });
 });

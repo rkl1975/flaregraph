@@ -29,13 +29,13 @@ export interface VerifiedAccessClaims {
   email?: string;
 }
 
-export interface AccessJwk extends JsonWebKey {
+interface AccessJwk extends JsonWebKey {
   kid?: string;
   alg?: string;
   use?: string;
 }
 
-export interface CachedJwks {
+interface CachedJwks {
   keys: AccessJwk[];
   fetchedAtMs: number;
 }

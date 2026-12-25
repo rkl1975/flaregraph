@@ -155,16 +155,33 @@ function tryScanRegexLiteral(source: string, start: number): number | null {
   return null;
 }
 
-function stripSource(source: string, preserveStrings: boolean): string {
+type StripMode = "preserve-strings" | "strip-strings" | "placeholder-strings";
+
+interface StripResult {
+  code: string;
+  literals: string[];
+}
+
+interface TemplateFrame {
+  hasInterpolation: boolean;
+  buffer: string;
+}
+
+function stripSourceWithMode(source: string, mode: StripMode): StripResult {
+  const preserveStrings = mode === "preserve-strings";
+  const placeholderStrings = mode === "placeholder-strings";
+  const literals: string[] = [];
   let out = "";
   let i = 0;
   const len = source.length;
   let canStartRegex = true;
   let lastKeyword = "";
   let afterDot = false;
+  let sawLineTerminator = false;
   let inTemplate = false;
   const parenIsControlStack: boolean[] = [];
   const templateBraceDepths: number[] = [];
+  const templateFrames: TemplateFrame[] = [];
 
   while (i < len) {
     const ch = source[i] ?? "";
@@ -175,31 +192,64 @@ function stripSource(source: string, preserveStrings: boolean): string {
       if (ch === "\\" && i + 1 < len) {
         if (preserveStrings) {
           out += ch + next;
+        } else if (placeholderStrings) {
+          const top = templateFrames[templateFrames.length - 1];
+          if (top && !top.hasInterpolation) {
+            top.buffer += ch + next;
+          }
         }
         i += 2;
         continue;
       }
       if (ch === "`") {
-        out += ch;
+        if (placeholderStrings) {
+          const frame = templateFrames.pop();
+          if (frame && !frame.hasInterpolation) {
+            const idx = literals.length;
+            literals.push(frame.buffer);
+            out += `\`__TPL_${idx}__\``;
+          } else {
+            out += ch;
+          }
+        } else {
+          out += ch;
+        }
         inTemplate = false;
         canStartRegex = false;
         lastKeyword = "";
         afterDot = false;
+        sawLineTerminator = false;
         i += 1;
         continue;
       }
       if (ch === "$" && next === "{") {
-        out += "${";
+        if (placeholderStrings) {
+          const top = templateFrames[templateFrames.length - 1];
+          if (top && !top.hasInterpolation) {
+            top.hasInterpolation = true;
+            out += "`${";
+          } else {
+            out += "${";
+          }
+        } else {
+          out += "${";
+        }
         inTemplate = false;
         templateBraceDepths.push(0);
         canStartRegex = true;
         lastKeyword = "";
         afterDot = false;
+        sawLineTerminator = false;
         i += 2;
         continue;
       }
       if (preserveStrings) {
         out += ch;
+      } else if (placeholderStrings) {
+        const top = templateFrames[templateFrames.length - 1];
+        if (top && !top.hasInterpolation) {
+          top.buffer += ch;
+        }
       }
       i += 1;
       continue;
@@ -207,8 +257,13 @@ function stripSource(source: string, preserveStrings: boolean): string {
 
     // Template literal start
     if (ch === "`") {
-      out += ch;
+      if (placeholderStrings) {
+        templateFrames.push({ hasInterpolation: false, buffer: "" });
+      } else {
+        out += ch;
+      }
       inTemplate = true;
+      sawLineTerminator = false;
       i += 1;
       continue;
     }
@@ -216,30 +271,45 @@ function stripSource(source: string, preserveStrings: boolean): string {
     // Single- or double-quoted string literals
     if (ch === '"' || ch === "'") {
       const quote = ch;
-      out += quote;
+      let strBuffer = "";
+      if (!placeholderStrings) {
+        out += quote;
+      }
       i += 1;
       while (i < len) {
         const cur = source[i] ?? "";
         if (cur === "\\" && i + 1 < len) {
+          const escaped = cur + (source[i + 1] ?? "");
           if (preserveStrings) {
-            out += cur + (source[i + 1] ?? "");
+            out += escaped;
+          } else if (placeholderStrings) {
+            strBuffer += escaped;
           }
           i += 2;
           continue;
         }
         if (cur === quote) {
-          out += quote;
+          if (placeholderStrings) {
+            const idx = literals.length;
+            literals.push(strBuffer);
+            out += `"__STR_${idx}__"`;
+          } else {
+            out += quote;
+          }
           i += 1;
           break;
         }
         if (preserveStrings) {
           out += cur;
+        } else if (placeholderStrings) {
+          strBuffer += cur;
         }
         i += 1;
       }
       canStartRegex = false;
       lastKeyword = "";
       afterDot = false;
+      sawLineTerminator = false;
       continue;
     }
 
@@ -252,14 +322,22 @@ function stripSource(source: string, preserveStrings: boolean): string {
       continue;
     }
 
-    // Block comment
+    // Block comment: preserve token separation with a space when no newline is emitted
     if (ch === "/" && next === "*") {
       i += 2;
+      let hadNewline = false;
       while (i < len && !(source[i] === "*" && source[i + 1] === "/")) {
         if (source[i] === "\n") {
           out += "\n";
+          hadNewline = true;
+          sawLineTerminator = true;
+        } else if (source[i] === "\r") {
+          sawLineTerminator = true;
         }
         i += 1;
+      }
+      if (!hadNewline) {
+        out += " ";
       }
       i += 2;
       continue;
@@ -274,12 +352,16 @@ function stripSource(source: string, preserveStrings: boolean): string {
         canStartRegex = false;
         lastKeyword = "";
         afterDot = false;
+        sawLineTerminator = false;
         continue;
       }
     }
 
     // Whitespace preserves token-preceding regex context
     if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v") {
+      if (ch === "\n" || ch === "\r") {
+        sawLineTerminator = true;
+      }
       out += ch;
       i += 1;
       continue;
@@ -301,6 +383,7 @@ function stripSource(source: string, preserveStrings: boolean): string {
         canStartRegex = REGEX_PREFIX_KEYWORDS.has(word);
         lastKeyword = word;
       }
+      sawLineTerminator = false;
       i = end;
       continue;
     }
@@ -311,6 +394,46 @@ function stripSource(source: string, preserveStrings: boolean): string {
       canStartRegex = false;
       lastKeyword = "";
       afterDot = false;
+      sawLineTerminator = false;
+      i += 1;
+      continue;
+    }
+
+    // Spread/rest operator (`...`) starts an expression, unlike member access (`.`)
+    if (ch === "." && next === "." && source[i + 2] === ".") {
+      out += "...";
+      canStartRegex = true;
+      lastKeyword = "";
+      afterDot = false;
+      sawLineTerminator = false;
+      i += 3;
+      continue;
+    }
+
+    // Inequality operators (`!==`, `!=`) precede an expression
+    if (ch === "!" && next === "=") {
+      if (source[i + 2] === "=") {
+        out += "!==";
+        i += 3;
+      } else {
+        out += "!=";
+        i += 2;
+      }
+      canStartRegex = true;
+      lastKeyword = "";
+      afterDot = false;
+      sawLineTerminator = false;
+      continue;
+    }
+
+    // TypeScript postfix non-null assertion (`expr!`) preserves value context (not regex prefix);
+    // prefix logical NOT (`!expr`, including after a line terminator) allows a regex literal.
+    if (ch === "!") {
+      out += ch;
+      canStartRegex = canStartRegex || sawLineTerminator;
+      lastKeyword = "";
+      afterDot = false;
+      sawLineTerminator = false;
       i += 1;
       continue;
     }
@@ -320,6 +443,7 @@ function stripSource(source: string, preserveStrings: boolean): string {
       out += ch + next;
       lastKeyword = "";
       afterDot = false;
+      sawLineTerminator = false;
       i += 2;
       continue;
     }
@@ -330,6 +454,7 @@ function stripSource(source: string, preserveStrings: boolean): string {
       canStartRegex = true;
       lastKeyword = "";
       afterDot = false;
+      sawLineTerminator = false;
       i += 1;
       continue;
     }
@@ -339,6 +464,7 @@ function stripSource(source: string, preserveStrings: boolean): string {
       canStartRegex = parenIsControlStack.pop() ?? false;
       lastKeyword = "";
       afterDot = false;
+      sawLineTerminator = false;
       i += 1;
       continue;
     }
@@ -352,6 +478,7 @@ function stripSource(source: string, preserveStrings: boolean): string {
       canStartRegex = true;
       lastKeyword = "";
       afterDot = false;
+      sawLineTerminator = false;
       i += 1;
       continue;
     }
@@ -364,6 +491,7 @@ function stripSource(source: string, preserveStrings: boolean): string {
       ) {
         templateBraceDepths.pop();
         inTemplate = true;
+        sawLineTerminator = false;
         i += 1;
         continue;
       }
@@ -374,6 +502,7 @@ function stripSource(source: string, preserveStrings: boolean): string {
       canStartRegex = true;
       lastKeyword = "";
       afterDot = false;
+      sawLineTerminator = false;
       i += 1;
       continue;
     }
@@ -383,6 +512,7 @@ function stripSource(source: string, preserveStrings: boolean): string {
       canStartRegex = false;
       lastKeyword = "";
       afterDot = true;
+      sawLineTerminator = false;
       i += 1;
       continue;
     }
@@ -392,6 +522,7 @@ function stripSource(source: string, preserveStrings: boolean): string {
       canStartRegex = false;
       lastKeyword = "";
       afterDot = false;
+      sawLineTerminator = false;
       i += 1;
       continue;
     }
@@ -400,38 +531,44 @@ function stripSource(source: string, preserveStrings: boolean): string {
     canStartRegex = true;
     lastKeyword = "";
     afterDot = false;
+    sawLineTerminator = false;
     i += 1;
   }
 
-  return out;
+  return { code: out, literals };
 }
 
 function stripCommentsPreserveStrings(source: string): string {
-  return stripSource(source, true);
+  return stripSourceWithMode(source, "preserve-strings").code;
 }
 
 function stripCommentsAndStrings(source: string): string {
-  return stripSource(source, false);
+  return stripSourceWithMode(source, "strip-strings").code;
+}
+
+function stripCommentsWithLiteralPlaceholders(source: string): StripResult {
+  return stripSourceWithMode(source, "placeholder-strings");
 }
 
 const FROM_IMPORT_OR_EXPORT_RE =
-  /(?:^|[;\r\n])\s*(?:import|export)\s+(?:type\s+)?(?:\*(?:\s+as\s+[A-Za-z0-9_$]+)?|\{[^}]*\}|[A-Za-z0-9_$]+(?:\s*,\s*(?:\{[^}]*\}|\*\s+as\s+[A-Za-z0-9_$]+))?)\s+from\s*["']([^"']+)["']/g;
-const SIDE_EFFECT_IMPORT_RE = /(?:^|[;\r\n])\s*import\s*["']([^"']+)["']/g;
-const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*(?:["']([^"']+)["']|`([^`${}]+)`)\s*(?:,|\))/g;
+  /(?:^|[;\r\n])\s*(?:import|export)\b\s*(?:type\b\s*)?(?:\*(?:\s+as\s+[A-Za-z0-9_$]+)?|\{[^}]*\}|[A-Za-z0-9_$]+(?:\s*,\s*(?:\{[^}]*\}|\*\s+as\s+[A-Za-z0-9_$]+))?)\s*\bfrom\b\s*"__STR_(\d+)__"/g;
+const SIDE_EFFECT_IMPORT_RE = /(?:^|[;\r\n])\s*import\b\s*"__STR_(\d+)__"/g;
+const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*(?:"__STR_(\d+)__"|`__TPL_(\d+)__`)\s*(?:,|\))/g;
 
 function extractAllImportSpecifiers(source: string): string[] {
-  const cleaned = stripCommentsPreserveStrings(source);
+  const { code, literals } = stripCommentsWithLiteralPlaceholders(source);
   const specifiers = new Set<string>();
 
   for (const pattern of [FROM_IMPORT_OR_EXPORT_RE, SIDE_EFFECT_IMPORT_RE, DYNAMIC_IMPORT_RE]) {
     pattern.lastIndex = 0;
-    let match: RegExpExecArray | null = pattern.exec(cleaned);
+    let match: RegExpExecArray | null = pattern.exec(code);
     while (match !== null) {
-      const spec = match[1] ?? match[2];
+      const rawIdx = match[1] ?? match[2];
+      const spec = rawIdx !== undefined ? literals[Number(rawIdx)] : undefined;
       if (spec) {
         specifiers.add(spec);
       }
-      match = pattern.exec(cleaned);
+      match = pattern.exec(code);
     }
   }
 
@@ -930,25 +1067,62 @@ describe("src/*: architecture layers & acyclic import graph", () => {
       ).toBe(true);
     }
 
-    // Verify comments and ordinary string literals for non-TEST_MIGRATIONS identifiers do not false-positive
+    // Verify spread-preceded odd-quote regex and chained division after non-null assertion
+    // do not hide banned identifiers
+    const spreadViolations = findSrcTestDoubleViolations({
+      "/src/services/spread.ts": [
+        "const chars = [.../'/.source];",
+        "export const leaked = createMockAIProviders;",
+      ].join("\n"),
+    });
+    expect(spreadViolations.some((v) => v.detail.includes("createMockAIProviders"))).toBe(true);
+
+    const nonNullDivViolations = findSrcTestDoubleViolations({
+      "/src/services/non-null.ts": [
+        "declare const total: number | undefined;",
+        "export const ratio = total! / MockVectorize / 2;",
+      ].join("\n"),
+    });
+    expect(nonNullDivViolations.some((v) => v.detail.includes("MockVectorize"))).toBe(true);
+
+    // Verify block comment between `import` and `{` still triggers forbidden relative import
+    const blockCommentImportViolations = findSrcTestDoubleViolations({
+      "/src/services/comment-import.ts":
+        'import/*sep*/{ helper } from "../../tests/helpers/ai"; export const h = helper;',
+    });
+    expect(blockCommentImportViolations.some((v) => v.detail.includes("tests/helpers/ai.ts"))).toBe(
+      true,
+    );
+
+    // Verify comments, ordinary strings, and import-shaped text inside plain template literals
+    // do not false-positive
     const clean = findSrcTestDoubleViolations({
       "/src/services/clean.ts": [
         "// MockVectorize createMockAIProviders TEST_MIGRATIONS provider === 'mock'",
         "/* clearJwksCache AddEpisodeHooks */",
         'export const doc = "MockVectorize is forbidden in production";',
+        "export const sampleTemplate = `",
+        'import { helper } from "../../tests/helpers/ai";',
+        'const x = import("./mock");',
+        "`;",
       ].join("\n"),
     });
     expect(clean).toEqual([]);
   });
 
-  it("ignores commented imports and captures type/re-export/dynamic relative imports", () => {
+  it("ignores commented imports and import-shaped template text while capturing block-commented and dynamic imports", () => {
     const sample = `
       // import { fake } from "./commented-out";
       /* export * from "./block-commented"; */
+      import/*sep*/{ spaced } from "./comment-sep";
       import type { A } from "./alpha";
       export { b } from "./beta";
       export * from "./gamma";
       const msg = "SELECT * FROM './not-an-import'";
+      const tpl = \`
+import { notReal } from "./template-text";
+const d = import("./template-dyn");
+\`;
       type Dyn = import("./delta").D;
       const dynWithOpts = import("./epsilon", { with: { type: "json" } });
       const dynTemplate = import(\`./zeta\`);
@@ -956,6 +1130,7 @@ describe("src/*: architecture layers & acyclic import graph", () => {
     expect(extractRelativeImportSpecifiers(sample)).toEqual([
       "./alpha",
       "./beta",
+      "./comment-sep",
       "./delta",
       "./epsilon",
       "./gamma",

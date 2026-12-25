@@ -150,7 +150,19 @@ Because `wrangler.local.jsonc` defines `env.staging` alongside the top-level pro
 
 > **Safety warning for `wrangler dev`:** Offline verification uses `npm run verify` / `npm test`. Because `npm run dev:local` passes `--env=""` (targeting production `flaregraph-vec`), interactive remote `wrangler dev` MUST target `--env staging` (`flaregraph-vec-staging`) or a dedicated dev index, never `--env=""` production `flaregraph-vec`.
 
-Run interactive remote dev against staging:
+Wrangler does not provide a local Vectorize implementation. Before running interactive `wrangler dev` against staging, provision the staging resources in [Section 2 below](#2-staging-environment---env-staging) (staging D1 database, `flaregraph-vec-staging` Vectorize index + metadata indexes, and staging queues) and enable `"remote": true` on the staging (or dedicated development) Vectorize binding in gitignored `wrangler.local.jsonc`:
+
+```jsonc
+"vectorize": [
+  {
+    "binding": "VECTORIZE",
+    "index_name": "flaregraph-vec-staging",
+    "remote": true
+  }
+]
+```
+
+Then run interactive remote dev against staging:
 
 ```bash
 npx wrangler dev -c wrangler.local.jsonc --env staging
