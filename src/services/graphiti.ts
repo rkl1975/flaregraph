@@ -3,16 +3,8 @@ export {
   type CreateKeyResult,
   createKeyService,
   createTenantService,
-  type GetStatusResult,
-  getStatusService,
-  type ListDlqResult,
-  listDlqService,
-  type ReplayDlqResult,
   type RevokeKeyResult,
-  replayDlqService,
   revokeKeyService,
-  type StatusCounts,
-  type StatusProviderSummary,
 } from "./admin";
 export {
   type ClearGraphImpact,
@@ -22,13 +14,21 @@ export {
   reembedGraphService,
 } from "./clear";
 export {
+  type ListDlqResult,
+  listDlqService,
+  type ReplayDlqResult,
+  replayDlqService,
+} from "./dlq";
+export {
+  type DeleteEpisodeImpact,
+  type DeleteEpisodeResult,
+  deleteEpisodeService,
+} from "./episode-delete";
+export {
   type AddMemoryBatchResult,
   type AddMemoryResult,
   addMemoryBatchService,
   addMemoryService,
-  type DeleteEpisodeImpact,
-  type DeleteEpisodeResult,
-  deleteEpisodeService,
   type GetEpisodeEntitiesResult,
   type GetEpisodesResult,
   getEpisodeEntitiesService,
@@ -57,6 +57,12 @@ export {
   searchFactsService,
   searchNodesService,
 } from "./search";
+export {
+  type GetStatusResult,
+  getStatusService,
+  type StatusCounts,
+  type StatusProviderSummary,
+} from "./status";
 export {
   type BuildCommunitiesResult,
   buildCommunitiesService,
