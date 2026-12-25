@@ -57,7 +57,7 @@ Import only from tests running under the `workers` Vitest project:
 - `tests/e2e/_parity-helpers.ts`: topic-aligned embedding generator and REST/MCP parity assertion helpers for E2E suites.
 - `tests/search/fixtures.ts`: D1 entity/edge insertion helpers (`SEARCH_TEST_NOW_ISO`, `insertEntity`, `insertEdge`).
 - `tests/security/_auth-matrix-helpers.ts`: security middleware harness (`createSecurityHarness`, `makeTestEnv`).
-- `tests/workflows/fixtures.ts`: workflow AI mock builder (`WORKFLOW_TEST_NOW_ISO`, `makeMockAi`).
+- `tests/workflows/fixtures.ts`: workflow AI mock builder and D1 seed helpers (`WORKFLOW_TEST_NOW_ISO`, `makeMockAi`, `seedEpisodeRow`, `seedEntityRow`).
 - `tests/tooling/python/_helpers.py`: shared Python test fixtures (`load_script_module`, `make_valid_wrangler`, proxy env keys, and HTTP stub helpers).
 
 ## Vitest Projects (`unit` vs `workers`)
