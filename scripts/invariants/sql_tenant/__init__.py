@@ -46,7 +46,7 @@ def check_static_tenant_scoping(root: Path) -> list[str]:
     allowlist, errors = load_tenant_allowlist(root)
     used_allowlist: set[str] = set()
 
-    call_re = re.compile(r"([A-Za-z0-9_.\])]+)\s*\.\s*(prepare|exec)\s*\(")
+    call_re = re.compile(r"([A-Za-z0-9_.\])]+)\s*(?:!\s*)?\??\.\s*(prepare|exec)\s*\(")
 
     for path in iter_dir_files(src_dir):
         if path.suffix not in {".ts", ".tsx", ".js", ".mjs"}:

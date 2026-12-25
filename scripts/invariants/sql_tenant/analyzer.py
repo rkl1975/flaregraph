@@ -243,14 +243,14 @@ def _analyze_sql_unit(
     if not tables:
         return errors
 
-    # 9. Extract WHERE predicate text (stop at GROUP BY / ORDER BY / LIMIT / HAVING / ON CONFLICT)
+    # 9. Extract WHERE predicate text (stop at GROUP BY / ORDER BY / LIMIT / HAVING / ON CONFLICT / RETURNING)
     where_parts = _split_top_level(scan_target, "WHERE")
     if len(where_parts) < 2:
         errors.append(f"missing tenant_id predicate for table(s) {', '.join(sorted(set(tables)))}")
         return errors
 
     where_tail = re.split(
-        r"\b(?:GROUP\s+BY|ORDER\s+BY|LIMIT|HAVING|ON\s+CONFLICT)\b",
+        r"\b(?:GROUP\s+BY|ORDER\s+BY|LIMIT|HAVING|ON\s+CONFLICT|RETURNING)\b",
         where_parts[1],
         maxsplit=1,
         flags=re.IGNORECASE,

@@ -156,7 +156,7 @@ for payload in candidates:
 sys.exit(1)
 PY
   else
-    grep -Fq '"tools"' "$body_file"
+    grep -Eq '"tools":\[[^]]' < <(tr -d '[:space:]' < "$body_file")
   fi
 }
 
@@ -174,8 +174,14 @@ try:
 except (OSError, json.JSONDecodeError):
     sys.exit(1)
 
-counts = data.get("counts") if isinstance(data, dict) else {}
-if not isinstance(counts, dict):
+if not isinstance(data, dict):
+    sys.exit(1)
+
+if "counts" in data:
+    counts = data["counts"]
+    if not isinstance(counts, dict):
+        sys.exit(1)
+else:
     counts = {}
 
 episodes = counts.get("episodes", "?")
