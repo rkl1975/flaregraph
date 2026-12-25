@@ -237,4 +237,47 @@ describe("src/search/rerank: cross-encoder & MMR helpers", () => {
       expect.objectContaining({ candidate_count: 2 }),
     );
   });
+
+  it("rescales full-coverage cross-encoder scores onto the bounded RRF range when tail is non-empty", async () => {
+    const total = MAX_RERANK_CANDIDATES + 2;
+    const candidates = Array.from({ length: total }, (_, idx) => ({
+      uuid: `item-${String(idx).padStart(2, "0")}`,
+      score: 1 / (61 + idx),
+      text: `candidate text ${idx}`,
+    }));
+    const fullAi: RerankerBinding = {
+      run: vi.fn(async () => ({
+        response: Array.from({ length: MAX_RERANK_CANDIDATES }, (_, idx) => ({
+          id: idx,
+          score: idx === 2 ? 0.99 : 0.01 + idx * 0.001,
+        })),
+      })),
+    };
+
+    const reranked = await rerankWithCrossEncoder(fullAi, "candidate", candidates, (x) => x.text);
+    expect(reranked).toHaveLength(total);
+    expect(reranked[0]?.uuid).toBe("item-02");
+    expect(reranked[0]?.score).toBeCloseTo(1 / 61, 12);
+    expect(reranked[MAX_RERANK_CANDIDATES - 1]?.score).toBeCloseTo(1 / 90, 12);
+    expect(
+      (reranked[MAX_RERANK_CANDIDATES - 1]?.score ?? 0) >
+        (reranked[MAX_RERANK_CANDIDATES]?.score ?? 0),
+    ).toBe(true);
+    expect(reranked.slice(MAX_RERANK_CANDIDATES)).toEqual(candidates.slice(MAX_RERANK_CANDIDATES));
+  });
+
+  it("appends overflow tail candidates in rerankWithMmr when maxResults exceeds MAX_RERANK_CANDIDATES", () => {
+    const total = MAX_RERANK_CANDIDATES + 5;
+    const candidates = Array.from({ length: total }, (_, idx) => ({
+      uuid: `cand-${String(idx).padStart(2, "0")}`,
+      score: 1 / (61 + idx),
+      text: `unique topic token${idx} detail${idx}`,
+    }));
+
+    const selected = rerankWithMmr(candidates, (x) => x.text, MAX_RERANK_CANDIDATES + 3, 0.7);
+    expect(selected).toHaveLength(MAX_RERANK_CANDIDATES + 3);
+    expect(selected.slice(MAX_RERANK_CANDIDATES)).toEqual(
+      candidates.slice(MAX_RERANK_CANDIDATES, MAX_RERANK_CANDIDATES + 3),
+    );
+  });
 });

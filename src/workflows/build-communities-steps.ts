@@ -6,7 +6,7 @@ import {
   clusterEntitiesWithLabelPropagation,
   LABEL_PROPAGATION_MAX_ITERATIONS,
 } from "../graph/communities";
-import { chunkArray, compareLex, parseJsonStringArray } from "../lib/collections";
+import { chunkArray, compareLex, parseDistinctJsonStringArray } from "../lib/collections";
 import { sha256Hex } from "../lib/crypto";
 import type { BuildCommunitiesParams } from "../types/workflows";
 import type { TenantVectorizeClient } from "../vector/client";
@@ -62,10 +62,6 @@ const CommunitySummarySchema = z.object({
 
 const COMMUNITY_SUMMARY_SYSTEM_PROMPT =
   "You summarize knowledge-graph communities. Return a concise, descriptive community name and a factual summary grounded strictly in the provided entities and active facts.";
-
-function parseMemberEntityUuids(raw: string): string[] {
-  return Array.from(new Set(parseJsonStringArray(raw)));
-}
 
 function buildCommunityPrompt(
   members: readonly EntityDetailRow[],
@@ -311,7 +307,7 @@ export async function executeSummarizeCommunityBatchStep(
     if (!row) {
       continue;
     }
-    const memberUuids = parseMemberEntityUuids(row.member_entity_uuids);
+    const memberUuids = parseDistinctJsonStringArray(row.member_entity_uuids);
     orderedCommunities.push({ uuid: row.uuid, memberUuids });
     for (const memberUuid of memberUuids) {
       uniqueMembers.add(memberUuid);
@@ -382,8 +378,26 @@ export async function executeSummarizeCommunityBatchStep(
   }
 
   const vectors = await deps.embedding.embed(summarized.map((item) => item.embedText));
-  const updatedAt = nowFn().toISOString();
+  if (vectors.length !== summarized.length) {
+    throw new Error(
+      `Embedding provider returned ${vectors.length} vectors for ${summarized.length} communities`,
+    );
+  }
+  const vectorRecords = summarized.map((item, idx) => {
+    const values = vectors[idx];
+    if (!values) {
+      throw new Error(`Embedding provider returned missing vector at index ${idx}`);
+    }
+    return {
+      kind: "c" as const,
+      uuid: item.uuid,
+      values,
+    };
+  });
 
+  await deps.vectorize.upsertRecords(params.tenantId, params.groupId, vectorRecords);
+
+  const updatedAt = nowFn().toISOString();
   const updateStatements = summarized.map((item) =>
     deps.db
       .prepare(
@@ -405,16 +419,6 @@ export async function executeSummarizeCommunityBatchStep(
   );
 
   await runD1Batches(deps.db, updateStatements);
-
-  await deps.vectorize.upsertRecords(
-    params.tenantId,
-    params.groupId,
-    summarized.map((item, idx) => ({
-      kind: "c" as const,
-      uuid: item.uuid,
-      values: vectors[idx] ?? [],
-    })),
-  );
 
   return { updatedCount: summarized.length };
 }

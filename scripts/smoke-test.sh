@@ -135,8 +135,8 @@ WORKER_URL="${WORKER_URL%/}"
 validate_worker_url "$WORKER_URL" "${ALLOW_INSECURE_HTTP:-0}" || exit $?
 validate_fg_api_key "$API_KEY" || exit $?
 
-if [[ -n "$MAX_DLQ" ]] && [[ ! "$MAX_DLQ" =~ ^[0-9]+$ ]]; then
-  echo "ERROR: MAX_DLQ/--max-dlq must be a non-negative integer (got: ${MAX_DLQ})." >&2
+if [[ -n "$MAX_DLQ" ]] && [[ ! "$MAX_DLQ" =~ ^(0|[1-9][0-9]*)$ ]]; then
+  echo "ERROR: MAX_DLQ/--max-dlq must be a non-negative integer without leading zeros (got: ${MAX_DLQ})." >&2
   exit 2
 fi
 
@@ -231,13 +231,13 @@ if auth_code="$(curl -sS --max-time 15 -o "$auth_body" -w "%{http_code}" -H "Acc
         else
           echo "PASS [3/${total_checks}]: Authenticated GET ${STATUS_PATH} returned HTTP 200 (dlq_pending=unknown)"
         fi
-      elif [[ "$dlq_pending" =~ ^[0-9]+$ ]]; then
-        if [[ -n "$MAX_DLQ" ]] && [[ "$dlq_pending" -gt "$MAX_DLQ" ]]; then
+      elif [[ "$dlq_pending" =~ ^(0|[1-9][0-9]*)$ ]]; then
+        if [[ -n "$MAX_DLQ" ]] && (( 10#$dlq_pending > 10#$MAX_DLQ )); then
           echo "FAIL [3/${total_checks}]: Authenticated GET ${STATUS_PATH} reported dlq_pending=${dlq_pending} (exceeds --max-dlq ${MAX_DLQ})" >&2
           failures=$((failures + 1))
         else
           echo "PASS [3/${total_checks}]: Authenticated GET ${STATUS_PATH} returned HTTP 200 (dlq_pending=${dlq_pending})"
-          if [[ "$dlq_pending" -gt 0 ]]; then
+          if (( 10#$dlq_pending > 0 )); then
             echo "WARN [3/${total_checks}]: Authenticated GET ${STATUS_PATH} reported dlq_pending=${dlq_pending} (inspect /v1/admin/dlq)" >&2
           fi
         fi

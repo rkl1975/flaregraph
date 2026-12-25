@@ -1,3 +1,4 @@
+import { redactText } from "../observability/redact";
 import type { AppEnv } from "../types/env";
 import { AIProviderError } from "./errors";
 
@@ -189,6 +190,29 @@ function isBlockedIPv6(innerHost: string): boolean {
     return true;
   }
 
+  // ::/96 (IPv4-compatible IPv6 addresses with private/reserved IPv4 tail)
+  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) {
+    const octets: [number, number, number, number] = [
+      (h6 >> 8) & 0xff,
+      h6 & 0xff,
+      (h7 >> 8) & 0xff,
+      h7 & 0xff,
+    ];
+    if (isBlockedIPv4(octets)) {
+      return true;
+    }
+  }
+
+  // 64:ff9b::/96 (NAT64 well-known prefix)
+  if (h0 === 0x0064 && h1 === 0xff9b && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) {
+    return true;
+  }
+
+  // ff00::/8 (multicast)
+  if ((h0 & 0xff00) === 0xff00) {
+    return true;
+  }
+
   return false;
 }
 
@@ -291,10 +315,28 @@ export async function safeFetch(
     provider,
   );
 
-  const response = await fetchImpl(safeUrl.toString(), {
-    ...init,
-    redirect: "manual",
-  });
+  let response: Response;
+  try {
+    response = await fetchImpl(safeUrl.toString(), {
+      ...init,
+      redirect: "manual",
+    });
+  } catch (err) {
+    if (err instanceof AIProviderError) {
+      throw err;
+    }
+    throw new AIProviderError(
+      "provider_request_failed",
+      provider,
+      redactText(
+        `External request to '${safeUrl.hostname}' failed: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      ),
+      undefined,
+      { cause: err },
+    );
+  }
 
   if (response.status >= 300 && response.status < 400) {
     throw new AIProviderError(

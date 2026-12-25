@@ -5,19 +5,19 @@ import type {
   JsonSchemaValidator,
   jsonSchemaValidator,
 } from "@modelcontextprotocol/sdk/validation";
-import { Hono } from "hono";
+import type { Hono } from "hono";
 import type { AuthContext } from "../auth/types";
 import type { HonoAppEnv } from "../middleware/auth";
 import {
   BODY_LIMIT_64KB,
   createJsonBodyLimit,
+  createServiceRouter,
   type DepsFactory,
   getAuthContext,
   getContextRequestId,
   handleRouteError,
-  safeGetLoggerFromDepsFactory,
 } from "../routes/_shared";
-import { resolveServiceDeps, type ServiceRuntimeDeps } from "../services/graphiti";
+import type { ServiceRuntimeDeps } from "../services/graphiti";
 import { type RegisterGraphitiToolsOptions, registerGraphitiTools } from "./tools";
 
 export interface McpRoutesOptions {
@@ -59,21 +59,14 @@ export function createMcpServer(
 }
 
 export function createMcpRoutes(options?: McpRoutesOptions): Hono<HonoAppEnv> {
-  const router = new Hono<HonoAppEnv>();
+  const { router, getDeps } = createServiceRouter(options?.depsFactory);
   const mcpBodyLimit = createJsonBodyLimit(BODY_LIMIT_64KB);
-
-  router.onError((err, c) => {
-    const logger = safeGetLoggerFromDepsFactory(options?.depsFactory, c.env);
-    return handleRouteError(c, err, logger);
-  });
 
   router.post("/mcp", mcpBodyLimit, async (c) => {
     let deps: ServiceRuntimeDeps | undefined;
     try {
       const auth = getAuthContext(c);
-
-      const overrides = options?.depsFactory?.(c.env);
-      deps = resolveServiceDeps(c.env, overrides);
+      deps = getDeps(c);
 
       const requestId = getContextRequestId(c);
       const server = createMcpServer(deps, auth, { requestId });

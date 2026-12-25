@@ -20,11 +20,8 @@ import {
   buildEntityDraft,
   edgeMatchesExisting,
   type ResolvedEntityDraft,
-  type TripletEdgeInput,
   type TripletEntityInput,
 } from "./triplet-validation";
-
-export type { AddTripletInput, TripletEdgeInput, TripletEntityInput };
 
 export interface AddTripletEntityResult {
   uuid: string;
@@ -72,10 +69,7 @@ export async function addTriplet(
   auth: AuthContext,
   input: AddTripletInput,
 ): Promise<AddTripletResult> {
-  const effectiveRequestedTenantId =
-    input.tenantId ??
-    (auth.kind === "bootstrap" && auth.tenantId !== "__platform__" ? auth.tenantId : undefined);
-  const tenantId = await resolveTargetTenantId(deps.db, auth, effectiveRequestedTenantId);
+  const tenantId = await resolveTargetTenantId(deps.db, auth, input.tenantId);
 
   const groupId = input.groupId ?? "main";
   assertUtf8MaxBytes(groupId, "group_id", MAX_IDENTIFIER_BYTES);
@@ -142,13 +136,17 @@ export async function addTriplet(
       name: targetUuidInput === undefined ? sourceDraft.name : input.targetEntity.name,
       labels: input.targetEntity.labels ?? sourceDraft.labels,
       summary: input.targetEntity.summary ?? sourceDraft.summary,
+      attributes:
+        input.targetEntity.attributes !== undefined
+          ? input.targetEntity.attributes
+          : input.sourceEntity.attributes,
     };
     targetDraft = await buildEntityDraft(
       mergedTargetInput,
       "targetEntity",
       sourceExisting,
       sourceDraft.uuid,
-      targetUuidInput === undefined,
+      false,
       nowIso,
     );
   } else {

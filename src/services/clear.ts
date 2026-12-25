@@ -3,7 +3,7 @@ import type { AuthContext } from "../auth/types";
 import { type ClearGraphInput, ClearGraphSchema } from "../schemas/synthesis";
 import type { IssueConfirmTokenResult } from "../security/confirm-token";
 import type { VectorDeleteRecord } from "../vector/client";
-import { parseInput } from "./errors";
+import { parseInput, ServiceError } from "./errors";
 import {
   deleteVectorsIfPresent,
   normalizeCamelAliases,
@@ -46,6 +46,14 @@ export async function clearGraphService(
   );
 
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
+
+  if (
+    parsed.group_ids !== undefined &&
+    parsed.group_ids.length === 0 &&
+    parsed.group_id === undefined
+  ) {
+    throw new ServiceError(400, "invalid_input", "group_ids must contain at least one group_id");
+  }
 
   const requestedGroups: string[] = [];
   if (parsed.group_id !== undefined) {

@@ -71,6 +71,12 @@ def check_github_actions(root: Path) -> list[str]:
                 in_permissions_block = True
                 permissions_indent = indent
                 after_colon = clean_stripped.split(":", 1)[1].strip()
+                if (
+                    len(after_colon) >= 2
+                    and after_colon[0] == after_colon[-1]
+                    and after_colon[0] in ("'", '"')
+                ):
+                    after_colon = after_colon[1:-1]
                 if after_colon == "write-all":
                     errors.append(
                         f"[gh-actions] Forbidden 'permissions: write-all' in {rel}:{lineno}"
@@ -93,7 +99,8 @@ def check_github_actions(root: Path) -> list[str]:
                     )
 
             if YAML_BLOCK_SCALAR_RE.search(raw_line):
-                block_scalar_indent = indent
+                seq_m = re.match(r"^(\s*-\s+)", raw_line)
+                block_scalar_indent = seq_m.end() if seq_m else indent
 
         if not has_top_permissions:
             errors.append(f"[gh-actions] Missing top-level 'permissions:' block in {rel}")

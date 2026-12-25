@@ -454,6 +454,82 @@ describe("src/graph/triplets: synchronous addTriplet", () => {
     expect(countRow?.count).toBe(1);
   });
 
+  it("preserves stored empty labels [] when omitted and keeps source attributes/name on self-loops", async () => {
+    const auth = makeApiKeyAuth({ tenantId: "tenant-alpha" });
+
+    // Create entity with explicit labels: []
+    const created = await addTriplet(
+      { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+      auth,
+      {
+        groupId: "g1",
+        sourceEntity: {
+          uuid: "ent-empty-labels",
+          name: "BareNode",
+          labels: [],
+          summary: "Node with empty labels",
+        },
+        targetEntity: {
+          name: "OtherNode",
+          summary: "Peer",
+        },
+        edge: { name: "LINKS", fact: "BareNode links OtherNode" },
+      },
+    );
+    expect(created.source_entity.labels).toEqual([]);
+
+    // Update omitting labels -> must preserve stored [] rather than resetting to ["Entity"]
+    const updated = await addTriplet(
+      { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+      auth,
+      {
+        groupId: "g1",
+        sourceEntity: {
+          uuid: "ent-empty-labels",
+          name: "BareNode",
+          summary: "Updated node with empty labels",
+        },
+        targetEntity: {
+          name: "OtherNode",
+        },
+        edge: { name: "LINKS", fact: "BareNode links OtherNode again" },
+      },
+    );
+    expect(updated.source_entity.labels).toEqual([]);
+
+    // Self-loop: preserve sourceEntity.attributes when targetEntity.attributes is omitted,
+    // and preserve explicit sourceEntity.name when targetEntity.uuid is omitted.
+    const selfLoop = await addTriplet(
+      { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+      auth,
+      {
+        groupId: "g1",
+        sourceEntity: {
+          uuid: "ent-empty-labels",
+          name: "BARENODE",
+          attributes: { role: "root" },
+        },
+        targetEntity: {
+          name: "barenode",
+        },
+        edge: { name: "SELF", fact: "BARENODE references itself" },
+      },
+    );
+    expect(selfLoop.source_entity.name).toBe("BARENODE");
+    expect(selfLoop.target_entity.name).toBe("BARENODE");
+
+    const row = await testEnv.DB.prepare(
+      "SELECT name, labels, attributes FROM entities WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind("tenant-alpha", "ent-empty-labels")
+      .first<{ name: string; labels: string; attributes: string | null }>();
+    expect(row).toEqual({
+      name: "BARENODE",
+      labels: "[]",
+      attributes: JSON.stringify({ role: "root" }),
+    });
+  });
+
   it("enforces allowed_group_ids: [], restricted groups, group_id byte cap, and tenant isolation", async () => {
     const denyAllAuth = makeApiKeyAuth({ tenantId: "tenant-alpha", allowedGroupIds: [] });
     await expect(

@@ -32,7 +32,7 @@ If your local Wrangler CLI is logged into multiple Cloudflare accounts, always v
 - **Mitigations in CI & GitHub Environments (see [`docs/runbooks/01-setup.md`](01-setup.md#pass-4-github-actions-ci-deploy-configuration)):**
   - Store `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `WRANGLER_LOCAL_JSONC`, `SMOKE_TEST_API_KEY`, `SMOKE_CF_ACCESS_CLIENT_ID`, and `SMOKE_CF_ACCESS_CLIENT_SECRET` strictly as **environment-scoped secrets** (delete any repo-level copies), alongside environment-scoped `vars.WORKER_URL` and `vars.SMOKE_ACCESS_REQUIRED`.
   - Restrict the `staging` GitHub Environment to `staging` and `main`; restrict `production` to `main` **plus** a required reviewer.
-  - Use a dedicated least-privilege `fg_` `read` key (`scopes: ["read"]`, `allowed_group_ids: []`) for `SMOKE_TEST_API_KEY` (never `BOOTSTRAP_ADMIN_TOKEN`).
+  - Use a dedicated least-privilege `fg_` `read` key (`scopes: ["read"]`, `allowed_group_ids: ["smoke"]`) for `SMOKE_TEST_API_KEY` (never `BOOTSTRAP_ADMIN_TOKEN`).
 - **Hard isolation option:** For strict blast-radius separation (e.g., team or customer-facing deployments), provision staging and production in **separate Cloudflare accounts** with distinct `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` credentials per GitHub Environment.
 
 ---
@@ -124,7 +124,7 @@ All commands below target `-c wrangler.local.jsonc` (append `--env staging` when
     -H "Content-Type: application/json" \
     -d '{"tenant_id":"personal","label":"mcp-agent-rotated","scopes":["read","write"],"allowed_group_ids":null}'
   ```
-  For rotating `SMOKE_TEST_API_KEY`, mint a replacement with `"scopes": ["read"], "allowed_group_ids": []`, update the environment-scoped GitHub secret, and then revoke the old key.
+  For rotating `SMOKE_TEST_API_KEY`, mint a replacement with `"scopes": ["read"], "allowed_group_ids": ["smoke"]`, update the environment-scoped GitHub secret, and then revoke the old key.
 
   Revoke an old key once clients and CI environments are updated (two-phase `dry_run` -> `confirm_token`):
   ```bash

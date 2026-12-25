@@ -227,10 +227,23 @@ export async function resolveEntityBatch(
         }
 
         if (textChanged) {
+          let vectorToUpsert = vector;
+          if (item.name !== mergeTarget.name) {
+            const [reembedded] = await deps.embedding.embed([
+              `${mergeTarget.name}\n${mergedSummary}`,
+            ]);
+            if (!reembedded) {
+              throw new Error(
+                `Embedding provider returned no vector for merged entity '${mergeTarget.uuid}'`,
+              );
+            }
+            stats.embeddingsComputed += 1;
+            vectorToUpsert = reembedded;
+          }
           vectorsToUpsertByUuid.set(mergeTarget.uuid, {
             kind: "e",
             uuid: mergeTarget.uuid,
-            values: vector,
+            values: vectorToUpsert,
           });
           mergeTarget.summary = mergedSummary;
           mergeTarget.text_sha256 = nextTextSha256;

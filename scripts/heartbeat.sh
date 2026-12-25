@@ -119,13 +119,13 @@ WORKER_URL="${WORKER_URL%/}"
 validate_worker_url "$WORKER_URL" "$ALLOW_INSECURE_HTTP" || exit $?
 validate_fg_api_key "$API_KEY" || exit $?
 
-if [[ ! "$MAX_DLQ" =~ ^[0-9]+$ ]]; then
-  echo "ERROR: --max-dlq must be a non-negative integer (got: ${MAX_DLQ})." >&2
+if [[ ! "$MAX_DLQ" =~ ^(0|[1-9][0-9]*)$ ]]; then
+  echo "ERROR: --max-dlq must be a non-negative integer without leading zeros (got: ${MAX_DLQ})." >&2
   exit 2
 fi
 
-if [[ ! "$TIMEOUT_SEC" =~ ^[0-9]+$ ]] || [[ "$TIMEOUT_SEC" -lt 1 ]]; then
-  echo "ERROR: --timeout must be a positive integer (got: ${TIMEOUT_SEC})." >&2
+if [[ ! "$TIMEOUT_SEC" =~ ^(0|[1-9][0-9]*)$ ]] || (( 10#$TIMEOUT_SEC < 1 )); then
+  echo "ERROR: --timeout must be a positive integer without leading zeros (got: ${TIMEOUT_SEC})." >&2
   exit 2
 fi
 
@@ -184,8 +184,8 @@ if status_code="$(curl -sS --max-time 15 -o "$status_body" -w "%{http_code}" -H 
     if [[ "$status_counts" =~ (^|[[:space:]])dlq_pending=([^[:space:]]+)$ ]]; then
       dlq_pending="${BASH_REMATCH[2]}"
     fi
-    if [[ "$dlq_pending" =~ ^[0-9]+$ ]]; then
-      if [[ "$dlq_pending" -le "$MAX_DLQ" ]]; then
+    if [[ "$dlq_pending" =~ ^(0|[1-9][0-9]*)$ ]]; then
+      if (( 10#$dlq_pending <= 10#$MAX_DLQ )); then
         echo "PASS [2/${total_checks}]: GET /v1/status healthy (${status_counts})"
       else
         echo "FAIL [2/${total_checks}]: GET /v1/status DLQ threshold exceeded (${status_counts}, max=${MAX_DLQ})" >&2
@@ -236,19 +236,36 @@ print(json.dumps({
 
   if ingest_code="$(curl -sS --max-time 20 -X POST -o "$ingest_body" -w "%{http_code}" -H "Content-Type: application/json" -H "Accept: application/json" -K "$ACCESS_CONFIG" -K "$AUTH_CONFIG" -d "$ingest_payload" "${WORKER_URL}/v1/episodes")" \
     && [[ "$ingest_code" == "202" || "$ingest_code" == "200" ]]; then
-    PROBE_EPISODE_UUID="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("episode_uuid",""))' "$ingest_body")"
+    PROBE_EPISODE_UUID="$(python3 - "$ingest_body" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+except (OSError, json.JSONDecodeError):
+    sys.exit(0)
+
+if not isinstance(data, dict):
+    sys.exit(0)
+
+val = data.get("episode_uuid")
+if isinstance(val, str) and val and "/" not in val and "?" not in val:
+    print(val)
+PY
+)"
     if [[ -z "$PROBE_EPISODE_UUID" ]]; then
       echo "FAIL [4/${total_checks}]: POST /v1/episodes did not return episode_uuid" >&2
       failures=$((failures + 1))
     else
-      deadline=$((SECONDS + TIMEOUT_SEC))
+      deadline=$((SECONDS + 10#$TIMEOUT_SEC))
       extracted=0
       entities_body="${TMP_DIR}/entities.body"
       while [[ $SECONDS -lt $deadline ]]; do
         if ent_code="$(curl -sS --max-time 15 -o "$entities_body" -w "%{http_code}" -H "Accept: application/json" -K "$ACCESS_CONFIG" -K "$AUTH_CONFIG" "${WORKER_URL}/v1/episodes/${PROBE_EPISODE_UUID}/entities")" \
           && [[ "$ent_code" == "200" ]]; then
           ent_count="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("count",0))' "$entities_body" 2>/dev/null || echo 0)"
-          if [[ "$ent_count" =~ ^[0-9]+$ ]] && [[ "$ent_count" -gt 0 ]]; then
+          if [[ "$ent_count" =~ ^(0|[1-9][0-9]*)$ ]] && (( 10#$ent_count > 0 )); then
             extracted=1
             break
           fi

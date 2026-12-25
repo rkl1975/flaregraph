@@ -2,9 +2,12 @@ import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { generateApiKey } from "../../src/auth/keys";
 import { insertApiKey } from "../../src/db/api-keys";
+import { ClearGraphSchema } from "../../src/schemas/synthesis";
 import {
   buildCommunitiesService,
+  clearGraphService,
   getStatusService,
+  importRecordsService,
   resolveServiceDeps,
   revokeKeyService,
 } from "../../src/services/graphiti";
@@ -225,5 +228,100 @@ describe("src/services: admin, status, and build_communities hardening", () => {
       }),
     ).rejects.toMatchObject({ code: "confirm_token_invalid", status: 403 });
     expect(workflows.buildCommunities.calls).toHaveLength(1);
+  });
+
+  it("rejects empty group_ids: [] on ClearGraphSchema and clearGraphService without escalating to tenant wipe", async () => {
+    await seedTenant(testEnv.DB, { id: "t-sec", name: "Sec Tenant" });
+    await testEnv.DB.prepare(
+      `INSERT INTO entities (tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, created_at, updated_at)
+       VALUES ('t-sec', 'e-keep', 'group-a', 'Keep', 'keep', '[]', '', 'h1', '2026-12-06T00:00:00.000Z', '2026-12-06T00:00:00.000Z')`,
+    ).run();
+
+    const adminAuth = makeApiKeyAuth({
+      tenantId: "t-sec",
+      keyId: "k-admin",
+      scopes: ["read", "write", "admin"],
+      allowedGroupIds: null,
+    });
+    const deps = resolveServiceDeps(testEnv, {
+      db: testEnv.DB,
+      vectorize: new TenantVectorizeClient(new MockVectorize()),
+    });
+
+    expect(ClearGraphSchema.safeParse({ group_ids: [] }).success).toBe(false);
+    await expect(
+      clearGraphService(deps, adminAuth, { group_ids: [], dry_run: true }),
+    ).rejects.toMatchObject({ status: 400, code: "validation_error" });
+    await expect(
+      clearGraphService(deps, adminAuth, { group_id: "group-a", group_ids: [], dry_run: true }),
+    ).rejects.toMatchObject({ status: 400, code: "validation_error" });
+
+    // Defense-in-depth check in clearGraphService if schema validation were bypassed
+    const safeParseSpy = vi.spyOn(ClearGraphSchema, "safeParse").mockReturnValueOnce({
+      success: true,
+      data: { group_ids: [], dry_run: true },
+    } as ReturnType<typeof ClearGraphSchema.safeParse>);
+    try {
+      await expect(
+        clearGraphService(deps, adminAuth, { group_ids: [], dry_run: true }),
+      ).rejects.toMatchObject({ status: 400, code: "invalid_input" });
+    } finally {
+      safeParseSpy.mockRestore();
+    }
+
+    const row = await testEnv.DB.prepare(
+      "SELECT uuid FROM entities WHERE tenant_id = 't-sec' AND uuid = 'e-keep'",
+    ).first<{ uuid: string }>();
+    expect(row?.uuid).toBe("e-keep");
+  });
+
+  it("rejects intra-batch conflicting group_id values for duplicate edge UUIDs in importRecordsService", async () => {
+    await seedTenant(testEnv.DB, { id: "t-sec", name: "Sec Tenant" });
+    const adminAuth = makeApiKeyAuth({
+      tenantId: "t-sec",
+      keyId: "k-admin",
+      scopes: ["read", "write", "admin"],
+      allowedGroupIds: null,
+    });
+    const deps = resolveServiceDeps(testEnv, {
+      db: testEnv.DB,
+      vectorize: new TenantVectorizeClient(new MockVectorize()),
+    });
+
+    await expect(
+      importRecordsService(deps, adminAuth, {
+        entities: [
+          { uuid: "ent-a1", group_id: "group-a", name: "A1", labels: [], summary: "" },
+          { uuid: "ent-a2", group_id: "group-a", name: "A2", labels: [], summary: "" },
+          { uuid: "ent-b1", group_id: "group-b", name: "B1", labels: [], summary: "" },
+          { uuid: "ent-b2", group_id: "group-b", name: "B2", labels: [], summary: "" },
+        ],
+        edges: [
+          {
+            uuid: "edge-dup",
+            group_id: "group-a",
+            source_node_uuid: "ent-a1",
+            target_node_uuid: "ent-a2",
+            name: "REL",
+            fact: "First group",
+            episodes: [],
+          },
+          {
+            uuid: "edge-dup",
+            group_id: "group-b",
+            source_node_uuid: "ent-b1",
+            target_node_uuid: "ent-b2",
+            name: "REL",
+            fact: "Conflicting group",
+            episodes: [],
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "group_conflict" });
+
+    const edgeCount = await testEnv.DB.prepare(
+      "SELECT COUNT(*) AS count FROM edges WHERE tenant_id = 't-sec'",
+    ).first<{ count: number }>();
+    expect(Number(edgeCount?.count ?? 0)).toBe(0);
   });
 });
