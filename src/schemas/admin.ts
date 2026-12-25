@@ -15,7 +15,9 @@ import {
 } from "./primitives";
 
 export const CreateTenantSchema = z.object({
-  id: TenantIdSchema,
+  id: TenantIdSchema.refine((v) => v !== "__platform__", {
+    message: 'tenant_id "__platform__" is reserved',
+  }),
   name: NonEmptyStringSchema.max(200),
   llm_provider: LlmProviderSchema.nullable().optional(),
   embedding_provider: EmbeddingProviderSchema.nullable().optional(),

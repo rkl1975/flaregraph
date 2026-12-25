@@ -1,6 +1,7 @@
 import { assertUtf8MaxBytes } from "../auth/scopes";
 import { AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
 import { redactObject, redactText } from "../observability/redact";
+import { ServiceError } from "../services/errors";
 import type { IngestionDlqRecord } from "./types";
 
 export type { IngestionDlqRecord } from "./types";
@@ -80,7 +81,7 @@ export async function recordIngestionDlq(
   const errorMessage = formatAndRedactError(input.error);
   const payload = serializeAndRedactPayload(input.payload);
 
-  await db
+  const result = await db
     .prepare(
       `INSERT INTO ingestion_dlq (
         id, tenant_id, group_id, workflow_id, episode_uuid,
@@ -89,7 +90,8 @@ export async function recordIngestionDlq(
       ON CONFLICT(id) DO UPDATE SET
         step_name = excluded.step_name,
         error_message = excluded.error_message,
-        payload = excluded.payload`,
+        payload = excluded.payload
+      WHERE ingestion_dlq.tenant_id = excluded.tenant_id`,
     )
     .bind(
       id,
@@ -104,18 +106,19 @@ export async function recordIngestionDlq(
     )
     .run();
 
-  return {
-    id,
-    tenant_id: input.tenantId,
-    group_id: input.groupId,
-    workflow_id: input.workflowId.trim(),
-    episode_uuid: episodeUuid,
-    step_name: input.stepName.trim(),
-    error_message: errorMessage,
-    payload,
-    created_at: createdAt,
-    replayed_at: null,
-  };
+  if ((result.meta.changes ?? 0) !== 1) {
+    throw new ServiceError(
+      409,
+      "dlq_id_conflict",
+      "DLQ entry id already exists for another tenant",
+    );
+  }
+
+  const persisted = await getIngestionDlqById(db, id, input.tenantId);
+  if (!persisted) {
+    throw new Error("Persisted DLQ entry could not be reloaded");
+  }
+  return persisted;
 }
 
 export async function getIngestionDlqById(

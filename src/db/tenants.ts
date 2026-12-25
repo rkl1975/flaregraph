@@ -16,6 +16,9 @@ export async function createTenant(
   input: CreateTenantInput,
 ): Promise<TenantRecord> {
   assertUtf8MaxBytes(input.id, "tenant_id", MAX_IDENTIFIER_BYTES);
+  if (input.id === "__platform__") {
+    throw new AuthError(400, "invalid_input", 'tenant_id "__platform__" is reserved');
+  }
   if (typeof input.name !== "string" || input.name.trim().length === 0) {
     throw new AuthError(400, "invalid_input", "tenant name must be a non-empty string");
   }

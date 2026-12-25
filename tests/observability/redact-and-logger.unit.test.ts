@@ -157,4 +157,34 @@ describe("src/observability: secret redaction & structured logger", () => {
     expect(errLine).not.toContain(openaiVal);
     expect(errLine).not.toContain(queryVal);
   });
+
+  it("redacts confirm_token_secret, gemini_api_key, openai_api_key, openai_compat_api_key, and x-confirm-token", () => {
+    const secrets = {
+      confirm_token_secret: "cts_val_123",
+      gemini_api_key: "gem_val_456",
+      openai_api_key: "oai_val_789",
+      openai_compat_api_key: "oaic_val_012",
+      "x-confirm-token": "xct_val_345",
+    };
+
+    const objOut = redactObject(secrets);
+    for (const key of Object.keys(secrets) as Array<keyof typeof secrets>) {
+      expect(objOut[key]).toBe("[REDACTED]");
+    }
+
+    const headerText = Object.entries(secrets)
+      .map(([k, v]) => `${k}=${v}`)
+      .join(" ");
+    const redactedHeaders = redactText(headerText);
+    for (const [k, v] of Object.entries(secrets)) {
+      expect(redactedHeaders).not.toContain(v);
+      expect(redactedHeaders).toContain(`${k}=[REDACTED]`);
+    }
+
+    const redactedJson = redactText(JSON.stringify(secrets));
+    for (const [k, v] of Object.entries(secrets)) {
+      expect(redactedJson).not.toContain(v);
+      expect(redactedJson).toContain(`"${k}":"[REDACTED]"`);
+    }
+  });
 });

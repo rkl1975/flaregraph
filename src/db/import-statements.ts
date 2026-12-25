@@ -143,7 +143,6 @@ export function buildImportUpsertStatements(
             content, content_sha256, reference_time, saga, saga_previous_episode_uuid, created_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(tenant_id, uuid) DO UPDATE SET
-            group_id = excluded.group_id,
             name = excluded.name,
             source = excluded.source,
             source_description = excluded.source_description,
@@ -151,7 +150,8 @@ export function buildImportUpsertStatements(
             content_sha256 = excluded.content_sha256,
             reference_time = excluded.reference_time,
             saga = excluded.saga,
-            saga_previous_episode_uuid = excluded.saga_previous_episode_uuid`,
+            saga_previous_episode_uuid = excluded.saga_previous_episode_uuid
+          WHERE episodes.group_id = excluded.group_id`,
         )
         .bind(
           tenantId,
@@ -179,14 +179,14 @@ export function buildImportUpsertStatements(
             summary, text_sha256, attributes, created_at, updated_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(tenant_id, uuid) DO UPDATE SET
-            group_id = excluded.group_id,
             name = excluded.name,
             normalized_name = excluded.normalized_name,
             labels = excluded.labels,
             summary = excluded.summary,
             text_sha256 = excluded.text_sha256,
             attributes = excluded.attributes,
-            updated_at = excluded.updated_at`,
+            updated_at = excluded.updated_at
+          WHERE entities.group_id = excluded.group_id`,
         )
         .bind(
           tenantId,
@@ -211,8 +211,7 @@ export function buildImportUpsertStatements(
           `INSERT INTO episode_entities (
             tenant_id, group_id, episode_uuid, entity_uuid, created_at
           ) VALUES (?, ?, ?, ?, ?)
-          ON CONFLICT(tenant_id, episode_uuid, entity_uuid) DO UPDATE SET
-            group_id = excluded.group_id`,
+          ON CONFLICT(tenant_id, episode_uuid, entity_uuid) DO NOTHING`,
         )
         .bind(tenantId, ee.group_id, ee.episode_uuid, ee.entity_uuid, ee.created_at ?? nowIso),
     );
@@ -227,7 +226,6 @@ export function buildImportUpsertStatements(
             name, fact, text_sha256, episodes, created_at, valid_at, invalid_at, expired_at, attributes
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(tenant_id, uuid) DO UPDATE SET
-            group_id = excluded.group_id,
             source_node_uuid = excluded.source_node_uuid,
             target_node_uuid = excluded.target_node_uuid,
             name = excluded.name,
@@ -237,7 +235,8 @@ export function buildImportUpsertStatements(
             valid_at = excluded.valid_at,
             invalid_at = excluded.invalid_at,
             expired_at = excluded.expired_at,
-            attributes = excluded.attributes`,
+            attributes = excluded.attributes
+          WHERE edges.group_id = excluded.group_id`,
         )
         .bind(
           tenantId,

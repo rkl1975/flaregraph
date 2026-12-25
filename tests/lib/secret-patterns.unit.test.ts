@@ -141,4 +141,62 @@ describe("src/lib/secret-patterns", () => {
     expect(detectFirst(redactedOversized)).toBeNull();
     expect(redactedOversized).toContain("[REDACTED_PRIVATE_KEY]");
   });
+
+  it("matches and redacts trailing hyphens and underscores on all 6 hyphen-allowing rules", () => {
+    const cases: Array<{ ruleId: string; secret: string; replacement: string }> = [
+      {
+        ruleId: "flaregraph_api_key",
+        secret: `fg_0123456789abcdef_${"A".repeat(20)}--`,
+        replacement: "fg_[REDACTED]",
+      },
+      {
+        ruleId: "legacy_graphiti_api_key",
+        secret: `gcf_0123456789abcdef_${"A".repeat(20)}-_`,
+        replacement: "gcf_[REDACTED]",
+      },
+      {
+        ruleId: "confirm_token",
+        secret: `fgct_${"B".repeat(10)}-`,
+        replacement: "fgct_[REDACTED]",
+      },
+      {
+        ruleId: "legacy_confirm_token",
+        secret: `gcfct_${"B".repeat(10)}--`,
+        replacement: "gcfct_[REDACTED]",
+      },
+      {
+        ruleId: "google_api_key",
+        secret: `AIza${"C".repeat(33)}-`,
+        replacement: "AIza[REDACTED]",
+      },
+      {
+        ruleId: "openai_api_key",
+        secret: `sk-proj-${"D".repeat(20)}--`,
+        replacement: "sk-[REDACTED]",
+      },
+    ];
+
+    for (const { ruleId, secret, replacement } of cases) {
+      const detectRule = SECRET_DETECT_RULES.find((r) => r.id === ruleId);
+      const redactRule = SECRET_REDACT_RULES.find((r) => r.id === ruleId);
+      expect(detectRule, `missing detect rule ${ruleId}`).toBeDefined();
+      expect(redactRule, `missing redact rule ${ruleId}`).toBeDefined();
+      if (!detectRule || !redactRule) {
+        continue;
+      }
+      for (const wrapped of [`${secret}`, `(${secret})`, `err ${secret} done`]) {
+        expect(detectRule.detectPattern.test(wrapped), `${ruleId} should detect ${wrapped}`).toBe(
+          true,
+        );
+        const match = detectRule.detectPattern.exec(wrapped);
+        expect(match?.[0], `${ruleId} detect must consume trailing hyphen/underscore`).toBe(secret);
+        const out = wrapped.replace(createRedactRegExp(redactRule), redactRule.replacement);
+        expect(out, `${ruleId} redact must not leak trailing chars`).toBe(
+          wrapped.replace(secret, replacement),
+        );
+      }
+      // Must not match a prefix when immediately followed by another identifier/token character
+      expect(detectRule.detectPattern.test(`prefix${secret}`)).toBe(false);
+    }
+  });
 });

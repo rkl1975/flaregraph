@@ -37,11 +37,14 @@ export async function generateApiKey(pepper: string | undefined): Promise<Genera
 }
 
 export async function verifyApiKey(
-  db: D1Database,
+  db: D1Database | undefined,
   pepper: string | undefined,
   rawKey: string,
   nowMs = Date.now(),
 ): Promise<AuthContext | null> {
+  if (!db) {
+    throw new AuthError(503, "server_misconfigured", "DB binding is not configured");
+  }
   if (!pepper) {
     throw new AuthError(503, "server_misconfigured", "API_KEY_PEPPER is not configured");
   }

@@ -20,10 +20,7 @@ async function resolveScopedRecordTenantId(
     throw new AuthError(403, "group_forbidden", "API key denies all groups");
   }
 
-  const effectiveRequestedTenantId =
-    requestedTenantId ??
-    (auth.kind === "bootstrap" && auth.tenantId !== "__platform__" ? auth.tenantId : undefined);
-  return resolveTargetTenantId(db, auth, effectiveRequestedTenantId);
+  return resolveTargetTenantId(db, auth, requestedTenantId);
 }
 
 export async function getEpisodeWithGroupCheck(

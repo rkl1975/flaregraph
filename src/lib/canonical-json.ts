@@ -13,7 +13,7 @@ export function normalizeForCanonicalJson(value: unknown): unknown {
   }
 
   const record = value as Record<string, unknown>;
-  const sorted: Record<string, unknown> = {};
+  const sorted: Record<string, unknown> = Object.create(null);
   const keys = Object.keys(record).sort();
   for (const key of keys) {
     const prop = record[key];

@@ -59,18 +59,8 @@ const KIND_TO_LABEL: Record<VectorKind, VectorKindLabel> = {
   c: "community",
 };
 
-const LABEL_TO_KIND: Record<VectorKindLabel, VectorKind> = {
-  entity: "e",
-  fact: "f",
-  community: "c",
-};
-
 export function kindToLabel(kind: VectorKind): VectorKindLabel {
   return KIND_TO_LABEL[kind];
-}
-
-export function labelToKind(label: VectorKindLabel): VectorKind {
-  return LABEL_TO_KIND[label];
 }
 
 function assertValidKind(kind: string): asserts kind is VectorKind {
@@ -279,6 +269,13 @@ export class TenantVectorizeClient {
 
   async queryScoped(auth: AuthContext, params: QueryScopedParams): Promise<ScopedVectorMatch[]> {
     assertUtf8MaxBytes(auth.tenantId, "tenant_id", MAX_IDENTIFIER_BYTES);
+    if (auth.tenantId === "__platform__") {
+      throw new AuthError(
+        400,
+        "invalid_input",
+        "Reserved platform sentinel tenant_id is not permitted for vector queries",
+      );
+    }
     assertValidKindLabel(params.kind);
     const queryVector = assertValidVectorValues(params.vector, VECTOR_DIMENSIONS);
 

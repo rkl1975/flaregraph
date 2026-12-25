@@ -39,4 +39,16 @@ describe("src/lib/canonical-json", () => {
     expect(canonicalJson(true)).toBe("true");
     expect(canonicalJson([3, undefined, 1])).toBe("[3,null,1]");
   });
+
+  it("preserves own __proto__ keys without mutating prototypes", () => {
+    const withProtoA = JSON.parse('{"z":2,"__proto__":{"b":2,"a":1}}') as Record<string, unknown>;
+    const withProtoB = JSON.parse('{"__proto__":{"a":1,"b":2},"z":2}') as Record<string, unknown>;
+
+    const normalized = normalizeForCanonicalJson(withProtoA) as Record<string, unknown>;
+    expect(Object.getPrototypeOf(normalized)).toBeNull();
+    expect(Object.hasOwn(normalized, "__proto__")).toBe(true);
+    expect(canonicalJson(withProtoA)).toBe('{"__proto__":{"a":1,"b":2},"z":2}');
+    expect(canonicalJson(withProtoA)).toBe(canonicalJson(withProtoB));
+    expect(canonicalJson(withProtoA)).not.toBe(canonicalJson({ z: 2 }));
+  });
 });
