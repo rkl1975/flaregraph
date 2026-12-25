@@ -1,7 +1,15 @@
 import { env } from "cloudflare:workers";
 import { Hono } from "hono";
+import { createJwksCache } from "../../src/auth/cloudflare-access";
 import { generateApiKey } from "../../src/auth/keys";
-import { assertGroupAllowed, resolveReadableGroupIds } from "../../src/auth/scopes";
+import {
+  assertCanMintKey,
+  assertGroupAllowed,
+  requireBootstrapAdmin,
+  requireScope,
+  requireScopes,
+  resolveReadableGroupIds,
+} from "../../src/auth/scopes";
 import { AuthError, type Scope } from "../../src/auth/types";
 import {
   createTenant,
@@ -13,16 +21,8 @@ import {
   revokeApiKey,
 } from "../../src/db/tenants";
 import { sha256Hex } from "../../src/lib/crypto";
-import {
-  assertCanMintKey,
-  authMiddleware,
-  createJwksCache,
-  type HonoAppEnv,
-  requireBootstrapAdmin,
-  requireScope,
-  requireScopes,
-  securityHeadersMiddleware,
-} from "../../src/middleware/auth";
+import { authMiddleware, type HonoAppEnv } from "../../src/middleware/auth";
+import { securityHeadersMiddleware } from "../../src/middleware/security-headers";
 import {
   consumeConfirmToken,
   issueConfirmToken,

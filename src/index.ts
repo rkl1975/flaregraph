@@ -1,12 +1,9 @@
 import { Hono } from "hono";
+import { createJwksCache } from "./auth/cloudflare-access";
 import { createMcpRoutes } from "./mcp/server";
-import {
-  authMiddleware,
-  createJwksCache,
-  type HonoAppEnv,
-  securityHeadersMiddleware,
-} from "./middleware/auth";
+import { authMiddleware, type HonoAppEnv } from "./middleware/auth";
 import { requestLoggingMiddleware } from "./middleware/logging";
+import { securityHeadersMiddleware } from "./middleware/security-headers";
 import { createLogger } from "./observability/logger";
 import { handleRouteError, safeGetLoggerFromDepsFactory } from "./routes/_shared";
 import { createAdminRoutes } from "./routes/admin";
