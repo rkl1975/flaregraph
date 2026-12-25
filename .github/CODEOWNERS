@@ -6,3 +6,4 @@
 /.factory.toml @rkl1975
 /.gitleaksignore @rkl1975
 /docs/adr/ @rkl1975
+/tests/tooling/ @rkl1975
