@@ -1,0 +1,187 @@
+import type { AppEnv } from "../../types/env";
+import { AIProviderError, redactConfiguredSecretValues } from "../errors";
+import { buildAllowedAiHosts, safeFetch } from "../ssrf";
+import { parseStructuredOutput, toOpenAIJsonSchema } from "../structured-output";
+import {
+  DEFAULT_EXTRACTION_MAX_OUTPUT_TOKENS,
+  DEFAULT_TEXT_MAX_OUTPUT_TOKENS,
+  type ExtractionProvider,
+  type ExtractionProviderOptions,
+  type ExtractStructuredParams,
+  type GenerateTextParams,
+} from "./types";
+
+function extractOpenAIChatContent(payload: unknown): unknown {
+  const choices = (
+    payload as {
+      choices?: Array<{ message?: { content?: unknown } }>;
+    } | null
+  )?.choices;
+  return choices?.[0]?.message?.content;
+}
+
+function createOpenAICompatibleProvider(params: {
+  providerName: string;
+  model: string;
+  endpointUrl: string;
+  apiKey?: string;
+  requireApiKey: boolean;
+  fetchImpl: typeof fetch;
+  allowlistedHosts: Set<string>;
+}): ExtractionProvider {
+  const { providerName, model, endpointUrl, apiKey, requireApiKey, fetchImpl, allowlistedHosts } =
+    params;
+
+  async function postChatCompletion(body: Record<string, unknown>): Promise<unknown> {
+    if (!model) {
+      throw new AIProviderError(
+        "provider_misconfigured",
+        providerName,
+        `Model is not configured for ${providerName}`,
+      );
+    }
+    if (requireApiKey && !apiKey) {
+      throw new AIProviderError(
+        "provider_misconfigured",
+        providerName,
+        `API key is not configured for ${providerName}`,
+      );
+    }
+
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
+    }
+
+    const res = await safeFetch(
+      endpointUrl,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      },
+      allowlistedHosts,
+      fetchImpl,
+      providerName,
+    );
+
+    if (!res.ok) {
+      const errBody = redactConfiguredSecretValues(await res.text().catch(() => ""), [apiKey]);
+      throw new AIProviderError(
+        "provider_request_failed",
+        providerName,
+        `${providerName} chat/completions failed (${res.status}): ${errBody}`,
+        res.status,
+      );
+    }
+
+    try {
+      return await res.json();
+    } catch (err) {
+      throw new AIProviderError(
+        "malformed_structured_output",
+        providerName,
+        `${providerName} chat/completions returned invalid JSON envelope`,
+        res.status,
+        { cause: err },
+      );
+    }
+  }
+
+  return {
+    providerName,
+    model,
+    async extractStructured<T>(input: ExtractStructuredParams<T>): Promise<T> {
+      const payload = await postChatCompletion({
+        model,
+        temperature: 0,
+        max_tokens: input.maxTokens ?? DEFAULT_EXTRACTION_MAX_OUTPUT_TOKENS,
+        messages: [
+          { role: "system", content: input.system },
+          { role: "user", content: input.prompt },
+        ],
+        response_format: {
+          type: "json_schema",
+          json_schema: {
+            name: input.schemaName,
+            strict: true,
+            schema: toOpenAIJsonSchema(input.schema),
+          },
+        },
+      });
+      const content = extractOpenAIChatContent(payload);
+      return parseStructuredOutput(content, input.schema, providerName);
+    },
+    async generateText(input: GenerateTextParams): Promise<string> {
+      const body: Record<string, unknown> = {
+        model,
+        temperature: 0.2,
+        max_tokens: input.maxTokens ?? DEFAULT_TEXT_MAX_OUTPUT_TOKENS,
+        messages: [
+          { role: "system", content: input.system },
+          { role: "user", content: input.prompt },
+        ],
+      };
+      const payload = await postChatCompletion(body);
+      const content = extractOpenAIChatContent(payload);
+      if (typeof content !== "string" || content.trim().length === 0) {
+        throw new AIProviderError(
+          "provider_request_failed",
+          providerName,
+          `${providerName} chat/completions returned empty text`,
+        );
+      }
+      return content.trim();
+    },
+  };
+}
+
+export function createOpenAIExtractionProvider(
+  env: AppEnv,
+  options?: ExtractionProviderOptions,
+): ExtractionProvider {
+  return createOpenAICompatibleProvider({
+    providerName: "openai",
+    model: env.OPENAI_EXTRACTION_MODEL || "gpt-5-mini",
+    endpointUrl: "https://api.openai.com/v1/chat/completions",
+    apiKey: env.OPENAI_API_KEY?.trim(),
+    requireApiKey: true,
+    fetchImpl: options?.fetchImpl ?? fetch,
+    allowlistedHosts: options?.allowlistedHosts ?? buildAllowedAiHosts(env),
+  });
+}
+
+export function createOpenAICompatExtractionProvider(
+  env: AppEnv,
+  options?: ExtractionProviderOptions,
+): ExtractionProvider {
+  const baseUrl = env.OPENAI_COMPAT_BASE_URL?.trim() ?? "";
+  if (!baseUrl) {
+    throw new AIProviderError(
+      "provider_misconfigured",
+      "openai-compat",
+      "OPENAI_COMPAT_BASE_URL is not configured",
+    );
+  }
+  const normalizedBase = baseUrl.replace(/\/+$/, "");
+  const model = env.OPENAI_COMPAT_MODEL?.trim() ?? "";
+  if (!model) {
+    throw new AIProviderError(
+      "provider_misconfigured",
+      "openai-compat",
+      "OPENAI_COMPAT_MODEL is not configured",
+    );
+  }
+
+  return createOpenAICompatibleProvider({
+    providerName: "openai-compat",
+    model,
+    endpointUrl: `${normalizedBase}/chat/completions`,
+    apiKey: env.OPENAI_COMPAT_API_KEY?.trim(),
+    requireApiKey: false,
+    fetchImpl: options?.fetchImpl ?? fetch,
+    allowlistedHosts: options?.allowlistedHosts ?? buildAllowedAiHosts(env),
+  });
+}
