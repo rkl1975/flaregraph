@@ -7,12 +7,9 @@ import { chunkArray } from "../lib/collections";
 import { sha256Hex } from "../lib/crypto";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
 import { cosineSimilarity } from "../vector/constants";
-import {
-  computeEntityTextSha256,
-  createEpisodeEntityStatement,
-  type ExtractedFact,
-  normalizeEntityName,
-} from "./entity-resolution";
+import { createEpisodeEntityStatement } from "./entity-store";
+import type { ExtractedFact } from "./extraction-schema";
+import { computeEdgeTextSha256, computeEntityTextSha256, normalizeEntityName } from "./text";
 
 export const EDGE_SIMILARITY_CANDIDATE_THRESHOLD = 0.8;
 export const EDGE_RESOLUTION_BATCH_SIZE = 10;
@@ -72,10 +69,6 @@ interface PreparedFact {
   embedText: string;
   textSha256: string;
   newEdgeUuid: string;
-}
-
-export async function computeEdgeTextSha256(name: string, fact: string): Promise<string> {
-  return sha256Hex(`${name}\n${fact}`);
 }
 
 async function deterministicEdgeUuid(
