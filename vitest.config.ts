@@ -7,14 +7,7 @@ import { defineConfig } from "vitest/config";
 // Audited pure-TypeScript unit suites with zero `cloudflare:*` or Miniflare dependencies.
 // Any new `*.unit.test.ts` file is automatically routed to the fast Node `unit` project
 // and excluded from the Miniflare `workers` project below so no test runs twice.
-const PURE_NODE_UNIT_TESTS = [
-  "tests/**/*.unit.test.ts",
-  "tests/ai/ai-providers.test.ts",
-  "tests/config/config-env.test.ts",
-  "tests/db/db-batch.test.ts",
-  "tests/security/ingest-hygiene.test.ts",
-  "tests/tooling/architecture-layers.test.ts",
-];
+const PURE_NODE_UNIT_TESTS = ["tests/**/*.unit.test.ts"];
 
 function resolveMaxWorkers(): number | undefined {
   const explicit = process.env.VITEST_MAX_WORKERS;

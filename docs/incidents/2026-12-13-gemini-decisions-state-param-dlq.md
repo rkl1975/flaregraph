@@ -26,7 +26,7 @@ const payload = await callDecisionsApi({
 });
 ````
 
-The Gemini Decisions API v1beta schema (`CreateDecisionRequest` / `ChoiceQuestion`) requires top-level `input` (not `state: { input }`) and `criteria` (not `options`) on `choice` questions, so every decision call failed with `HTTP 400: {"error":{"message":"Unknown parameter 'state'.","code":"invalid_request"}}`. Existing unit tests in `tests/ai/ai-providers.test.ts` mocked `fetch` without asserting `body.input` or absence of `state`, and mirrored the wrong `options` key. Because `POST /mcp` (`add_memory`) returned `202 queued` and `/health` stayed `200 ok` with no alert on `dlq_pending`, the backlog grew silently for 6.5 days until manual querying inspection surfaced empty `entities` on recent episodes.
+The Gemini Decisions API v1beta schema (`CreateDecisionRequest` / `ChoiceQuestion`) requires top-level `input` (not `state: { input }`) and `criteria` (not `options`) on `choice` questions, so every decision call failed with `HTTP 400: {"error":{"message":"Unknown parameter 'state'.","code":"invalid_request"}}`. Existing unit tests in `tests/ai/decisions.unit.test.ts` (split from the original AI provider test file in M18) mocked `fetch` without asserting `body.input` or absence of `state`, and mirrored the wrong `options` key. Because `POST /mcp` (`add_memory`) returned `202 queued` and `/health` stayed `200 ok` with no alert on `dlq_pending`, the backlog grew silently for 6.5 days until manual querying inspection surfaced empty `entities` on recent episodes.
 
 ## Verified Impact (`flaregraph-db` remote D1 `ingestion_dlq`, `get_status`, `wrangler workflows instances describe`)
 
@@ -52,7 +52,7 @@ The Gemini Decisions API v1beta schema (`CreateDecisionRequest` / `ChoiceQuestio
      },
    });
    ````
-2. **Verify provider wire contracts against upstream OpenAPI/docs, not sibling adapters:** Never copy request shapes between providers (Jev `state` vs Gemini `input`) without asserting the exact wire payload keys in unit tests (`tests/ai/ai-providers.test.ts` now asserts `body.input`, `!("state" in body)`, `body.questions.q.criteria`, and `!("options" in body.questions.q)`).
+2. **Verify provider wire contracts against upstream OpenAPI/docs, not sibling adapters:** Never copy request shapes between providers (Jev `state` vs Gemini `input`) without asserting the exact wire payload keys in unit tests (`tests/ai/decisions.unit.test.ts` now asserts `body.input`, `!("state" in body)`, `body.questions.q.criteria`, and `!("options" in body.questions.q)`).
 3. **Alert on non-zero `dlq_pending` during smoke checks:** Add a warning or threshold check for `counts.dlq_pending > 0` in `scripts/smoke-test.sh` (or scheduled monitoring) so silent workflow failures surface on the next deploy instead of accumulating for days.
 
 ## Follow-Up Tickets
@@ -61,5 +61,5 @@ The Gemini Decisions API v1beta schema (`CreateDecisionRequest` / `ChoiceQuestio
 
 ## Immunization Applied
 
-- **Tests:** `../../tests/ai/ai-providers.test.ts` (PR #79: strict assertions on `body.input`, `!("state" in body)`, `body.questions.q.criteria`, `!("options" in body.questions.q)`)
+- **Tests:** [tests/ai/decisions.unit.test.ts](../../tests/ai/decisions.unit.test.ts) (PR #79; moved/split in M18: strict assertions on `body.questions.q.criteria` and exact key sets)
 - **FlareGraph Memory:** `flaregraph` (`Incident Guardrail: Gemini Decisions API Schema & DLQ Monitoring (2026-12-13)`, episode `c4a7e6b8-d959-440b-84d3-931fc7934fa9`)

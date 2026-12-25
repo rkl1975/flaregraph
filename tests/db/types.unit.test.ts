@@ -1,5 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
-import { D1_BATCH_STATEMENT_LIMIT, D1_MAX_IN_PARAMS, runD1Batches } from "../../src/db/batch";
+import { describe, expect, it } from "vitest";
 import type { IngestionDlqRecord as DlqRecordReexport } from "../../src/db/dlq";
 import type {
   ApiKeyRecord,
@@ -15,61 +14,10 @@ import type {
   SagaRecord,
   TenantRecord,
 } from "../../src/db/types";
-import { normalizeEntityName } from "../../src/graph/text";
-import { chunkArray } from "../../src/lib/collections";
-import type { EntityRecord as FtsEntityRecord } from "../../src/search/fts";
 import type {
   CommunityRecord as ServiceCommunityRecord,
   GroupRecord as ServiceGroupRecord,
 } from "../../src/services/graphiti";
-
-describe("src/db/batch helpers", () => {
-  it("exports canonical D1 batching limits", () => {
-    expect(D1_MAX_IN_PARAMS).toBe(90);
-    expect(D1_BATCH_STATEMENT_LIMIT).toBe(50);
-  });
-
-  it("chunks arrays cleanly and rejects invalid chunk sizes", () => {
-    expect(chunkArray([], 5)).toEqual([]);
-    expect(chunkArray([1, 2, 3, 4], 2)).toEqual([
-      [1, 2],
-      [3, 4],
-    ]);
-    expect(chunkArray([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]]);
-    expect(() => chunkArray([1], 0)).toThrow(RangeError);
-    expect(() => chunkArray([1], -3)).toThrow(RangeError);
-    expect(() => chunkArray([1], 1.5)).toThrow(RangeError);
-  });
-
-  it("runs D1 batches in D1_BATCH_STATEMENT_LIMIT chunks and skips empty lists", async () => {
-    const batchMock = vi.fn().mockResolvedValue([]);
-    const fakeDb = { batch: batchMock } as unknown as D1Database;
-
-    await runD1Batches(fakeDb, []);
-    expect(batchMock).not.toHaveBeenCalled();
-
-    const statements = Array.from({ length: 105 }, (_, idx) => ({
-      id: idx,
-    })) as unknown as D1PreparedStatement[];
-
-    await runD1Batches(fakeDb, statements);
-    expect(batchMock).toHaveBeenCalledTimes(3);
-    expect(batchMock.mock.calls[0]?.[0]).toHaveLength(50);
-    expect(batchMock.mock.calls[1]?.[0]).toHaveLength(50);
-    expect(batchMock.mock.calls[2]?.[0]).toHaveLength(5);
-
-    batchMock.mockClear();
-    await runD1Batches(fakeDb, statements.slice(0, 5), 2);
-    expect(batchMock).toHaveBeenCalledTimes(3);
-    expect(batchMock.mock.calls[2]?.[0]).toHaveLength(1);
-  });
-});
-
-describe("src/graph/text: normalizeEntityName", () => {
-  it("normalizes whitespace and casing deterministically", () => {
-    expect(normalizeEntityName("  Alice\t\nSmith  ")).toBe("alice smith");
-  });
-});
 
 describe("src/db/types canonical row exports", () => {
   it("keeps backwards-compatible re-exports type-identical to src/db/types.ts", () => {
@@ -137,8 +85,7 @@ describe("src/db/types canonical row exports", () => {
       created_at: "2026-01-01T00:00:00.000Z",
       updated_at: "2026-01-01T00:00:00.000Z",
     };
-    const reexportEntity: FtsEntityRecord = sampleEntity;
-    expect(reexportEntity.uuid).toBe("en1");
+    expect(sampleEntity.uuid).toBe("en1");
 
     const sampleEpisodeEntity: EpisodeEntityRecord = {
       tenant_id: "t1",

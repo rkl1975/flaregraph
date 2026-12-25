@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { isFeatureFlagEnabled } from "../../src/config/env";
+import type { StructuredLogger } from "../../src/observability/logger";
 import {
   MAX_RERANK_CANDIDATES,
   type RerankerBinding,
@@ -7,15 +7,7 @@ import {
   rerankWithMmr,
 } from "../../src/search/rerank";
 
-describe("src/search/rerank: pure flag, cross-encoder & MMR helpers", () => {
-  it("evaluates feature flags strictly as true/false", () => {
-    expect(isFeatureFlagEnabled("true")).toBe(true);
-    expect(isFeatureFlagEnabled(" TRUE ")).toBe(true);
-    expect(isFeatureFlagEnabled("false")).toBe(false);
-    expect(isFeatureFlagEnabled(undefined)).toBe(false);
-    expect(isFeatureFlagEnabled("1")).toBe(false);
-  });
-
+describe("src/search/rerank: cross-encoder & MMR helpers", () => {
   it("re-orders candidates with cross-encoder scores and falls back gracefully on empty response", async () => {
     const items = [
       { uuid: "u1", score: 0.9, text: "Cloudflare Workers uses V8 isolates" },
@@ -210,6 +202,39 @@ describe("src/search/rerank: pure flag, cross-encoder & MMR helpers", () => {
     expect(rerankedLarge[0]?.uuid).toBe("item-05");
     expect(rerankedLarge.slice(MAX_RERANK_CANDIDATES)).toEqual(
       largeCandidates.slice(MAX_RERANK_CANDIDATES),
+    );
+  });
+
+  it("emits a structured warning when cross-encoder rerank falls back on Workers AI error", async () => {
+    const warn = vi.fn();
+    const logger: StructuredLogger = {
+      info: vi.fn(),
+      warn,
+      error: vi.fn(),
+    };
+    const failingAi: RerankerBinding = {
+      run: vi.fn(async () => {
+        throw new Error("Workers AI timeout");
+      }),
+    };
+
+    const items = [
+      { uuid: "a", score: 0.9, text: "first" },
+      { uuid: "b", score: 0.5, text: "second" },
+    ];
+    const result = await rerankWithCrossEncoder(
+      failingAi,
+      "query",
+      items,
+      (x) => x.text,
+      "@cf/baai/bge-reranker-base",
+      logger,
+    );
+
+    expect(result.map((x) => x.uuid)).toEqual(["a", "b"]);
+    expect(warn).toHaveBeenCalledWith(
+      "cross_encoder_rerank_fallback",
+      expect.objectContaining({ candidate_count: 2 }),
     );
   });
 });
