@@ -56,11 +56,23 @@ const EXPECTED_TRIGGERS = [
   "edges_au",
 ] as const;
 
-describe("migrations/0001_initial.sql: D1 schema & FTS5 invariants", () => {
+describe("migrations/0001..0004: D1 schema & FTS5 invariants", () => {
   beforeAll(async () => {
     expect(testEnv.TEST_MIGRATIONS).toBeDefined();
     expect(testEnv.TEST_MIGRATIONS?.length).toBeGreaterThan(0);
     await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
+  });
+
+  it("loads D1 migrations cleanly without datetime('now'), INSERT OR REPLACE, or WITHOUT ROWID", () => {
+    const migrations = testEnv.TEST_MIGRATIONS ?? [];
+    expect(migrations.length).toBeGreaterThanOrEqual(4);
+
+    for (const migration of migrations) {
+      const sql = migration.queries.join("\n");
+      expect(sql).not.toMatch(/\bdatetime\s*\(\s*['"]now['"]\s*\)/i);
+      expect(sql).not.toMatch(/\bINSERT\s+OR\s+REPLACE\b/i);
+      expect(sql).not.toMatch(/\bWITHOUT\s+ROWID\b/i);
+    }
   });
 
   it("creates all 11 relational tables, 2 FTS5 virtual tables, all indexes, and triggers", async () => {
