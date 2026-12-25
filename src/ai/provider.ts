@@ -1,10 +1,7 @@
 import type { AppEnv } from "../types/env";
 import { createDecisionProvider, type DecisionProvider } from "./decisions";
 import { createEmbeddingProvider, type EmbeddingProvider } from "./embeddings";
-import { AIProviderError } from "./errors";
 import { createExtractionProvider, type ExtractionProvider } from "./extraction";
-
-export { AIProviderError };
 
 export interface AIProviderBundle {
   embedding: EmbeddingProvider;

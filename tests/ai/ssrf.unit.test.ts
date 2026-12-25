@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AIProviderError } from "../../src/ai/provider";
+import { AIProviderError } from "../../src/ai/errors";
 import { assertSafeExternalUrl, buildAllowedAiHosts, safeFetch } from "../../src/ai/ssrf";
 
 afterEach(() => {
