@@ -17,13 +17,11 @@ import {
   type DecideChoiceParams,
   type DecideYesNoParams,
   type DecisionProvider,
-  type RerankResult,
   type YesNoDecision,
 } from "./types";
 
 export function createWorkersAiDecisionProvider(env: AppEnv): DecisionProvider {
   const model = env.CLOUDFLARE_AI_DECISION_MODEL || "@cf/meta/llama-4-scout-17b-16e-instruct";
-  const rerankerModel = env.CLOUDFLARE_AI_RERANKER_MODEL || "@cf/baai/bge-reranker-base";
   const providerName = "workers-ai";
 
   async function runWorkersAiSchema<T>(params: {
@@ -96,64 +94,6 @@ export function createWorkersAiDecisionProvider(env: AppEnv): DecisionProvider {
         schema,
       });
       return buildChoiceDecision(parsed.choice, parsed.probabilities, optionKeys, providerName);
-    },
-    async rerank(query: string, documents: string[]): Promise<RerankResult[]> {
-      if (documents.length === 0) {
-        return [];
-      }
-      if (!env.AI || typeof env.AI.run !== "function") {
-        throw new AIProviderError(
-          "provider_misconfigured",
-          providerName,
-          "Workers AI binding (AI) is not configured",
-        );
-      }
-
-      let result: unknown;
-      try {
-        const runAi = env.AI.run as (
-          modelName: string,
-          inputs: Record<string, unknown>,
-        ) => Promise<unknown>;
-        result = await runAi(rerankerModel, {
-          query,
-          contexts: documents.map((text) => ({ text })),
-        });
-      } catch (err) {
-        if (err instanceof AIProviderError) {
-          throw err;
-        }
-        throw new AIProviderError(
-          "provider_request_failed",
-          providerName,
-          `Workers AI reranker failed: ${err instanceof Error ? err.message : String(err)}`,
-          undefined,
-          { cause: err },
-        );
-      }
-
-      const items = (result as { response?: Array<{ id?: unknown; score?: unknown }> } | null)
-        ?.response;
-      if (!Array.isArray(items)) {
-        throw new AIProviderError(
-          "invalid_decision_output",
-          providerName,
-          "Workers AI reranker returned invalid response",
-        );
-      }
-
-      const mapped: RerankResult[] = [];
-      for (const item of items) {
-        if (
-          typeof item?.id === "number" &&
-          Number.isInteger(item.id) &&
-          typeof item?.score === "number" &&
-          Number.isFinite(item.score)
-        ) {
-          mapped.push({ index: item.id, score: item.score });
-        }
-      }
-      return mapped.sort((a, b) => b.score - a.score);
     },
   };
 }

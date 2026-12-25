@@ -109,6 +109,13 @@ describe("src/graph/entity-resolution: resolveEntityBatch", () => {
             v[21] = Math.sqrt(1 - 0.82 * 0.82);
             return v;
           }
+          if (text.startsWith("Acme Corporation\n")) {
+            // Re-embedded vector using canonical mergeTarget.name
+            const v = new Array<number>(VECTOR_DIMENSIONS).fill(0);
+            v[20] = 0.97;
+            v[25] = Math.sqrt(1 - 0.97 * 0.97);
+            return v;
+          }
           if (text.startsWith("Acme Hardware\n")) {
             // Cosine 0.78 with basis(20) (in [0.72, 0.90) -> decision NO)
             const v = new Array<number>(VECTOR_DIMENSIONS).fill(0);
@@ -171,9 +178,12 @@ describe("src/graph/entity-resolution: resolveEntityBatch", () => {
       vectorAutoMerges: 1,
       decisionCalls: 2,
       created: 3,
-      embeddingsComputed: 5,
+      embeddingsComputed: 6,
     });
-    expect(embedSpy).toHaveBeenCalledTimes(1);
+    expect(embedSpy).toHaveBeenCalledTimes(2);
+    expect(embedSpy).toHaveBeenNthCalledWith(2, [
+      "Acme Corporation\nEnterprise cloud software vendor",
+    ]);
     expect(decideYesNoSpy).toHaveBeenCalledTimes(2);
     expect(result.nameToUuid["cf workers"]).toBe(autoMergeTargetUuid);
     expect(result.nameToUuid["acme corp"]).toBe(bandTargetUuid);
@@ -182,13 +192,17 @@ describe("src/graph/entity-resolution: resolveEntityBatch", () => {
     expect(result.nameToUuid["isolated entity"]).not.toBe("eb000001-0000-0000-0000-000000000001");
 
     // CF Workers had unchanged summary ("Serverless edge compute"), so its vector MUST NOT be re-upserted;
-    // only Acme Corp (summary changed) + 3 new entities = 4 vectors upserted!
-    const upsertedIds = upsertSpy.mock.calls.flatMap((call) => call[0].map((v) => v.id));
+    // only Acme Corp (summary changed, re-embedded under canonical name) + 3 new entities = 4 vectors upserted!
+    const upsertedRecords = upsertSpy.mock.calls.flatMap((call) => call[0]);
+    const upsertedIds = upsertedRecords.map((v) => v.id);
     const cfWorkersVectorId = await toVectorId("tenant-a", "e", autoMergeTargetUuid);
     const acmeCorpVectorId = await toVectorId("tenant-a", "e", bandTargetUuid);
     expect(upsertedIds).not.toContain(cfWorkersVectorId);
     expect(upsertedIds).toContain(acmeCorpVectorId);
     expect(upsertedIds).toHaveLength(4);
+    const acmeUpserted = upsertedRecords.find((v) => v.id === acmeCorpVectorId);
+    expect(acmeUpserted?.values[20]).toBeCloseTo(0.97, 6);
+    expect(acmeUpserted?.values[25]).toBeCloseTo(Math.sqrt(1 - 0.97 * 0.97), 6);
 
     // Check merged labels and updated summary on Acme Corporation
     const acmeRow = await testEnv.DB.prepare(

@@ -1,3 +1,4 @@
+import { compareLex } from "../../src/lib/collections";
 import {
   assertValidVectorValues,
   cosineSimilarity,
@@ -291,7 +292,7 @@ export class MockVectorize implements VectorizeIndex {
       if (b.score !== a.score) {
         return b.score - a.score;
       }
-      return a.record.id < b.record.id ? -1 : a.record.id > b.record.id ? 1 : 0;
+      return compareLex(a.record.id, b.record.id);
     });
 
     const returnValues = options.returnValues === true;

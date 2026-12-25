@@ -4,7 +4,7 @@ import { type AuthContext, AuthError } from "../auth/types";
 import { D1_MAX_IN_PARAMS } from "../db/batch";
 import { resolveTargetTenantId } from "../db/tenants";
 import type { SagaRecord } from "../db/types";
-import { chunkArray, compareLex, parseJsonStringArray } from "../lib/collections";
+import { chunkArray, compareLex, parseDistinctJsonStringArray } from "../lib/collections";
 
 const SAGA_SUMMARY_SYSTEM_PROMPT =
   "You synthesize chronological episode sequences into a concise, accurate narrative summary. Preserve temporal progression and key facts without inventing details.";
@@ -55,10 +55,6 @@ function sortSagaEpisodesChronologically(episodes: SagaEpisodeRow[]): void {
       compareDateTimeStrings(a.created_at, b.created_at) ||
       compareLex(a.uuid, b.uuid),
   );
-}
-
-function parseEpisodeUuids(raw: string): string[] {
-  return Array.from(new Set(parseJsonStringArray(raw)));
 }
 
 function buildSagaPrompt(sagaName: string, episodes: readonly SagaEpisodeRow[]): string {
@@ -134,10 +130,7 @@ export async function summarizeSaga(
     throw new AuthError(400, "invalid_input", "saga_name must be a non-empty string");
   }
 
-  const effectiveRequestedTenantId =
-    input.tenantId ??
-    (auth.kind === "bootstrap" && auth.tenantId !== "__platform__" ? auth.tenantId : undefined);
-  const tenantId = await resolveTargetTenantId(deps.db, auth, effectiveRequestedTenantId);
+  const tenantId = await resolveTargetTenantId(deps.db, auth, input.tenantId);
   assertGroupAllowed(auth, input.groupId);
 
   const sagaRow = await deps.db
@@ -160,7 +153,7 @@ export async function summarizeSaga(
     );
   }
 
-  const episodeUuids = parseEpisodeUuids(sagaRow.episode_uuids).slice(-50);
+  const episodeUuids = parseDistinctJsonStringArray(sagaRow.episode_uuids).slice(-50);
   const orderedEpisodes = await loadChronologicalEpisodes(
     deps.db,
     tenantId,

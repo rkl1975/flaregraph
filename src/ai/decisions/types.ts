@@ -25,17 +25,11 @@ export interface ChoiceDecision<K extends string> {
   probabilities: Record<K, number>;
 }
 
-export interface RerankResult {
-  index: number;
-  score: number;
-}
-
 export interface DecisionProvider {
   readonly providerName: string;
   readonly model: string;
   decideYesNo(params: DecideYesNoParams): Promise<YesNoDecision>;
   decideChoice<K extends string>(params: DecideChoiceParams<K>): Promise<ChoiceDecision<K>>;
-  rerank?(query: string, documents: string[]): Promise<RerankResult[]>;
 }
 
 export interface DecisionProviderOptions {

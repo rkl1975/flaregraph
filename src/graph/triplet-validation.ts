@@ -1,7 +1,8 @@
 import { AuthError } from "../auth/types";
 import type { EdgeRecord, EntityRecord } from "../db/types";
 import { canonicalJson } from "../lib/canonical-json";
-import { computeEntityTextSha256, normalizeEntityName, parseLabelsJson } from "./text";
+import { parseJsonStringArray } from "../lib/collections";
+import { computeEntityTextSha256, normalizeEntityName } from "./text";
 
 export interface TripletEntityInput {
   uuid?: string;
@@ -148,7 +149,7 @@ export async function buildEntityDraft(
     inputLabels !== undefined
       ? inputLabels
       : existing
-        ? parseLabelsJson(existing.labels)
+        ? parseJsonStringArray(existing.labels)
         : ["Entity"];
   const labelsJson = JSON.stringify(labels);
   const summary =
