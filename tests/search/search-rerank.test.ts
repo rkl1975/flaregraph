@@ -6,15 +6,15 @@ import {
   searchFactsService,
   searchNodesService,
 } from "../../src/services/graphiti";
-import type { AppEnv } from "../../src/types/env";
 import { TenantVectorizeClient } from "../../src/vector/client";
 import { createTestAIProviders } from "../helpers/ai";
 import { makeApiKeyAuth } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
+import type { TestAppEnv } from "../helpers/env";
 import { MockVectorize } from "../helpers/mock-vectorize";
 import { makeDeterministicVector } from "../helpers/vectors";
 
-const testEnv = env as unknown as AppEnv;
+const testEnv = env as unknown as TestAppEnv;
 
 describe("src/search/rerank: feature-flagged D1 search reranking integration", () => {
   beforeAll(async () => {

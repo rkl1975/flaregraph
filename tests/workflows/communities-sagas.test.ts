@@ -20,11 +20,12 @@ import {
 } from "../helpers/ai";
 import { makeApiKeyAuth, makeBootstrapAuth } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
+import type { TestAppEnv } from "../helpers/env";
 import { MockVectorize } from "../helpers/mock-vectorize";
 import { makeBasisVector } from "../helpers/vectors";
 import { createRecordingStep } from "../helpers/workflows";
 
-const testEnv = env as unknown as AppEnv;
+const testEnv = env as unknown as TestAppEnv;
 const BASE_ISO = "2026-12-06T00:00:00.000Z";
 
 function makeMockEmbedding(): RecordedMockEmbeddingProvider {

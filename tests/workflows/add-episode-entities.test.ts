@@ -15,12 +15,13 @@ import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
 import { AddEpisodeWorkflow, runAddEpisodePipeline } from "../../src/workflows/add-episode";
 import { mintTestKey } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables } from "../helpers/db";
+import type { TestAppEnv } from "../helpers/env";
 import { MockVectorize } from "../helpers/mock-vectorize";
 import { makeBasisVector, VECTOR_DIMENSIONS } from "../helpers/vectors";
 import { createRecordingStep } from "../helpers/workflows";
 import { makeMockAi, seedEntityRow, seedEpisodeRow, WORKFLOW_TEST_NOW_ISO } from "./fixtures";
 
-const testEnv = env as unknown as AppEnv;
+const testEnv = env as unknown as TestAppEnv;
 
 describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWorkflow steps 1-3 & entity resolution", () => {
   let mockIndex: MockVectorize;

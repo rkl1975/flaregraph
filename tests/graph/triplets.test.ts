@@ -4,14 +4,14 @@ import type { EmbeddingProvider } from "../../src/ai/embeddings";
 import { AuthError, sha256Hex } from "../../src/auth/keys";
 import { addTriplet, normalizeEntityName } from "../../src/graph/triplets";
 import { searchEdgesFts, searchEntitiesFts } from "../../src/search/fts";
-import type { AppEnv } from "../../src/types/env";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
 import { VECTOR_DIMENSIONS } from "../../src/vector/constants";
 import { makeApiKeyAuth, makeBootstrapAuth } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
+import type { TestAppEnv } from "../helpers/env";
 import { MockVectorize } from "../helpers/mock-vectorize";
 
-const testEnv = env as unknown as AppEnv;
+const testEnv = env as unknown as TestAppEnv;
 
 interface CountingEmbeddingMock {
   provider: EmbeddingProvider;

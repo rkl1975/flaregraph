@@ -4,11 +4,6 @@ type WidenStrings<T> = {
   [K in keyof T]: T[K] extends string ? string : T[K];
 };
 
-export interface TestD1Migration {
-  name: string;
-  queries: string[];
-}
-
 export interface RuntimeSecrets {
   BOOTSTRAP_ADMIN_TOKEN?: string;
   API_KEY_PEPPER?: string;
@@ -17,10 +12,6 @@ export interface RuntimeSecrets {
   OPENAI_API_KEY?: string;
   OPENAI_COMPAT_API_KEY?: string;
   TYPESAFE_API_KEY?: string;
-}
-
-export interface TestEnvBindings {
-  TEST_MIGRATIONS?: TestD1Migration[];
 }
 
 export interface TypedWorkflowAndQueueBindings {
@@ -35,5 +26,4 @@ export type AppEnv = Omit<
   "INGEST_QUEUE" | "ADD_EPISODE_WORKFLOW" | "BUILD_COMMUNITIES_WORKFLOW" | "REEMBED_GRAPH_WORKFLOW"
 > &
   TypedWorkflowAndQueueBindings &
-  RuntimeSecrets &
-  TestEnvBindings;
+  RuntimeSecrets;

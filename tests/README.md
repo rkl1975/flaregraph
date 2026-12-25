@@ -45,6 +45,7 @@ Safe to import from both the `unit` (Node) and `workers` (Miniflare) Vitest proj
 
 ### Workers / Miniflare Helpers
 Import only from tests running under the `workers` Vitest project:
+- `tests/helpers/env.ts`: test-only Worker environment types (`TestD1Migration`, `TestEnvBindings`, `TestAppEnv = AppEnv & TestEnvBindings`) keeping `TEST_MIGRATIONS` out of `src/types/env.ts`.
 - `tests/helpers/auth.ts`: D1-backed API key minting (`mintTestKey`) plus re-exported `makeApiKeyAuth` / `makeBootstrapAuth`.
 - `tests/helpers/db.ts`: idempotent `ensureTestMigrations`, FK-safe `resetAllTables` (clearing all user tables including `groups`), `seedTenant`, and re-exported `DEFAULT_TEST_NOW_MS` / `DEFAULT_TEST_NOW_ISO` (uses `cloudflare:test`).
 - `tests/helpers/app.ts`: full Worker harness (`createTestHarness`), `restRequest`, `postMcpRpc`, and `callMcpTool` (uses `cloudflare:workers`).
