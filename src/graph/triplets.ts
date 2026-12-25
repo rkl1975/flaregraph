@@ -5,12 +5,9 @@ import { resolveTargetTenantId } from "../db/tenants";
 import type { EdgeRecord, EntityRecord } from "../db/types";
 import { canonicalJson } from "../lib/canonical-json";
 import { parseJsonStringArray } from "../lib/collections";
-import { sha256Hex } from "../lib/crypto";
 import { ServiceError } from "../services/errors";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
-import { normalizeEntityName } from "./entity-resolution";
-
-export { normalizeEntityName };
+import { computeEdgeTextSha256, computeEntityTextSha256, normalizeEntityName } from "./text";
 
 export interface TripletEntityInput {
   uuid?: string;
@@ -210,7 +207,7 @@ async function buildEntityDraft(
         : null;
 
   const text = `${name}\n${summary}`;
-  const textSha256 = await sha256Hex(text);
+  const textSha256 = await computeEntityTextSha256(name, summary);
   const needsEmbed = existing === null || existing.text_sha256 !== textSha256;
 
   return {
@@ -425,7 +422,7 @@ export async function addTriplet(
 
   const edgeUuid = existingEdge ? existingEdge.uuid : (edgeUuidInput ?? crypto.randomUUID());
   const edgeText = `${edgeName}\n${edgeFact}`;
-  const edgeTextSha256 = await sha256Hex(edgeText);
+  const edgeTextSha256 = await computeEdgeTextSha256(edgeName, edgeFact);
   const edgeNeedsEmbed = existingEdge === null || existingEdge.text_sha256 !== edgeTextSha256;
 
   const validAt =

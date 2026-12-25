@@ -1,48 +1,31 @@
-import { z } from "zod";
 import type { DecisionProvider } from "../ai/decisions";
 import type { EmbeddingProvider } from "../ai/embeddings";
 import { assertUtf8MaxBytes } from "../auth/scopes";
 import { type AuthContext, AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
-import { chunkArray, parseJsonStringArray } from "../lib/collections";
-import { sha256Hex } from "../lib/crypto";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
+import {
+  createEntityUpsertStatement,
+  createEpisodeEntityStatement,
+  type EntityRow,
+  fetchEntitiesByNormalizedNames,
+  fetchEntitiesByUuids,
+} from "./entity-store";
+import type { ExtractedEntity } from "./extraction-schema";
+import {
+  arraysEqual,
+  computeEntityTextSha256,
+  deduplicateBatchEntities,
+  mergeAttributes,
+  mergeLabelArrays,
+  type NormalizedCandidate,
+  parseAttributesJson,
+  parseLabelsJson,
+} from "./text";
 
 export const ENTITY_AUTO_MERGE_SCORE = 0.9;
 export const ENTITY_DECISION_MIN_SCORE = 0.72;
 export const ENTITY_VECTOR_TOP_K = 3;
 export const ENTITY_RESOLUTION_BATCH_SIZE = 10;
-const D1_IN_CLAUSE_CHUNK_SIZE = 50;
-
-export const JsonScalarSchema = z.union([z.string(), z.number(), z.boolean(), z.null()]);
-export type JsonScalar = z.infer<typeof JsonScalarSchema>;
-
-export const ExtractedEntitySchema = z.object({
-  name: z.string().min(1),
-  labels: z.array(z.string()).default(["Entity"]),
-  summary: z.string().default(""),
-  attributes: z.record(z.string(), JsonScalarSchema).nullable().optional(),
-});
-export type ExtractedEntity = z.infer<typeof ExtractedEntitySchema>;
-
-export const ExtractedFactSchema = z.object({
-  source_entity_name: z.string().min(1),
-  target_entity_name: z.string().min(1),
-  name: z.string().min(1),
-  fact: z.string().min(1),
-  valid_at: z.string().nullable().optional(),
-  invalid_at: z.string().nullable().optional(),
-  attributes: z.record(z.string(), JsonScalarSchema).nullable().optional(),
-});
-export type ExtractedFact = z.infer<typeof ExtractedFactSchema>;
-
-export const MAX_EXTRACTED_ENTITIES = 50;
-export const MAX_EXTRACTED_FACTS = 100;
-
-export const EpisodeExtractionSchema = z.object({
-  entities: z.array(ExtractedEntitySchema).max(MAX_EXTRACTED_ENTITIES),
-  facts: z.array(ExtractedFactSchema).max(MAX_EXTRACTED_FACTS),
-});
-export type EpisodeExtraction = z.infer<typeof EpisodeExtractionSchema>;
 
 export interface ResolveEntityBatchDeps {
   db: D1Database;
@@ -70,255 +53,6 @@ export interface ResolveEntityBatchStats {
 export interface ResolveEntityBatchResult {
   nameToUuid: Record<string, string>;
   stats: ResolveEntityBatchStats;
-}
-
-interface EntityRow {
-  uuid: string;
-  name: string;
-  normalized_name: string;
-  summary: string;
-  labels: string;
-  text_sha256: string;
-  attributes: string | null;
-}
-
-interface NormalizedCandidate {
-  name: string;
-  normalizedName: string;
-  labels: string[];
-  summary: string;
-  attributes: Record<string, JsonScalar> | null;
-}
-
-export function normalizeEntityName(name: string): string {
-  return name.trim().toLowerCase().replace(/\s+/g, " ");
-}
-
-export async function computeEntityTextSha256(name: string, summary: string): Promise<string> {
-  return sha256Hex(`${name}\n${summary}`);
-}
-
-function cleanLabels(labels: readonly string[] | undefined): string[] {
-  const cleaned: string[] = [];
-  for (const label of labels ?? []) {
-    const trimmed = label.trim();
-    if (trimmed.length > 0 && !cleaned.includes(trimmed)) {
-      cleaned.push(trimmed);
-    }
-  }
-  return cleaned.length > 0 ? cleaned : ["Entity"];
-}
-
-function mergeLabelArrays(existing: readonly string[], incoming: readonly string[]): string[] {
-  const merged: string[] = [];
-  for (const label of [...existing, ...incoming]) {
-    const trimmed = label.trim();
-    if (trimmed.length > 0 && !merged.includes(trimmed)) {
-      merged.push(trimmed);
-    }
-  }
-  return merged.length > 0 ? merged : ["Entity"];
-}
-
-function parseEntityLabelsJson(raw: string): string[] {
-  return cleanLabels(parseJsonStringArray(raw));
-}
-
-function parseAttributesJson(raw: string | null): Record<string, JsonScalar> | null {
-  if (!raw) {
-    return null;
-  }
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      return null;
-    }
-    return parsed as Record<string, JsonScalar>;
-  } catch {
-    return null;
-  }
-}
-
-function mergeAttributes(
-  existing: Record<string, JsonScalar> | null,
-  incoming: Record<string, JsonScalar> | null | undefined,
-): Record<string, JsonScalar> | null {
-  if (!existing && !incoming) {
-    return null;
-  }
-  return {
-    ...(existing ?? {}),
-    ...(incoming ?? {}),
-  };
-}
-
-function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
-  if (a.length !== b.length) {
-    return false;
-  }
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function deduplicateBatchEntities(entities: readonly ExtractedEntity[]): NormalizedCandidate[] {
-  const byNorm = new Map<string, NormalizedCandidate>();
-
-  for (const entity of entities) {
-    const trimmedName = entity.name.trim();
-    const normalizedName = normalizeEntityName(trimmedName);
-    if (normalizedName.length === 0) {
-      continue;
-    }
-
-    const incomingLabels = cleanLabels(entity.labels);
-    const incomingSummary = entity.summary.trim();
-    const incomingAttributes = entity.attributes ?? null;
-
-    const existing = byNorm.get(normalizedName);
-    if (!existing) {
-      byNorm.set(normalizedName, {
-        name: trimmedName,
-        normalizedName,
-        labels: incomingLabels,
-        summary: incomingSummary,
-        attributes: incomingAttributes ? { ...incomingAttributes } : null,
-      });
-      continue;
-    }
-
-    existing.labels = mergeLabelArrays(existing.labels, incomingLabels);
-    if (incomingSummary.length > existing.summary.length) {
-      existing.summary = incomingSummary;
-    }
-    existing.attributes = mergeAttributes(existing.attributes, incomingAttributes);
-  }
-
-  return Array.from(byNorm.values());
-}
-
-async function fetchEntitiesByNormalizedNames(
-  db: D1Database,
-  tenantId: string,
-  groupId: string,
-  normalizedNames: readonly string[],
-): Promise<Map<string, EntityRow>> {
-  const result = new Map<string, EntityRow>();
-  if (normalizedNames.length === 0) {
-    return result;
-  }
-
-  for (const chunk of chunkArray(normalizedNames, D1_IN_CLAUSE_CHUNK_SIZE)) {
-    const placeholders = chunk.map(() => "?").join(", ");
-    const sql = `SELECT uuid, name, normalized_name, summary, labels, text_sha256, attributes
-      FROM entities
-      WHERE tenant_id = ? AND group_id = ? AND normalized_name IN (${placeholders})`;
-    const queryResult = await db
-      .prepare(sql)
-      .bind(tenantId, groupId, ...chunk)
-      .all<EntityRow>();
-
-    for (const row of queryResult.results ?? []) {
-      if (!result.has(row.normalized_name)) {
-        result.set(row.normalized_name, row);
-      }
-    }
-  }
-
-  return result;
-}
-
-async function fetchEntitiesByUuids(
-  db: D1Database,
-  tenantId: string,
-  groupId: string,
-  uuids: readonly string[],
-): Promise<Map<string, EntityRow>> {
-  const result = new Map<string, EntityRow>();
-  if (uuids.length === 0) {
-    return result;
-  }
-
-  const uniqueUuids = Array.from(new Set(uuids));
-  for (const chunk of chunkArray(uniqueUuids, D1_IN_CLAUSE_CHUNK_SIZE)) {
-    const placeholders = chunk.map(() => "?").join(", ");
-    const sql = `SELECT uuid, name, normalized_name, summary, labels, text_sha256, attributes
-      FROM entities
-      WHERE tenant_id = ? AND group_id = ? AND uuid IN (${placeholders})`;
-    const queryResult = await db
-      .prepare(sql)
-      .bind(tenantId, groupId, ...chunk)
-      .all<EntityRow>();
-
-    for (const row of queryResult.results ?? []) {
-      result.set(row.uuid, row);
-    }
-  }
-
-  return result;
-}
-
-function createEntityUpsertStatement(
-  db: D1Database,
-  row: {
-    tenantId: string;
-    uuid: string;
-    groupId: string;
-    name: string;
-    normalizedName: string;
-    labelsJson: string;
-    summary: string;
-    textSha256: string;
-    attributesJson: string | null;
-    nowIso: string;
-  },
-): D1PreparedStatement {
-  return db
-    .prepare(
-      `INSERT INTO entities (
-        tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, attributes, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(tenant_id, uuid) DO UPDATE SET
-        labels = excluded.labels,
-        summary = excluded.summary,
-        text_sha256 = excluded.text_sha256,
-        attributes = excluded.attributes,
-        updated_at = excluded.updated_at`,
-    )
-    .bind(
-      row.tenantId,
-      row.uuid,
-      row.groupId,
-      row.name,
-      row.normalizedName,
-      row.labelsJson,
-      row.summary,
-      row.textSha256,
-      row.attributesJson,
-      row.nowIso,
-      row.nowIso,
-    );
-}
-
-export function createEpisodeEntityStatement(
-  db: D1Database,
-  tenantId: string,
-  groupId: string,
-  episodeUuid: string,
-  entityUuid: string,
-  nowIso: string,
-): D1PreparedStatement {
-  return db
-    .prepare(
-      `INSERT INTO episode_entities (
-        tenant_id, group_id, episode_uuid, entity_uuid, created_at
-      ) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(tenant_id, episode_uuid, entity_uuid) DO NOTHING`,
-    )
-    .bind(tenantId, groupId, episodeUuid, entityUuid, nowIso);
 }
 
 export async function resolveEntityBatch(
@@ -438,7 +172,7 @@ export async function resolveEntityBatch(
               },
               existing: {
                 name: matchedRow.name,
-                labels: parseEntityLabelsJson(matchedRow.labels),
+                labels: parseLabelsJson(matchedRow.labels),
                 summary: matchedRow.summary,
               },
               similarityScore: Number(topBackedMatch.score.toFixed(4)),
@@ -459,7 +193,7 @@ export async function resolveEntityBatch(
         nameToUuid[item.normalizedName] = mergeTarget.uuid;
         episodeEntityUuids.add(mergeTarget.uuid);
 
-        const existingLabels = parseEntityLabelsJson(mergeTarget.labels);
+        const existingLabels = parseLabelsJson(mergeTarget.labels);
         const mergedLabels = mergeLabelArrays(existingLabels, item.labels);
         const existingAttrs = parseAttributesJson(mergeTarget.attributes);
         const mergedAttrs = mergeAttributes(existingAttrs, item.attributes);

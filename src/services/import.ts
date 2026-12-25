@@ -2,7 +2,7 @@ import { assertGroupAllowed, requireScope, resolveReadableGroupIds } from "../au
 import { type AuthContext, AuthError } from "../auth/types";
 import { runD1Batches } from "../db/batch";
 import { getTenantById } from "../db/tenants";
-import { normalizeEntityName } from "../graph/entity-resolution";
+import { computeEdgeTextSha256, computeEntityTextSha256, normalizeEntityName } from "../graph/text";
 import { chunkArray } from "../lib/collections";
 import { sha256Hex } from "../lib/crypto";
 import { ImportRecordsSchema } from "../schemas/admin";
@@ -298,7 +298,7 @@ export async function importRecordsService(
   const preparedEntities = await Promise.all(
     parsed.entities.map(async (entity) => {
       const textSha256 =
-        entity.text_sha256 ?? (await sha256Hex(`${entity.name}\n${entity.summary}`));
+        entity.text_sha256 ?? (await computeEntityTextSha256(entity.name, entity.summary));
       const existingSha = existingEntityHashes.get(entity.uuid);
       if (existingSha !== textSha256) {
         embedItems.push({
@@ -322,7 +322,7 @@ export async function importRecordsService(
 
   const preparedEdges = await Promise.all(
     parsed.edges.map(async (edge) => {
-      const textSha256 = edge.text_sha256 ?? (await sha256Hex(`${edge.name}\n${edge.fact}`));
+      const textSha256 = edge.text_sha256 ?? (await computeEdgeTextSha256(edge.name, edge.fact));
       const existingSha = existingEdgeHashes.get(edge.uuid);
       if (existingSha !== textSha256) {
         embedItems.push({
