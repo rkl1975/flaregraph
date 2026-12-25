@@ -8,6 +8,7 @@ import {
   collectContradictionCandidates,
   deterministicEdgeUuid,
   evaluateTemporalInvalidation,
+  normalizeExtractedTimestamp,
   type PreparedFact,
   parseIsoTimestampMs,
 } from "./edge-candidates";
@@ -20,7 +21,7 @@ import {
 } from "./edge-store";
 import type { ExtractedFact } from "./extraction-schema";
 import { resolveMissingFactEntities } from "./fallback-entities";
-import { computeEdgeTextSha256, normalizeEntityName } from "./text";
+import { computeEdgeTextSha256, getOwnString, normalizeEntityName, setOwnString } from "./text";
 
 export const EDGE_SIMILARITY_CANDIDATE_THRESHOLD = 0.8;
 export const EDGE_RESOLUTION_BATCH_SIZE = 10;
@@ -76,7 +77,7 @@ export async function resolveAndInvalidateEdgeBatch(
   const resolvedNameToUuid: Record<string, string> = {};
   for (const [key, uuid] of Object.entries(input.nameToUuid)) {
     if (typeof uuid === "string" && uuid.length > 0) {
-      resolvedNameToUuid[normalizeEntityName(key)] = uuid;
+      setOwnString(resolvedNameToUuid, normalizeEntityName(key), uuid);
     }
   }
 
@@ -124,8 +125,8 @@ export async function resolveAndInvalidateEdgeBatch(
     }
     const sourceNorm = normalizeEntityName(fact.source_entity_name);
     const targetNorm = normalizeEntityName(fact.target_entity_name);
-    const sourceUuid = resolvedNameToUuid[sourceNorm];
-    const targetUuid = resolvedNameToUuid[targetNorm];
+    const sourceUuid = getOwnString(resolvedNameToUuid, sourceNorm);
+    const targetUuid = getOwnString(resolvedNameToUuid, targetNorm);
     if (!sourceUuid || !targetUuid) {
       throw new Error(
         `Failed to resolve entity UUIDs for fact '${fact.name}' (${fact.source_entity_name} -> ${fact.target_entity_name})`,
@@ -253,13 +254,14 @@ export async function resolveAndInvalidateEdgeBatch(
       vectorTopK: EDGE_VECTOR_TOP_K,
     });
 
-    const rawValidAt = item.fact.valid_at?.trim();
-    const newValidAt = rawValidAt && rawValidAt.length > 0 ? rawValidAt : input.referenceTime;
-    const newValidAtMs = parseIsoTimestampMs(newValidAt, input.referenceTime, nowIso);
+    const normalizedRefTime =
+      normalizeExtractedTimestamp(input.referenceTime) ??
+      normalizeExtractedTimestamp(nowIso) ??
+      nowIso;
+    const newValidAt = normalizeExtractedTimestamp(item.fact.valid_at) ?? normalizedRefTime;
+    const newValidAtMs = parseIsoTimestampMs(newValidAt, normalizedRefTime, nowIso);
 
-    const rawExplicitInvalidAt = item.fact.invalid_at?.trim();
-    const explicitInvalidAt =
-      rawExplicitInvalidAt && rawExplicitInvalidAt.length > 0 ? rawExplicitInvalidAt : null;
+    const explicitInvalidAt = normalizeExtractedTimestamp(item.fact.invalid_at);
 
     const evaluation = await evaluateTemporalInvalidation({
       decision: deps.decision,

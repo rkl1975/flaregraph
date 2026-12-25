@@ -2,6 +2,7 @@ import type { EmbeddingProvider } from "../ai/embeddings";
 import { assertGroupAllowed, assertUtf8MaxBytes } from "../auth/scopes";
 import { type AuthContext, AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
 import { resolveTargetTenantId } from "../db/tenants";
+import type { EntityRecord } from "../db/types";
 import { ServiceError } from "../services/errors";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
 import { computeEdgeTextSha256, normalizeEntityName } from "./text";
@@ -125,12 +126,13 @@ export async function addTriplet(
   );
 
   const targetNormalizedName = normalizeEntityName(targetNameCheck);
-  const isSameAsSource =
+  let isSameAsSource =
     (targetUuidInput !== undefined && targetUuidInput === sourceDraft.uuid) ||
     (targetUuidInput === undefined && targetNormalizedName === sourceDraft.normalizedName);
 
-  let targetDraft: ResolvedEntityDraft;
-  if (isSameAsSource) {
+  const buildSameEntityTargetDraft = (
+    targetExistingEntity: EntityRecord | null,
+  ): Promise<ResolvedEntityDraft> => {
     const mergedTargetInput: TripletEntityInput = {
       ...input.targetEntity,
       name: targetUuidInput === undefined ? sourceDraft.name : input.targetEntity.name,
@@ -141,14 +143,19 @@ export async function addTriplet(
           ? input.targetEntity.attributes
           : input.sourceEntity.attributes,
     };
-    targetDraft = await buildEntityDraft(
+    return buildEntityDraft(
       mergedTargetInput,
       "targetEntity",
-      sourceExisting,
+      targetExistingEntity,
       sourceDraft.uuid,
       false,
       nowIso,
     );
+  };
+
+  let targetDraft: ResolvedEntityDraft;
+  if (isSameAsSource) {
+    targetDraft = await buildSameEntityTargetDraft(sourceExisting);
   } else {
     const targetExisting = await lookupEntityInD1(
       deps.db,
@@ -158,14 +165,19 @@ export async function addTriplet(
       targetUuidInput,
       targetNormalizedName,
     );
-    targetDraft = await buildEntityDraft(
-      input.targetEntity,
-      "targetEntity",
-      targetExisting,
-      targetUuidInput,
-      targetUuidInput === undefined && targetExisting !== null,
-      nowIso,
-    );
+    if (targetExisting !== null && targetExisting.uuid === sourceDraft.uuid) {
+      isSameAsSource = true;
+      targetDraft = await buildSameEntityTargetDraft(targetExisting);
+    } else {
+      targetDraft = await buildEntityDraft(
+        input.targetEntity,
+        "targetEntity",
+        targetExisting,
+        targetUuidInput,
+        targetUuidInput === undefined && targetExisting !== null,
+        nowIso,
+      );
+    }
   }
 
   // Deduplicate entity embedding/upsert when source and target share the same UUID.
@@ -194,9 +206,11 @@ export async function addTriplet(
     edgeExpiredAtInput !== undefined
       ? edgeExpiredAtInput
       : edgeInvalidAtInput !== undefined
-        ? edgeInvalidAtInput
-          ? nowIso
-          : null
+        ? edgeInvalidAtInput === null
+          ? null
+          : existingEdge && existingEdge.invalid_at === edgeInvalidAtInput
+            ? (existingEdge.expired_at ?? nowIso)
+            : nowIso
         : (existingEdge?.expired_at ?? null);
   const edgeAttributesJson =
     edgeAttributesInput !== undefined

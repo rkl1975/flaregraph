@@ -27,6 +27,7 @@ class SqlTenantInvariantTests(DiffBaseTestCase):
                 "db.prepare(`SELECT uuid FROM episodes WHERE ${conditions.join(' AND ')}`);\n"
                 "const sqlOk = 'SELECT uuid FROM episodes WHERE tenant_id = ?';\n"
                 "env.DB!.prepare(sqlOk);\n"
+                "db.prepare(\n  // don't break on apostrophe comment\n  'SELECT uuid FROM episodes WHERE tenant_id = ?'\n);\n"
                 "const rx = /abc/g; rx.exec(str);\n",
                 encoding="utf-8",
             )
@@ -77,14 +78,32 @@ class SqlTenantInvariantTests(DiffBaseTestCase):
                 "const unbalConds = ['tenant_id = ?', ') OR (1 = 1']; db.prepare(`SELECT uuid FROM episodes WHERE ${unbalConds.join(' AND ')}`);",
                 "let mutableSql = 'SELECT uuid FROM episodes WHERE tenant_id = ?'; db.prepare(mutableSql);",
                 "db.prepare('DELETE FROM episodes WHERE uuid = ? RETURNING tenant_id = ?');",
+                "let cLet = ['tenant_id = ?']; cLet = ['uuid = ?']; db.prepare(`SELECT uuid FROM episodes WHERE ${cLet.join(' AND ')}`);",
+                "const cIdx = ['tenant_id = ?']; cIdx[0] = 'uuid = ?'; db.prepare(`SELECT uuid FROM episodes WHERE ${cIdx.join(' AND ')}`);",
+                "const cSpl = ['tenant_id = ?']; cSpl.splice(0, 1, 'uuid = ?'); db.prepare(`SELECT uuid FROM episodes WHERE ${cSpl.join(' AND ')}`);",
+                "const cUnsh = ['tenant_id = ?']; cUnsh.unshift('1=1 OR uuid = ?'); db.prepare(`SELECT uuid FROM episodes WHERE ${cUnsh.join(' AND ')}`);",
+                "const cLen = ['tenant_id = ?']; cLen.length = 0; db.prepare(`SELECT uuid FROM episodes WHERE ${cLen.join(' AND ')}`);",
+                "const cOpt = ['tenant_id = ?']; cOpt?.push('1=1 OR uuid = ?'); db.prepare(`SELECT uuid FROM episodes WHERE ${cOpt.join(' AND ')}`);",
+                "function f1() { const sc = ['tenant_id = ?']; } function f2(sc: string[]) { db.prepare(`SELECT uuid FROM episodes WHERE ${sc.join(' AND ')}`); }",
+                "function g1() { const qs = 'SELECT uuid FROM episodes WHERE tenant_id = ?'; } function g2(qs: string) { db.prepare(qs); }",
+                "db.prepare(\n  // don't scan\n  'SELECT uuid FROM episodes WHERE uuid = ?'\n);",
+                "db.prepare('UPDATE OR IGNORE episodes SET name = ? WHERE uuid = ?');",
+                "db.prepare?.('SELECT uuid FROM episodes WHERE uuid = ?');",
+                "db.prepare<Row>('SELECT uuid FROM episodes WHERE uuid = ?');",
             ]
             (root / "src" / "bad.ts").write_text("\n".join(bad_lines) + "\n", encoding="utf-8")
             errs = LINT.check_static_tenant_scoping(root)
-            for idx in range(1, len(bad_lines) + 1):
+            expected_lineno = 1
+            for entry in bad_lines:
                 self.assertTrue(
-                    any(f"src/bad.ts:{idx}:" in e or f"src/bad.ts:{idx} " in e for e in errs),
-                    f"Missing error for src/bad.ts:{idx} ({bad_lines[idx - 1]}). All errs: {errs}",
+                    any(
+                        f"src/bad.ts:{expected_lineno}:" in e
+                        or f"src/bad.ts:{expected_lineno} " in e
+                        for e in errs
+                    ),
+                    f"Missing error for src/bad.ts:{expected_lineno} ({entry!r}). All errs: {errs}",
                 )
+                expected_lineno += entry.count("\n") + 1
 
             # 3. Hash-only allowlist survives file move & detects stale entries
             (root / "src" / "bad.ts").unlink()

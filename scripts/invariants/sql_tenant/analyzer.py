@@ -134,7 +134,7 @@ def _analyze_sql_unit(
 
     # 2. Flag dynamic table/identifier interpolation after FROM/JOIN/UPDATE/INTO (including quoted/schema-prefixed)
     dyn_tbl = re.search(
-        r"""\b(FROM|JOIN|UPDATE|INTO)\s+(?:["`[]?[a-zA-Z_][a-zA-Z0-9_]*["`\]]?\s*\.\s*)?["`[]?\$\{[^}]+\}""",
+        r"""\b(FROM|JOIN|UPDATE(?:\s+OR\s+(?:ABORT|FAIL|IGNORE|REPLACE|ROLLBACK))?|INTO)\s+(?:["`[]?[a-zA-Z_][a-zA-Z0-9_]*["`\]]?\s*\.\s*)?["`[]?\$\{[^}]+\}""",
         norm,
         re.IGNORECASE,
     )
@@ -214,7 +214,11 @@ def _analyze_sql_unit(
 
     # 8. Collect referenced tenant-owned and FTS5 tables (including quoted, schema-prefixed, and comma joins)
     tables: list[str] = []
-    for tm in re.finditer(rf"\b(?:FROM|JOIN|UPDATE)\s+({SQL_TABLE_IDENT_PAT})", scan_target, re.IGNORECASE):
+    for tm in re.finditer(
+        rf"\b(?:FROM|JOIN|UPDATE(?:\s+OR\s+(?:ABORT|FAIL|IGNORE|REPLACE|ROLLBACK))?)\s+({SQL_TABLE_IDENT_PAT})",
+        scan_target,
+        re.IGNORECASE,
+    ):
         tname = _normalize_sql_table_ident(tm.group(1))
         if tname in local_ctes or tname == "__subquery__":
             continue

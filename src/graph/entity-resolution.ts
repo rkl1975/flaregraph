@@ -20,6 +20,7 @@ import {
   type NormalizedCandidate,
   parseAttributesJson,
   parseLabelsJson,
+  setOwnString,
 } from "./text";
 
 export const ENTITY_AUTO_MERGE_SCORE = 0.9;
@@ -53,6 +54,57 @@ export interface ResolveEntityBatchStats {
 export interface ResolveEntityBatchResult {
   nameToUuid: Record<string, string>;
   stats: ResolveEntityBatchStats;
+}
+
+async function mergeEntityCandidate(
+  db: D1Database,
+  input: Pick<ResolveEntityBatchInput, "tenantId" | "groupId">,
+  mergeTarget: EntityRow,
+  item: NormalizedCandidate,
+  nowIso: string,
+  entityUpsertByUuid: Map<string, D1PreparedStatement>,
+): Promise<{ textChanged: boolean; mergedSummary: string }> {
+  const existingLabels = parseLabelsJson(mergeTarget.labels);
+  const mergedLabels = mergeLabelArrays(existingLabels, item.labels);
+  const existingAttrs = parseAttributesJson(mergeTarget.attributes);
+  const mergedAttrs = mergeAttributes(existingAttrs, item.attributes);
+  const mergedSummary =
+    item.summary.length > 0 && item.summary !== mergeTarget.summary
+      ? item.summary
+      : mergeTarget.summary;
+
+  const nextTextSha256 = await computeEntityTextSha256(mergeTarget.name, mergedSummary);
+  const textChanged = nextTextSha256 !== mergeTarget.text_sha256;
+  const labelsChanged = !arraysEqual(existingLabels, mergedLabels);
+  const attrsJson = mergedAttrs ? JSON.stringify(mergedAttrs) : null;
+  const attrsChanged = attrsJson !== mergeTarget.attributes;
+
+  if (textChanged || labelsChanged || attrsChanged) {
+    entityUpsertByUuid.set(
+      mergeTarget.uuid,
+      createEntityUpsertStatement(db, {
+        tenantId: input.tenantId,
+        uuid: mergeTarget.uuid,
+        groupId: input.groupId,
+        name: mergeTarget.name,
+        normalizedName: mergeTarget.normalized_name,
+        labelsJson: JSON.stringify(mergedLabels),
+        summary: mergedSummary,
+        textSha256: nextTextSha256,
+        attributesJson: attrsJson,
+        nowIso,
+      }),
+    );
+  }
+
+  mergeTarget.labels = JSON.stringify(mergedLabels);
+  mergeTarget.attributes = attrsJson;
+  if (textChanged) {
+    mergeTarget.summary = mergedSummary;
+    mergeTarget.text_sha256 = nextTextSha256;
+  }
+
+  return { textChanged, mergedSummary };
 }
 
 export async function resolveEntityBatch(
@@ -89,20 +141,51 @@ export async function resolveEntityBatch(
 
   const unresolved: NormalizedCandidate[] = [];
   const episodeEntityUuids = new Set<string>();
+  const entityUpsertByUuid = new Map<string, D1PreparedStatement>();
+  const vectorsToUpsertByUuid = new Map<string, VectorUpsertRecord>();
+  const exactToReembed: Array<{ uuid: string; text: string }> = [];
 
   for (const candidate of candidates) {
     const exact = existingByNorm.get(candidate.normalizedName);
     if (exact) {
-      nameToUuid[candidate.normalizedName] = exact.uuid;
+      setOwnString(nameToUuid, candidate.normalizedName, exact.uuid);
       episodeEntityUuids.add(exact.uuid);
       stats.exactMatches += 1;
+      const merged = await mergeEntityCandidate(
+        deps.db,
+        input,
+        exact,
+        candidate,
+        nowIso,
+        entityUpsertByUuid,
+      );
+      if (merged.textChanged) {
+        exactToReembed.push({
+          uuid: exact.uuid,
+          text: `${exact.name}\n${merged.mergedSummary}`,
+        });
+      }
     } else {
       unresolved.push(candidate);
     }
   }
 
-  const entityUpsertByUuid = new Map<string, D1PreparedStatement>();
-  const vectorsToUpsertByUuid = new Map<string, VectorUpsertRecord>();
+  if (exactToReembed.length > 0) {
+    const exactVectors = await deps.embedding.embed(exactToReembed.map((item) => item.text));
+    stats.embeddingsComputed += exactToReembed.length;
+    for (let i = 0; i < exactToReembed.length; i++) {
+      const item = exactToReembed[i];
+      const vec = exactVectors[i];
+      if (!item || !vec) {
+        continue;
+      }
+      vectorsToUpsertByUuid.set(item.uuid, {
+        kind: "e",
+        uuid: item.uuid,
+        values: vec,
+      });
+    }
+  }
 
   if (unresolved.length > 0) {
     const embedTexts = unresolved.map((item) => `${item.name}\n${item.summary}`);
@@ -190,47 +273,23 @@ export async function resolveEntityBatch(
       }
 
       if (mergeTarget) {
-        nameToUuid[item.normalizedName] = mergeTarget.uuid;
+        setOwnString(nameToUuid, item.normalizedName, mergeTarget.uuid);
         episodeEntityUuids.add(mergeTarget.uuid);
 
-        const existingLabels = parseLabelsJson(mergeTarget.labels);
-        const mergedLabels = mergeLabelArrays(existingLabels, item.labels);
-        const existingAttrs = parseAttributesJson(mergeTarget.attributes);
-        const mergedAttrs = mergeAttributes(existingAttrs, item.attributes);
-        const mergedSummary =
-          item.summary.length > 0 && item.summary !== mergeTarget.summary
-            ? item.summary
-            : mergeTarget.summary;
+        const merged = await mergeEntityCandidate(
+          deps.db,
+          input,
+          mergeTarget,
+          item,
+          nowIso,
+          entityUpsertByUuid,
+        );
 
-        const nextTextSha256 = await computeEntityTextSha256(mergeTarget.name, mergedSummary);
-        const textChanged = nextTextSha256 !== mergeTarget.text_sha256;
-        const labelsChanged = !arraysEqual(existingLabels, mergedLabels);
-        const attrsJson = mergedAttrs ? JSON.stringify(mergedAttrs) : null;
-        const attrsChanged = attrsJson !== mergeTarget.attributes;
-
-        if (textChanged || labelsChanged || attrsChanged) {
-          entityUpsertByUuid.set(
-            mergeTarget.uuid,
-            createEntityUpsertStatement(deps.db, {
-              tenantId: input.tenantId,
-              uuid: mergeTarget.uuid,
-              groupId: input.groupId,
-              name: mergeTarget.name,
-              normalizedName: mergeTarget.normalized_name,
-              labelsJson: JSON.stringify(mergedLabels),
-              summary: mergedSummary,
-              textSha256: nextTextSha256,
-              attributesJson: attrsJson,
-              nowIso,
-            }),
-          );
-        }
-
-        if (textChanged) {
+        if (merged.textChanged) {
           let vectorToUpsert = vector;
           if (item.name !== mergeTarget.name) {
             const [reembedded] = await deps.embedding.embed([
-              `${mergeTarget.name}\n${mergedSummary}`,
+              `${mergeTarget.name}\n${merged.mergedSummary}`,
             ]);
             if (!reembedded) {
               throw new Error(
@@ -245,18 +304,14 @@ export async function resolveEntityBatch(
             uuid: mergeTarget.uuid,
             values: vectorToUpsert,
           });
-          mergeTarget.summary = mergedSummary;
-          mergeTarget.text_sha256 = nextTextSha256;
         }
-        mergeTarget.labels = JSON.stringify(mergedLabels);
-        mergeTarget.attributes = attrsJson;
       } else {
         const newUuid = crypto.randomUUID();
         const textSha256 = await computeEntityTextSha256(item.name, item.summary);
         const labelsJson = JSON.stringify(item.labels);
         const attributesJson = item.attributes ? JSON.stringify(item.attributes) : null;
 
-        nameToUuid[item.normalizedName] = newUuid;
+        setOwnString(nameToUuid, item.normalizedName, newUuid);
         episodeEntityUuids.add(newUuid);
         stats.created += 1;
 

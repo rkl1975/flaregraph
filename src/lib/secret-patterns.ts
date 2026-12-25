@@ -102,12 +102,25 @@ const OPENAI_API_KEY_RULE = freezeRule({
   replacement: "sk-[REDACTED]",
 });
 
+const GITHUB_APP_INSTALLATION_TOKEN_RULE = freezeRule({
+  id: "github_app_token",
+  category: "github_token",
+  detectPattern:
+    /\bghs_\d+_[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9._-])/,
+  redactPattern: {
+    source:
+      "\\bghs_\\d+_[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9._-])",
+    flags: "g",
+  },
+  replacement: "ghs_[REDACTED]",
+});
+
 const GITHUB_TOKEN_RULE = freezeRule({
   id: "github_token",
   category: "github_token",
-  detectPattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/,
+  detectPattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}(?![A-Za-z0-9])/,
   redactPattern: {
-    source: "\\b((?:ghp|gho|ghu|ghs|ghr))_[A-Za-z0-9]{20,}\\b",
+    source: "\\b((?:ghp|gho|ghu|ghs|ghr))_[A-Za-z0-9]{20,}(?![A-Za-z0-9])",
     flags: "g",
   },
   replacement: "$1_[REDACTED]",
@@ -116,9 +129,9 @@ const GITHUB_TOKEN_RULE = freezeRule({
 const GITHUB_PAT_RULE = freezeRule({
   id: "github_pat",
   category: "github_pat",
-  detectPattern: /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
+  detectPattern: /\bgithub_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])/,
   redactPattern: {
-    source: "\\bgithub_pat_[A-Za-z0-9_]{20,}\\b",
+    source: "\\bgithub_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])",
     flags: "g",
   },
   replacement: "github_pat_[REDACTED]",
@@ -127,9 +140,9 @@ const GITHUB_PAT_RULE = freezeRule({
 const AWS_ACCESS_KEY_RULE = freezeRule({
   id: "aws_access_key",
   category: "aws_access_key",
-  detectPattern: /\bAKIA[0-9A-Z]{16}\b/,
+  detectPattern: /\bAKIA[0-9A-Z]{16}(?![A-Za-z0-9])/,
   redactPattern: {
-    source: "\\bAKIA[0-9A-Z]{16}\\b",
+    source: "\\bAKIA[0-9A-Z]{16}(?![A-Za-z0-9])",
     flags: "g",
   },
   replacement: "AKIA[REDACTED]",
@@ -166,6 +179,7 @@ export const SECRET_DETECT_RULES: readonly SecretPatternRule[] = Object.freeze([
   LEGACY_CONFIRM_TOKEN_RULE,
   GOOGLE_API_KEY_RULE,
   OPENAI_API_KEY_RULE,
+  GITHUB_APP_INSTALLATION_TOKEN_RULE,
   GITHUB_TOKEN_RULE,
   GITHUB_PAT_RULE,
   AWS_ACCESS_KEY_RULE,
@@ -183,6 +197,7 @@ export const SECRET_REDACT_RULES: readonly SecretPatternRule[] = Object.freeze([
   LEGACY_CONFIRM_TOKEN_RULE,
   GOOGLE_API_KEY_RULE,
   OPENAI_API_KEY_RULE,
+  GITHUB_APP_INSTALLATION_TOKEN_RULE,
   GITHUB_TOKEN_RULE,
   GITHUB_PAT_RULE,
   AWS_ACCESS_KEY_RULE,

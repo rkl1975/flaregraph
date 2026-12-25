@@ -212,7 +212,7 @@ describe("src/db: tenants sentinel, scoped-records fallback, and import upsert g
     );
     await testEnv.DB.batch(initialStatements);
 
-    // Cross-group upsert attempts must be ignored (no group_id move, no field overwrite)
+    // Cross-group upsert attempts must abort the entire D1 batch atomically (NOT NULL on group_id)
     const crossGroupStatements = buildImportUpsertStatements(
       testEnv.DB,
       "tenant-imp",
@@ -269,7 +269,9 @@ describe("src/db: tenants sentinel, scoped-records fallback, and import upsert g
         ],
       },
     );
-    await testEnv.DB.batch(crossGroupStatements);
+    await expect(testEnv.DB.batch(crossGroupStatements)).rejects.toThrow(
+      /NOT NULL constraint failed:\s*(?:episodes|entities|edges)\.group_id/i,
+    );
 
     const epAfterCross = await testEnv.DB.prepare(
       "SELECT group_id, name, content FROM episodes WHERE tenant_id = ? AND uuid = ?",

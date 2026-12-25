@@ -312,4 +312,36 @@ describe("src/graph/sagas: summarizeSaga", () => {
     // Invalid non-existent AuthError check
     expect(new AuthError(404, "saga_not_found", "x").status).toBe(404);
   });
+
+  it("preserves newest episodes in chronological order when saga exceeds 32,768 characters", async () => {
+    const big1 = `EP1-START ${"a".repeat(20_000)}`;
+    const big2 = `EP2-START ${"b".repeat(20_000)}`;
+    const big3 = `EP3-NEWEST ${"c".repeat(20_000)}`;
+    await testEnv.DB.batch([
+      testEnv.DB.prepare(
+        `INSERT INTO episodes (tenant_id, uuid, group_id, name, source, content, content_sha256, reference_time, saga, created_at)
+         VALUES ('tenant-m4-comm', 'big-1', 'g1', 'Ep 1', 'text', ?, 'sha-b1', '2026-12-01T00:00:00.000Z', 'long-saga', '2026-12-01T00:00:00.000Z'),
+                ('tenant-m4-comm', 'big-2', 'g1', 'Ep 2', 'text', ?, 'sha-b2', '2026-12-02T00:00:00.000Z', 'long-saga', '2026-12-02T00:00:00.000Z'),
+                ('tenant-m4-comm', 'big-3', 'g1', 'Ep 3', 'text', ?, 'sha-b3', '2026-12-03T00:00:00.000Z', 'long-saga', '2026-12-03T00:00:00.000Z')`,
+      ).bind(big1, big2, big3),
+      testEnv.DB.prepare(
+        `INSERT INTO sagas (tenant_id, uuid, group_id, name, summary, episode_uuids, updated_at)
+         VALUES ('tenant-m4-comm', 'saga-long', 'g1', 'long-saga', NULL, '["big-1","big-2","big-3"]', ?)`,
+      ).bind(BASE_ISO),
+    ]);
+
+    const extraction = makeMockExtraction();
+    await summarizeSaga(
+      { db: testEnv.DB, extraction },
+      makeApiKeyAuth({ tenantId: "tenant-m4-comm", allowedGroupIds: ["g1"] }),
+      { groupId: "g1", sagaName: "long-saga" },
+    );
+    const prompt = extraction.textCalls[0]?.prompt ?? "";
+    expect(prompt.length).toBeLessThanOrEqual(32_768);
+    expect(prompt).toContain("EP1-START");
+    expect(prompt).toContain("EP2-START");
+    expect(prompt).toContain("EP3-NEWEST");
+    expect(prompt.indexOf("EP1-START")).toBeLessThan(prompt.indexOf("EP2-START"));
+    expect(prompt.indexOf("EP2-START")).toBeLessThan(prompt.indexOf("EP3-NEWEST"));
+  });
 });

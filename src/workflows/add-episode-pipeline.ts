@@ -9,7 +9,9 @@ import {
 } from "../graph/edge-invalidation";
 import { ENTITY_RESOLUTION_BATCH_SIZE, resolveEntityBatch } from "../graph/entity-resolution";
 import { type EpisodeExtraction, EpisodeExtractionSchema } from "../graph/extraction-schema";
+import { setOwnString } from "../graph/text";
 import { chunkArray } from "../lib/collections";
+import { sha256Hex } from "../lib/crypto";
 import { createLogger } from "../observability/logger";
 import { ServiceError } from "../services/errors";
 import type { AppEnv } from "../types/env";
@@ -25,6 +27,23 @@ import {
 } from "./add-episode-steps";
 
 const ADD_EPISODE_NOISE_CONFIDENCE_THRESHOLD = 0.85;
+const TERMINAL_WORKFLOW_ERROR_NAME_RE = /^TerminalWorkflowError:(401|403|409):([a-z0-9_]+)$/;
+
+function classifyTerminalWorkflowError(error: unknown): { status: number; code: string } | null {
+  if (error instanceof AuthError && (error.status === 401 || error.status === 403)) {
+    return { status: error.status, code: error.code };
+  }
+  if (error instanceof ServiceError && error.status === 409) {
+    return { status: error.status, code: error.code };
+  }
+  if (error instanceof Error) {
+    const match = TERMINAL_WORKFLOW_ERROR_NAME_RE.exec(error.name);
+    if (match?.[1] && match[2]) {
+      return { status: Number(match[1]), code: match[2] };
+    }
+  }
+  return null;
+}
 
 export interface AddEpisodeDeps {
   db: D1Database;
@@ -32,6 +51,7 @@ export interface AddEpisodeDeps {
   ai: AIProviderBundle;
   now?: () => string;
   workflowId?: string;
+  createNonRetryableError?: (message: string, name?: string) => Error;
 }
 
 export interface AddEpisodeResult {
@@ -90,9 +110,24 @@ export async function runAddEpisodePipeline(
 
   try {
     // Step 1: Persist episode & deterministic content_sha256 deduplication
-    const persistResult = await step.do<PersistEpisodeResult>("persist-episode", () =>
-      persistEpisodeStep({ db, params, now }),
-    );
+    const persistResult = await step.do<PersistEpisodeResult>("persist-episode", async () => {
+      try {
+        return await persistEpisodeStep({ db, params, now });
+      } catch (err) {
+        const terminal = classifyTerminalWorkflowError(err);
+        if (terminal) {
+          const terminalName = `TerminalWorkflowError:${terminal.status}:${terminal.code}`;
+          const message = err instanceof Error ? err.message : String(err);
+          if (deps?.createNonRetryableError) {
+            throw deps.createNonRetryableError(message, terminalName);
+          }
+          if (err instanceof Error) {
+            err.name = terminalName;
+          }
+        }
+        throw err;
+      }
+    });
 
     if (persistResult.deduplicated) {
       return {
@@ -188,7 +223,9 @@ export async function runAddEpisodePipeline(
         return resolved.nameToUuid;
       });
 
-      Object.assign(entityNameToUuid, batchMapping);
+      for (const [norm, uuid] of Object.entries(batchMapping)) {
+        setOwnString(entityNameToUuid, norm, uuid);
+      }
     }
 
     // Step 4: Chunked edge resolution & bi-temporal invalidation (<= 10 facts per step)
@@ -225,7 +262,9 @@ export async function runAddEpisodePipeline(
           return resolved.nameToUuid;
         });
 
-        Object.assign(entityNameToUuid, batchUpdatedNames);
+        for (const [norm, uuid] of Object.entries(batchUpdatedNames)) {
+          setOwnString(entityNameToUuid, norm, uuid);
+        }
       }
     }
 
@@ -254,21 +293,23 @@ export async function runAddEpisodePipeline(
       extractedFactsCount: extraction.facts.length,
     };
   } catch (error) {
-    if (
-      (error instanceof AuthError && (error.status === 401 || error.status === 403)) ||
-      (error instanceof ServiceError && error.status === 409)
-    ) {
+    const terminal = classifyTerminalWorkflowError(error);
+    if (terminal) {
       logger.warn("add_episode_terminal_rejected", {
         stepName: currentStep,
-        status: error.status,
-        code: error.code,
+        status: terminal.status,
+        code: terminal.code,
         error,
       });
       throw error;
     }
     try {
+      const dlqId = `dlq_${(
+        await sha256Hex(`${params.tenantId}\0${params.groupId}\0${workflowId}\0${currentStep}`)
+      ).slice(0, 32)}`;
       await step.do<string>("record-dlq", async () => {
         const entry = await recordIngestionDlq(db, {
+          id: dlqId,
           tenantId: params.tenantId,
           groupId: params.groupId,
           workflowId,

@@ -20,6 +20,63 @@ def strip_yaml_inline_comment(line: str) -> str:
     return line.rstrip()
 
 
+def _unwrap_parens(expr: str) -> str:
+    s = expr.strip()
+    while s.startswith("(") and s.endswith(")"):
+        depth = 0
+        wraps = True
+        in_sq = False
+        in_dq = False
+        for idx, ch in enumerate(s):
+            if ch == "'" and not in_dq:
+                in_sq = not in_sq
+            elif ch == '"' and not in_sq:
+                in_dq = not in_dq
+            elif not in_sq and not in_dq:
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0 and idx < len(s) - 1:
+                        wraps = False
+                        break
+        if wraps:
+            s = s[1:-1].strip()
+        else:
+            break
+    return s
+
+
+def _split_top_level_op(expr: str, op: str) -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    in_sq = False
+    in_dq = False
+    start = 0
+    i = 0
+    n = len(expr)
+    op_len = len(op)
+    while i < n:
+        ch = expr[i]
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+        elif ch == '"' and not in_sq:
+            in_dq = not in_dq
+        elif not in_sq and not in_dq:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth = max(0, depth - 1)
+            elif depth == 0 and expr[i : i + op_len] == op:
+                parts.append(expr[start:i].strip())
+                start = i + op_len
+                i += op_len
+                continue
+        i += 1
+    parts.append(expr[start:].strip())
+    return parts
+
+
 def check_deploy_workflow_guards(rel: Path, content: str) -> list[str]:
     """Enforce strict workflow_run security guards on deploy.yml without matching YAML comments."""
     errors: list[str] = []
@@ -71,7 +128,7 @@ def check_deploy_workflow_guards(rel: Path, content: str) -> list[str]:
             continue
 
         if indent == 0:
-            m_on = re.match(r"^on\s*:(.*)$", stripped)
+            m_on = re.match(r"""^['"]?on['"]?\s*:(.*)$""", stripped)
             in_on = bool(m_on)
             in_on_flow = False
             on_indent = indent if in_on else -1
@@ -82,7 +139,7 @@ def check_deploy_workflow_guards(rel: Path, content: str) -> list[str]:
                     _check_on_tokens(inline_val, idx)
                     if "[" in inline_val and "]" not in inline_val:
                         in_on_flow = True
-            in_jobs = bool(re.match(r"^jobs\s*:", stripped))
+            in_jobs = bool(re.match(r"""^['"]?jobs['"]?\s*:""", stripped))
             jobs_child_indent = None
             current_job = None
             job_indent = -1
@@ -93,16 +150,16 @@ def check_deploy_workflow_guards(rel: Path, content: str) -> list[str]:
             if on_child_indent is None:
                 on_child_indent = indent
             if indent == on_child_indent:
-                if re.match(r"^push\s*:", stripped):
+                if re.match(r"""^['"]?push['"]?\s*:""", stripped):
                     errors.append(
                         f"[deploy-guard] Forbidden direct 'push:' trigger in {rel}:{idx} "
                         "(must gate on CI via workflow_run)"
                     )
-                elif re.match(r"^pull_request_target\s*:", stripped):
+                elif re.match(r"""^['"]?pull_request_target['"]?\s*:""", stripped):
                     errors.append(
                         f"[deploy-guard] Forbidden 'pull_request_target:' trigger in {rel}:{idx}"
                     )
-                elif re.match(r"^workflow_run\s*:", stripped):
+                elif re.match(r"""^['"]?workflow_run['"]?\s*:""", stripped):
                     has_workflow_run = True
                 elif re.match(r"^-\s+", stripped):
                     _check_on_tokens(stripped[1:].strip(), idx)
@@ -111,7 +168,7 @@ def check_deploy_workflow_guards(rel: Path, content: str) -> list[str]:
             if jobs_child_indent is None:
                 jobs_child_indent = indent
             if indent == jobs_child_indent:
-                m_job = re.match(r"^([A-Za-z0-9_-]+)\s*:", stripped)
+                m_job = re.match(r"""^['"]?([A-Za-z0-9_-]+)['"]?\s*:""", stripped)
                 if m_job:
                     current_job = m_job.group(1)
                     job_ifs.setdefault(current_job, None)
@@ -130,10 +187,10 @@ def check_deploy_workflow_guards(rel: Path, content: str) -> list[str]:
                 if job_child_indent is None:
                     job_child_indent = indent
                 if indent == job_child_indent:
-                    m_if = re.match(r"^if\s*:\s*(.*)$", stripped)
+                    m_if = re.match(r"""^['"]?if['"]?\s*:\s*(.*)$""", stripped)
                     if m_if:
                         val = m_if.group(1).strip()
-                        if re.fullmatch(r"[|>][+-]?\d*", val) or not val:
+                        if re.fullmatch(r"[|>](?:[+-]\d?|\d[+-]?)?", val) or not val:
                             parts: list[str] = []
                             while idx < len(lines):
                                 nxt = lines[idx]
@@ -151,31 +208,47 @@ def check_deploy_workflow_guards(rel: Path, content: str) -> list[str]:
                         else:
                             job_ifs[current_job] = val
 
-    if has_workflow_run:
-        if not job_ifs:
-            errors.append(
-                f"[deploy-guard] Missing jobs under workflow_run in {rel}"
-            )
-        else:
-            required_guards = (
-                ("event == 'push'", re.compile(r"github\.event\.workflow_run\.event\s*==\s*['\"]push['\"]")),
-                (
-                    "head_repository.full_name == github.repository",
-                    re.compile(r"github\.event\.workflow_run\.head_repository\.full_name\s*==\s*github\.repository"),
-                ),
-                (
-                    "workflow_run.path == '.github/workflows/ci.yml'",
-                    re.compile(r"github\.event\.workflow_run\.path\s*==\s*['\"]\.github/workflows/ci\.yml['\"]"),
-                ),
-            )
-            for job_name, job_if_expr in job_ifs.items():
-                if not job_if_expr:
+    if not has_workflow_run:
+        errors.append(f"[deploy-guard] Missing required 'workflow_run' trigger in {rel}")
+    elif not job_ifs:
+        errors.append(f"[deploy-guard] Missing jobs under workflow_run in {rel}")
+    else:
+        required_guards = (
+            ("event == 'push'", re.compile(r"^github\.event\.workflow_run\.event\s*==\s*['\"]push['\"]$")),
+            (
+                "head_repository.full_name == github.repository",
+                re.compile(r"^github\.event\.workflow_run\.head_repository\.full_name\s*==\s*github\.repository$"),
+            ),
+            (
+                "workflow_run.path == '.github/workflows/ci.yml'",
+                re.compile(r"^github\.event\.workflow_run\.path\s*==\s*['\"]\.github/workflows/ci\.yml['\"]$"),
+            ),
+            (
+                "workflow_run.conclusion == 'success'",
+                re.compile(r"^github\.event\.workflow_run\.conclusion\s*==\s*['\"]success['\"]$"),
+            ),
+        )
+        dispatch_re = re.compile(r"^github\.event_name\s*==\s*['\"]workflow_dispatch['\"]$")
+        for job_name, job_if_expr in job_ifs.items():
+            if not job_if_expr:
+                errors.append(
+                    f"[deploy-guard] Missing jobs.{job_name}.if expression in {rel} for workflow_run"
+                )
+                continue
+            unwrapped_expr = _unwrap_parens(job_if_expr)
+            branches = _split_top_level_op(unwrapped_expr, "||")
+            for branch in branches:
+                b_clean = _unwrap_parens(branch)
+                if re.search(r"\balways\s*\(\s*\)", b_clean, re.IGNORECASE) or b_clean.lower() == "true":
                     errors.append(
-                        f"[deploy-guard] Missing jobs.{job_name}.if expression in {rel} for workflow_run"
+                        f"[deploy-guard] jobs.{job_name}.if in {rel} contains unguarded branch: {b_clean}"
                     )
                     continue
+                and_terms = [_unwrap_parens(t) for t in _split_top_level_op(b_clean, "&&")]
+                if any(dispatch_re.match(t) for t in and_terms):
+                    continue
                 for label, pattern in required_guards:
-                    if not pattern.search(job_if_expr):
+                    if not any(pattern.match(t) for t in and_terms):
                         errors.append(
                             f"[deploy-guard] jobs.{job_name}.if in {rel} missing required workflow_run guard: {label}"
                         )

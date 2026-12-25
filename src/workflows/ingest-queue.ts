@@ -2,6 +2,7 @@ import { assertIngestKeyAuthorized } from "../auth/keys";
 import { AuthError } from "../auth/types";
 import { sha256Hex } from "../lib/crypto";
 import { createLogger, type StructuredLogger } from "../observability/logger";
+import { ServiceError } from "../services/errors";
 import type { AppEnv } from "../types/env";
 import type { AddEpisodeParams } from "../types/workflows";
 
@@ -101,6 +102,76 @@ export function isDuplicateWorkflowError(err: unknown): boolean {
   return /already exists|duplicate|instance_already_exists/i.test(msg);
 }
 
+export interface EpisodeWorkflowCreateResult {
+  workflowId: string;
+  deduplicated: boolean;
+}
+
+export async function createOrRecoverEpisodeWorkflow(
+  db: D1Database,
+  workflowBinding: Workflow<AddEpisodeParams>,
+  params: AddEpisodeParams,
+): Promise<EpisodeWorkflowCreateResult> {
+  const workflowId = await deriveIngestWorkflowId(params.tenantId, params.episodeUuid);
+  try {
+    const instance = await workflowBinding.create({ id: workflowId, params });
+    return { workflowId: instance.id, deduplicated: false };
+  } catch (err) {
+    if (!isDuplicateWorkflowError(err)) {
+      throw err;
+    }
+
+    const existingRow = await db
+      .prepare(
+        "SELECT group_id, content_sha256 FROM episodes WHERE tenant_id = ? AND uuid = ? LIMIT 1",
+      )
+      .bind(params.tenantId, params.episodeUuid)
+      .first<{ group_id: string; content_sha256: string }>();
+
+    if (existingRow) {
+      if (existingRow.group_id !== params.groupId) {
+        throw new ServiceError(
+          409,
+          "episode_group_conflict",
+          `Episode '${params.episodeUuid}' already exists in group '${existingRow.group_id}'`,
+        );
+      }
+      const incomingSha = await sha256Hex(params.content);
+      if (existingRow.content_sha256 !== incomingSha) {
+        throw new ServiceError(
+          409,
+          "episode_conflict",
+          `Episode '${params.episodeUuid}' already exists with different content`,
+        );
+      }
+    }
+
+    let instStatus: string | undefined;
+    if (typeof workflowBinding.get === "function") {
+      try {
+        const existingInstance = await workflowBinding.get(workflowId);
+        if (existingInstance && typeof existingInstance.status === "function") {
+          const statusObj = await existingInstance.status();
+          instStatus = statusObj?.status;
+        }
+      } catch {
+        instStatus = undefined;
+      }
+    }
+
+    if (
+      instStatus === "errored" ||
+      instStatus === "terminated" ||
+      (!existingRow && instStatus === "complete")
+    ) {
+      const fresh = await workflowBinding.create({ params });
+      return { workflowId: fresh.id, deduplicated: false };
+    }
+
+    return { workflowId, deduplicated: true };
+  }
+}
+
 export async function handleIngestQueueBatch(
   batch: MessageBatch<AddEpisodeParams>,
   env: AppEnv,
@@ -171,18 +242,31 @@ export async function handleIngestQueueBatch(
         nowMs: options?.nowMs?.() ?? Date.now(),
       });
 
-      const workflowId = await deriveIngestWorkflowId(params.tenantId, params.episodeUuid);
-      await workflowBinding.create({
-        id: workflowId,
-        params,
-      });
+      const result = await createOrRecoverEpisodeWorkflow(env.DB, workflowBinding, params);
       msg.ack();
       acked += 1;
+      if (result.deduplicated) {
+        deduplicated += 1;
+      }
     } catch (err) {
       if (err instanceof AuthError && (err.status === 401 || err.status === 403)) {
         logger.warn("ingest_queue_auth_rejected", {
           messageId: msg.id,
           keyId: authorizingKeyId ?? null,
+          code: err.code,
+          tenantId: params.tenantId,
+          groupId: params.groupId,
+          episodeUuid: params.episodeUuid,
+        });
+        msg.ack();
+        acked += 1;
+        rejected += 1;
+        continue;
+      }
+
+      if (err instanceof ServiceError && err.status === 409) {
+        logger.warn("ingest_queue_conflict_rejected", {
+          messageId: msg.id,
           code: err.code,
           tenantId: params.tenantId,
           groupId: params.groupId,

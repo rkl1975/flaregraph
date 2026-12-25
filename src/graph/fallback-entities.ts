@@ -7,7 +7,7 @@ import {
   fetchEntitiesByNormalizedNames,
 } from "./entity-store";
 import type { ExtractedFact } from "./extraction-schema";
-import { computeEntityTextSha256, normalizeEntityName } from "./text";
+import { computeEntityTextSha256, getOwnString, normalizeEntityName, setOwnString } from "./text";
 
 export interface ResolveMissingFactEntitiesDeps {
   db: D1Database;
@@ -37,7 +37,7 @@ export async function resolveMissingFactEntities(
       if (norm.length === 0) {
         throw new AuthError(400, "invalid_input", "Fact entity name must be a non-empty string");
       }
-      if (!resolvedNameToUuid[norm] && !missingByNorm.has(norm)) {
+      if (!getOwnString(resolvedNameToUuid, norm) && !missingByNorm.has(norm)) {
         missingByNorm.set(norm, trimmed);
       }
     }
@@ -57,8 +57,8 @@ export async function resolveMissingFactEntities(
   );
 
   for (const [norm, row] of existingByNorm.entries()) {
-    if (!resolvedNameToUuid[norm]) {
-      resolvedNameToUuid[norm] = row.uuid;
+    if (!getOwnString(resolvedNameToUuid, norm)) {
+      setOwnString(resolvedNameToUuid, norm, row.uuid);
       d1Statements.push(
         createEpisodeEntityStatement(
           deps.db,
@@ -74,7 +74,7 @@ export async function resolveMissingFactEntities(
 
   const stillMissing: Array<{ norm: string; name: string }> = [];
   for (const [norm, name] of missingByNorm.entries()) {
-    if (!resolvedNameToUuid[norm]) {
+    if (!getOwnString(resolvedNameToUuid, norm)) {
       stillMissing.push({ norm, name });
     }
   }
@@ -99,7 +99,7 @@ export async function resolveMissingFactEntities(
 
       const newUuid = crypto.randomUUID();
       const textSha256 = await computeEntityTextSha256(item.name, "");
-      resolvedNameToUuid[item.norm] = newUuid;
+      setOwnString(resolvedNameToUuid, item.norm, newUuid);
       createdCount += 1;
 
       d1Statements.push(

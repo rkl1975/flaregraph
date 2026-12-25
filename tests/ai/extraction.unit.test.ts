@@ -46,10 +46,7 @@ describe("src/ai/extraction: ExtractionProvider adapters (all 4 providers)", () 
         expect(body.generationConfig.responseSchema).toBeUndefined();
         const schemaStr = JSON.stringify(body.generationConfig.responseJsonSchema);
         expect(schemaStr).not.toContain("$schema");
-        expect(schemaStr).not.toContain("additionalProperties");
         expect(schemaStr).not.toContain("propertyNames");
-        expect(schemaStr).not.toContain("maxItems");
-        expect(schemaStr).not.toContain("minItems");
         return new Response(
           JSON.stringify({
             candidates: [
@@ -108,8 +105,14 @@ describe("src/ai/extraction: ExtractionProvider adapters (all 4 providers)", () 
     const strictFlags: boolean[] = [];
     const fetchMock = vi.fn<typeof fetch>(async (_url, init) => {
       const body = JSON.parse(String(init?.body)) as {
+        temperature?: number;
+        max_tokens?: number;
+        max_completion_tokens?: number;
         response_format?: { type: string; json_schema: { strict: boolean; name: string } };
       };
+      expect(body.max_completion_tokens).toBe(4096);
+      expect(body.max_tokens).toBeUndefined();
+      expect(body.temperature).toBeUndefined();
       expect(body.response_format?.type).toBe("json_schema");
       strictFlags.push(Boolean(body.response_format?.json_schema.strict));
 
@@ -295,6 +298,14 @@ describe("src/ai/extraction: ExtractionProvider adapters (all 4 providers)", () 
       expect(String(url)).toBe("https://openrouter.ai/api/v1/chat/completions");
       const headers = new Headers(init?.headers);
       expect(headers.get("Authorization")).toBe(`Bearer ${env.OPENAI_COMPAT_API_KEY}`);
+      const body = JSON.parse(String(init?.body)) as {
+        temperature?: number;
+        max_tokens?: number;
+        max_completion_tokens?: number;
+      };
+      expect(body.temperature).toBe(0);
+      expect(body.max_tokens).toBe(4096);
+      expect(body.max_completion_tokens).toBeUndefined();
       return new Response(
         JSON.stringify({
           choices: [
@@ -509,7 +520,7 @@ describe("src/ai/extraction: ExtractionProvider adapters (all 4 providers)", () 
     ).toBe(false);
   });
 
-  it("preserves user property names matching stripped JSON Schema keywords in toGeminiResponseSchema", () => {
+  it("preserves user property names and Gemini-supported minItems, maxItems, and additionalProperties in toGeminiResponseSchema", () => {
     const FieldNameCollisionSchema = z.object({
       default: z.string().min(1).default("fallback"),
       maxLength: z.number(),
@@ -523,7 +534,7 @@ describe("src/ai/extraction: ExtractionProvider adapters (all 4 providers)", () 
       additionalProperties?: unknown;
     };
 
-    expect(geminiSchema.additionalProperties).toBeUndefined();
+    expect(geminiSchema.additionalProperties).toBe(false);
     expect(Object.keys(geminiSchema.properties).sort()).toEqual([
       "additionalProperties",
       "default",
@@ -535,6 +546,23 @@ describe("src/ai/extraction: ExtractionProvider adapters (all 4 providers)", () 
     expect(geminiSchema.properties.minItems).toEqual({
       type: "array",
       items: { type: "string" },
+      minItems: 1,
+      maxItems: 3,
     });
+
+    const episodeSchema = toGeminiResponseSchema(EpisodeExtractionSchema) as {
+      properties: {
+        entities: {
+          maxItems?: number;
+          items: { properties: { attributes: { anyOf: Array<Record<string, unknown>> } } };
+        };
+        facts: { maxItems?: number };
+      };
+    };
+    expect(episodeSchema.properties.entities.maxItems).toBe(50);
+    expect(episodeSchema.properties.facts.maxItems).toBe(100);
+    expect(
+      episodeSchema.properties.entities.items.properties.attributes.anyOf[0]?.additionalProperties,
+    ).toEqual({ type: ["string", "number", "boolean", "null"] });
   });
 });

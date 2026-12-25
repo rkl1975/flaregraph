@@ -30,11 +30,20 @@ function createOpenAICompatibleProvider(params: {
   endpointUrl: string;
   apiKey?: string;
   requireApiKey: boolean;
+  useCompletionTokens: boolean;
   fetchImpl: typeof fetch;
   allowlistedHosts: Set<string>;
 }): ExtractionProvider {
-  const { providerName, model, endpointUrl, apiKey, requireApiKey, fetchImpl, allowlistedHosts } =
-    params;
+  const {
+    providerName,
+    model,
+    endpointUrl,
+    apiKey,
+    requireApiKey,
+    useCompletionTokens,
+    fetchImpl,
+    allowlistedHosts,
+  } = params;
 
   async function postChatCompletion(body: Record<string, unknown>): Promise<unknown> {
     if (!model) {
@@ -99,10 +108,12 @@ function createOpenAICompatibleProvider(params: {
     model,
     async extractStructured<T>(input: ExtractStructuredParams<T>): Promise<T> {
       const jsonSchema = toOpenAIJsonSchema(input.schema);
-      const payload = await postChatCompletion({
+      const tokenLimit = input.maxTokens ?? DEFAULT_EXTRACTION_MAX_OUTPUT_TOKENS;
+      const body: Record<string, unknown> = {
         model,
-        temperature: 0,
-        max_tokens: input.maxTokens ?? DEFAULT_EXTRACTION_MAX_OUTPUT_TOKENS,
+        ...(useCompletionTokens
+          ? { max_completion_tokens: tokenLimit }
+          : { temperature: 0, max_tokens: tokenLimit }),
         messages: [
           { role: "system", content: input.system },
           { role: "user", content: input.prompt },
@@ -115,15 +126,18 @@ function createOpenAICompatibleProvider(params: {
             schema: jsonSchema,
           },
         },
-      });
+      };
+      const payload = await postChatCompletion(body);
       const content = extractOpenAIChatContent(payload);
       return parseStructuredOutput(content, input.schema, providerName);
     },
     async generateText(input: GenerateTextParams): Promise<string> {
+      const tokenLimit = input.maxTokens ?? DEFAULT_TEXT_MAX_OUTPUT_TOKENS;
       const body: Record<string, unknown> = {
         model,
-        temperature: 0.2,
-        max_tokens: input.maxTokens ?? DEFAULT_TEXT_MAX_OUTPUT_TOKENS,
+        ...(useCompletionTokens
+          ? { max_completion_tokens: tokenLimit }
+          : { temperature: 0.2, max_tokens: tokenLimit }),
         messages: [
           { role: "system", content: input.system },
           { role: "user", content: input.prompt },
@@ -153,6 +167,7 @@ export function createOpenAIExtractionProvider(
     endpointUrl: "https://api.openai.com/v1/chat/completions",
     apiKey: env.OPENAI_API_KEY?.trim(),
     requireApiKey: true,
+    useCompletionTokens: true,
     fetchImpl: options?.fetchImpl ?? fetch,
     allowlistedHosts: options?.allowlistedHosts ?? buildAllowedAiHosts(env),
   });
@@ -186,6 +201,7 @@ export function createOpenAICompatExtractionProvider(
     endpointUrl: `${normalizedBase}/chat/completions`,
     apiKey: env.OPENAI_COMPAT_API_KEY?.trim(),
     requireApiKey: false,
+    useCompletionTokens: false,
     fetchImpl: options?.fetchImpl ?? fetch,
     allowlistedHosts: options?.allowlistedHosts ?? buildAllowedAiHosts(env),
   });

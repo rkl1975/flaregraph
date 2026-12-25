@@ -2,6 +2,7 @@ import type { EdgeRecord } from "../db/types";
 import { chunkArray } from "../lib/collections";
 
 const D1_IN_CLAUSE_CHUNK_SIZE = 50;
+export const MAX_ACTIVE_PAIR_EDGES_FETCH = 200;
 
 export interface ExistingSelfEdgeRow {
   uuid: string;
@@ -28,9 +29,11 @@ export async function fetchActiveEdgesForEntitySet(
           AND group_id = ?
           AND invalid_at IS NULL
           AND source_node_uuid IN (SELECT value FROM json_each(?))
-          AND target_node_uuid IN (SELECT value FROM json_each(?))`,
+          AND target_node_uuid IN (SELECT value FROM json_each(?))
+        ORDER BY COALESCE(valid_at, created_at) DESC, created_at DESC, uuid ASC
+        LIMIT ?`,
     )
-    .bind(tenantId, groupId, uniqueUuidsJson, uniqueUuidsJson)
+    .bind(tenantId, groupId, uniqueUuidsJson, uniqueUuidsJson, MAX_ACTIVE_PAIR_EDGES_FETCH)
     .all<EdgeRecord>();
 
   return res.results ?? [];

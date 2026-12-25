@@ -135,4 +135,21 @@ describe("tests/helpers/mock-vectorize: MockVectorize", () => {
     const tooMany = Array.from({ length: 1001 }, (_, i) => `id-${i}`);
     await expect(mock.deleteByIds(tooMany)).rejects.toThrow(/1000/);
   });
+
+  it("rejects metadata filters exceeding 2048 UTF-8 bytes in query()", async () => {
+    const oversizedGroups = Array.from(
+      { length: 40 },
+      (_, i) => `g${String(i).padStart(2, "0")}-${"x".repeat(60)}`,
+    );
+    await expect(
+      mock.query(makeBasisVector(0), {
+        topK: 5,
+        filter: {
+          tenant_id: "tenant-12345678901234",
+          kind: "entity",
+          group_id: { $in: oversizedGroups },
+        },
+      }),
+    ).rejects.toThrow(/2048 bytes/);
+  });
 });

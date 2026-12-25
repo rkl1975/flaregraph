@@ -139,6 +139,22 @@ export async function deleteEpisodeService(
   ];
   await deleteVectorsIfPresent(deps, tenantId, vectorDeletes);
 
+  const groupSagasRes = await deps.db
+    .prepare("SELECT uuid, episode_uuids FROM sagas WHERE tenant_id = ? AND group_id = ?")
+    .bind(tenantId, episode.group_id)
+    .all<{ uuid: string; episode_uuids: string }>();
+  const sagasToPrune: Array<{ uuid: string; remainingEpisodesJson: string }> = [];
+  for (const saga of groupSagasRes.results ?? []) {
+    const epList = parseJsonStringArray(saga.episode_uuids);
+    if (epList.includes(episode.uuid)) {
+      sagasToPrune.push({
+        uuid: saga.uuid,
+        remainingEpisodesJson: JSON.stringify(epList.filter((id) => id !== episode.uuid)),
+      });
+    }
+  }
+  const updatedAtIso = new Date(nowMs).toISOString();
+
   const statements: D1PreparedStatement[] = [
     ...edgesToPrune.map((edge) =>
       deps.db
@@ -154,6 +170,13 @@ export async function deleteEpisodeService(
       deps.db
         .prepare("DELETE FROM entities WHERE tenant_id = ? AND uuid = ?")
         .bind(tenantId, entityUuid),
+    ),
+    ...sagasToPrune.map((saga) =>
+      deps.db
+        .prepare(
+          "UPDATE sagas SET episode_uuids = ?, updated_at = ? WHERE tenant_id = ? AND uuid = ?",
+        )
+        .bind(saga.remainingEpisodesJson, updatedAtIso, tenantId, saga.uuid),
     ),
     deps.db
       .prepare("DELETE FROM episode_entities WHERE tenant_id = ? AND episode_uuid = ?")

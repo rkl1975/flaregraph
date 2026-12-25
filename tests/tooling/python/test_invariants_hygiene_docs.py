@@ -87,15 +87,16 @@ class HygieneAndDocsInvariantTests(DiffBaseTestCase):
             self.assertTrue(any("wrangler.local.jsonc" in e for e in gi_errs), gi_errs)
             self.assertTrue(any("*spec*.md" in e for e in gi_errs), gi_errs)
 
-            # Forbidden datetime('now'), INSERT OR REPLACE, and WITHOUT ROWID in src/
+            # Forbidden datetime('now'), INSERT OR REPLACE, REPLACE INTO, and WITHOUT ROWID in src/
             (root / "src" / "bad_sql.ts").write_text(
                 "const a = \"INSERT OR REPLACE INTO entities VALUES (datetime('now'))\";\n"
+                "const c = 'REPLACE INTO episodes VALUES (1)';\n"
                 "const b = 'CREATE TABLE t (id TEXT) WITHOUT ROWID';\n",
                 encoding="utf-8",
             )
             sql_errs = LINT.check_sql_and_src_patterns(root)
             self.assertTrue(any("no-datetime-now" in e for e in sql_errs), sql_errs)
-            self.assertTrue(any("no-insert-or-replace" in e for e in sql_errs), sql_errs)
+            self.assertEqual(sum(1 for e in sql_errs if "no-insert-or-replace" in e), 2, sql_errs)
             self.assertTrue(any("no-without-rowid" in e for e in sql_errs), sql_errs)
 
             # Missing MCP tool in docs, missing literal registerTool, & missing migration in architecture doc

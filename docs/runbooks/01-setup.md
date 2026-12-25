@@ -329,7 +329,7 @@ curl -fsS "${WORKER_URL}/v1/status" \
   -H "Authorization: Bearer ${FLAREGRAPH_API_KEY}"
 ```
 
-*(Note: do not set `allowed_group_ids: []` for `SMOKE_TEST_API_KEY`, because `GET /v1/status` returns `403 group_forbidden` for empty `allowed_group_ids` and would fail `scripts/smoke-test.sh` check 3/6. Using an empty synthetic group `["smoke"]` keeps real tenant groups inaccessible while allowing all 6 smoke probes to pass.)*
+*(Note: do not set `allowed_group_ids: []` for `SMOKE_TEST_API_KEY`, because `GET /v1/status` returns `403 group_forbidden` for empty `allowed_group_ids` and would fail `scripts/smoke-test.sh` check 3/6. Using an empty synthetic group `["smoke"]` keeps real tenant groups inaccessible while allowing all 6 smoke probes to pass. Because `dlq_pending` is filtered by `allowed_group_ids`, a `["smoke"]`-scoped key only sees DLQ failures in `"smoke"`; for tenant-wide DLQ backlog alerting via `scripts/heartbeat.sh --max-dlq 0`, use a separate read-only monitoring key with `allowed_group_ids: null`.)*
 
 ### 3.2 Optional: Register Canonical Project `group_id`s
 
@@ -412,7 +412,7 @@ If Cloudflare Access is enabled, add `"CF-Access-Client-Id"` and `"CF-Access-Cli
 
 Automated deployments in `.github/workflows/deploy.yml` use GitHub Environments (`staging` and `production`) to isolate credentials and branch approvals while keeping real Wrangler configuration out of Git.
 
-> **Workflow behavior:** `.github/workflows/deploy.yml` triggers after `CI` (`ci.yml`) succeeds via `workflow_run` (or manual `workflow_dispatch`), validates `WRANGLER_LOCAL_JSONC` via `scripts/lint-invariants.py`, deploys using `-c wrangler.local.jsonc`, probes `/health` plus `scripts/smoke-test.sh` (`/v1/status`, `403` read-only proof, `/mcp`), and rolls back automatically on failure.
+> **Workflow behavior:** `.github/workflows/deploy.yml` triggers after `CI` (`ci.yml`) succeeds via `workflow_run` (or manual `workflow_dispatch`), validates `WRANGLER_LOCAL_JSONC` via `scripts/lint-invariants.py`, fails closed if remote D1 migrations are pending (`wrangler d1 migrations list DB --remote`), deploys using `-c wrangler.local.jsonc`, probes `/health`, hybrid PQC TLS, and `scripts/smoke-test.sh` (`/v1/status`, `403` read-only proof, `/mcp`), and rolls back automatically on failure. Apply any new forward-only D1 migrations manually before deploying code that requires them.
 
 ### 1. Repository-Level Variable
 
@@ -430,10 +430,10 @@ Configure the following **exclusively inside each GitHub Environment** (**Settin
 
 | Secret Name | Status | Purpose |
 | :--- | :--- | :--- |
-| `CLOUDFLARE_API_TOKEN` | Active in `deploy.yml` | Scoped Cloudflare API token authorized to deploy the target Worker, apply D1 migrations, and trigger `wrangler rollback`. |
+| `CLOUDFLARE_API_TOKEN` | Active in `deploy.yml` | Scoped Cloudflare API token authorized to list remote D1 migrations, deploy the target Worker, and trigger `wrangler rollback` (new D1 migrations are applied manually before deploying). |
 | `CLOUDFLARE_ACCOUNT_ID` | Active in `deploy.yml` | Target Cloudflare account ID for that environment. |
 | `WRANGLER_LOCAL_JSONC` | Active in `deploy.yml` | Base64-encoded contents of the environment's `wrangler.local.jsonc` (`base64 < wrangler.local.jsonc`; real D1 IDs, custom routes, Access AUD/team domain), materialized transiently with `0600` permissions after `npm ci` and deleted in a final `if: always()` step. |
-| `SMOKE_TEST_API_KEY` | Active in `deploy.yml` | Dedicated least-privilege `fg_` `read` key (`scopes: ["read"]`, `allowed_group_ids: ["smoke"]`) minted in Pass 3 step 3.1. Never use `BOOTSTRAP_ADMIN_TOKEN`. |
+| `SMOKE_TEST_API_KEY` | Active in `deploy.yml` | Dedicated least-privilege `fg_` `read` key (`scopes: ["read"]`, `allowed_group_ids: ["smoke"]`) minted in Pass 3 step 3.1. Never use `BOOTSTRAP_ADMIN_TOKEN`. Note: a `["smoke"]`-scoped key only reports `dlq_pending` for `"smoke"`; use a dedicated read-only key with `allowed_group_ids: null` for tenant-wide DLQ backlog monitoring. |
 | `SMOKE_CF_ACCESS_CLIENT_ID` | Active in `deploy.yml` | Cloudflare Access Service Token client ID for post-deploy probes (when Access is enabled for that environment). |
 | `SMOKE_CF_ACCESS_CLIENT_SECRET` | Active in `deploy.yml` | Cloudflare Access Service Token client secret for post-deploy probes. |
 

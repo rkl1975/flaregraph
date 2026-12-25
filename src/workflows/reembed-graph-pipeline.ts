@@ -3,11 +3,12 @@ import { assertUtf8MaxBytes } from "../auth/scopes";
 import { MAX_IDENTIFIER_BYTES } from "../auth/types";
 import { runD1Batches } from "../db/batch";
 import { sha256Hex } from "../lib/crypto";
-import type { ReembedGraphParams, WorkflowStepLike } from "../types/workflows";
+import type { ReembedGraphKind, ReembedGraphParams, WorkflowStepLike } from "../types/workflows";
 import type { TenantVectorizeClient, VectorKind, VectorUpsertRecord } from "../vector/client";
 
 export const REEMBED_BATCH_SIZE = 50;
 const MAX_REEMBED_BATCHES_PER_KIND = 500;
+const REEMBED_KIND_ORDER: readonly ReembedGraphKind[] = ["entities", "edges", "communities"];
 
 export type ReembedGraphResult = {
   tenantId: string;
@@ -16,6 +17,8 @@ export type ReembedGraphResult = {
   edgesReembedded: number;
   communitiesReembedded: number;
   totalVectors: number;
+  continued?: boolean;
+  continuationWorkflowId?: string;
 };
 
 export interface ReembedGraphPipelineDeps {
@@ -23,6 +26,8 @@ export interface ReembedGraphPipelineDeps {
   vectorize: TenantVectorizeClient;
   embedding: EmbeddingProvider;
   step: WorkflowStepLike;
+  maxBatchesPerKind?: number;
+  enqueueContinuation?: (nextParams: ReembedGraphParams) => Promise<string>;
 }
 
 interface ReembedRow {
@@ -54,7 +59,7 @@ type KeysetBatchResult = {
 };
 
 interface ReembedKindConfig<TRow extends ReembedRow> {
-  kind: "entities" | "edges" | "communities";
+  kind: ReembedGraphKind;
   vectorKind: VectorKind;
   fetchBatch: (cursor: string) => Promise<TRow[]>;
   formatText: (row: TRow) => string;
@@ -65,11 +70,14 @@ async function reembedKindBatches<TRow extends ReembedRow>(
   deps: ReembedGraphPipelineDeps,
   params: ReembedGraphParams,
   config: ReembedKindConfig<TRow>,
-): Promise<number> {
+  initialCursor: string,
+): Promise<{ processed: number; lastUuid: string; hasMore: boolean }> {
   let totalProcessed = 0;
-  let cursor = "";
+  let cursor = initialCursor;
+  let lastHasMore = false;
+  const maxBatches = deps.maxBatchesPerKind ?? MAX_REEMBED_BATCHES_PER_KIND;
 
-  for (let batchIdx = 1; batchIdx <= MAX_REEMBED_BATCHES_PER_KIND; batchIdx++) {
+  for (let batchIdx = 1; batchIdx <= maxBatches; batchIdx++) {
     const batchCursor = cursor;
     const res = await deps.step.do<KeysetBatchResult>(
       `reembed-${config.kind}-batch-${batchIdx}`,
@@ -117,10 +125,11 @@ async function reembedKindBatches<TRow extends ReembedRow>(
 
     totalProcessed += res.processed;
     cursor = res.lastUuid;
+    lastHasMore = res.hasMore;
     if (!res.hasMore) break;
   }
 
-  return totalProcessed;
+  return { processed: totalProcessed, lastUuid: cursor, hasMore: lastHasMore };
 }
 
 /**
@@ -135,87 +144,156 @@ export async function runReembedGraphPipeline(
   assertUtf8MaxBytes(params.tenantId, "tenant_id", MAX_IDENTIFIER_BYTES);
   assertUtf8MaxBytes(params.groupId, "group_id", MAX_IDENTIFIER_BYTES);
 
-  const entitiesReembedded = await reembedKindBatches<EntityReembedRow>(deps, params, {
-    kind: "entities",
-    vectorKind: "e",
-    fetchBatch: async (cursor) => {
-      const query = await deps.db
-        .prepare(
-          `SELECT uuid, name, summary, text_sha256
-             FROM entities
-            WHERE tenant_id = ? AND group_id = ? AND uuid > ?
-            ORDER BY uuid ASC
-            LIMIT ?`,
-        )
-        .bind(params.tenantId, params.groupId, cursor, REEMBED_BATCH_SIZE)
-        .all<EntityReembedRow>();
-      return query.results ?? [];
-    },
-    formatText: (row) => `${row.name}\n${row.summary}`,
-    prepareHashUpdate: (uuid, nextHash) =>
-      deps.db
-        .prepare(
-          "UPDATE entities SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
-        )
-        .bind(nextHash, params.tenantId, params.groupId, uuid),
-  });
+  const startKind: ReembedGraphKind = params.startKind ?? "entities";
+  const startKindIdx = REEMBED_KIND_ORDER.indexOf(startKind);
+  const startCursor = params.startCursor ?? "";
 
-  const edgesReembedded = await reembedKindBatches<EdgeReembedRow>(deps, params, {
-    kind: "edges",
-    vectorKind: "f",
-    fetchBatch: async (cursor) => {
-      const query = await deps.db
-        .prepare(
-          `SELECT uuid, name, fact, text_sha256
-             FROM edges
-            WHERE tenant_id = ? AND group_id = ? AND uuid > ?
-            ORDER BY uuid ASC
-            LIMIT ?`,
-        )
-        .bind(params.tenantId, params.groupId, cursor, REEMBED_BATCH_SIZE)
-        .all<EdgeReembedRow>();
-      return query.results ?? [];
-    },
-    formatText: (row) => `${row.name}\n${row.fact}`,
-    prepareHashUpdate: (uuid, nextHash) =>
-      deps.db
-        .prepare(
-          "UPDATE edges SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
-        )
-        .bind(nextHash, params.tenantId, params.groupId, uuid),
-  });
+  const counts: Record<ReembedGraphKind, number> = {
+    entities: 0,
+    edges: 0,
+    communities: 0,
+  };
 
-  const communitiesReembedded = await reembedKindBatches<CommunityReembedRow>(deps, params, {
-    kind: "communities",
-    vectorKind: "c",
-    fetchBatch: async (cursor) => {
-      const query = await deps.db
-        .prepare(
-          `SELECT uuid, name, summary, text_sha256
-             FROM communities
-            WHERE tenant_id = ? AND group_id = ? AND uuid > ?
-            ORDER BY uuid ASC
-            LIMIT ?`,
-        )
-        .bind(params.tenantId, params.groupId, cursor, REEMBED_BATCH_SIZE)
-        .all<CommunityReembedRow>();
-      return query.results ?? [];
+  const maybeContinue = async (
+    kind: ReembedGraphKind,
+    batchResult: { processed: number; lastUuid: string; hasMore: boolean },
+  ): Promise<ReembedGraphResult | null> => {
+    counts[kind] = batchResult.processed;
+    if (!batchResult.hasMore) {
+      return null;
+    }
+    const enqueueContinuation = deps.enqueueContinuation;
+    if (!enqueueContinuation) {
+      throw new Error(
+        `Reembed batch cap reached for '${kind}' at cursor '${batchResult.lastUuid}' without continuation handler`,
+      );
+    }
+    const continuationWorkflowId = await deps.step.do<string>("enqueue-reembed-continuation", () =>
+      enqueueContinuation({
+        tenantId: params.tenantId,
+        groupId: params.groupId,
+        startKind: kind,
+        startCursor: batchResult.lastUuid,
+      }),
+    );
+    return {
+      tenantId: params.tenantId,
+      groupId: params.groupId,
+      entitiesReembedded: counts.entities,
+      edgesReembedded: counts.edges,
+      communitiesReembedded: counts.communities,
+      totalVectors: counts.entities + counts.edges + counts.communities,
+      continued: true,
+      continuationWorkflowId,
+    };
+  };
+
+  if (startKindIdx <= 0) {
+    const entRes = await reembedKindBatches<EntityReembedRow>(
+      deps,
+      params,
+      {
+        kind: "entities",
+        vectorKind: "e",
+        fetchBatch: async (cursor) => {
+          const query = await deps.db
+            .prepare(
+              `SELECT uuid, name, summary, text_sha256
+                 FROM entities
+                WHERE tenant_id = ? AND group_id = ? AND uuid > ?
+                ORDER BY uuid ASC
+                LIMIT ?`,
+            )
+            .bind(params.tenantId, params.groupId, cursor, REEMBED_BATCH_SIZE)
+            .all<EntityReembedRow>();
+          return query.results ?? [];
+        },
+        formatText: (row) => `${row.name}\n${row.summary}`,
+        prepareHashUpdate: (uuid, nextHash) =>
+          deps.db
+            .prepare(
+              "UPDATE entities SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
+            )
+            .bind(nextHash, params.tenantId, params.groupId, uuid),
+      },
+      startKindIdx === 0 ? startCursor : "",
+    );
+    const continued = await maybeContinue("entities", entRes);
+    if (continued) return continued;
+  }
+
+  if (startKindIdx <= 1) {
+    const edgeRes = await reembedKindBatches<EdgeReembedRow>(
+      deps,
+      params,
+      {
+        kind: "edges",
+        vectorKind: "f",
+        fetchBatch: async (cursor) => {
+          const query = await deps.db
+            .prepare(
+              `SELECT uuid, name, fact, text_sha256
+                 FROM edges
+                WHERE tenant_id = ? AND group_id = ? AND uuid > ?
+                ORDER BY uuid ASC
+                LIMIT ?`,
+            )
+            .bind(params.tenantId, params.groupId, cursor, REEMBED_BATCH_SIZE)
+            .all<EdgeReembedRow>();
+          return query.results ?? [];
+        },
+        formatText: (row) => `${row.name}\n${row.fact}`,
+        prepareHashUpdate: (uuid, nextHash) =>
+          deps.db
+            .prepare(
+              "UPDATE edges SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
+            )
+            .bind(nextHash, params.tenantId, params.groupId, uuid),
+      },
+      startKindIdx === 1 ? startCursor : "",
+    );
+    const continued = await maybeContinue("edges", edgeRes);
+    if (continued) return continued;
+  }
+
+  const commRes = await reembedKindBatches<CommunityReembedRow>(
+    deps,
+    params,
+    {
+      kind: "communities",
+      vectorKind: "c",
+      fetchBatch: async (cursor) => {
+        const query = await deps.db
+          .prepare(
+            `SELECT uuid, name, summary, text_sha256
+               FROM communities
+              WHERE tenant_id = ? AND group_id = ? AND uuid > ?
+              ORDER BY uuid ASC
+              LIMIT ?`,
+          )
+          .bind(params.tenantId, params.groupId, cursor, REEMBED_BATCH_SIZE)
+          .all<CommunityReembedRow>();
+        return query.results ?? [];
+      },
+      formatText: (row) => `${row.name}\n${row.summary}`,
+      prepareHashUpdate: (uuid, nextHash) =>
+        deps.db
+          .prepare(
+            "UPDATE communities SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
+          )
+          .bind(nextHash, params.tenantId, params.groupId, uuid),
     },
-    formatText: (row) => `${row.name}\n${row.summary}`,
-    prepareHashUpdate: (uuid, nextHash) =>
-      deps.db
-        .prepare(
-          "UPDATE communities SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
-        )
-        .bind(nextHash, params.tenantId, params.groupId, uuid),
-  });
+    startKindIdx === 2 ? startCursor : "",
+  );
+  const continued = await maybeContinue("communities", commRes);
+  if (continued) return continued;
 
   return {
     tenantId: params.tenantId,
     groupId: params.groupId,
-    entitiesReembedded,
-    edgesReembedded,
-    communitiesReembedded,
-    totalVectors: entitiesReembedded + edgesReembedded + communitiesReembedded,
+    entitiesReembedded: counts.entities,
+    edgesReembedded: counts.edges,
+    communitiesReembedded: counts.communities,
+    totalVectors: counts.entities + counts.edges + counts.communities,
   };
 }

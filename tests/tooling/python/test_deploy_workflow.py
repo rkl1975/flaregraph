@@ -57,6 +57,18 @@ class DeployWorkflowTests(unittest.TestCase):
         self.assertLess(tls_probe_idx, rollback_idx)
         # Ensure fragile wrangler stdout https:// grep fallback is gone
         self.assertIsNone(re.search(r"grep\s+-Eo\s+['\"]https://", content))
+        # Ineligible runs use a unique noop concurrency group so they cannot cancel waiting deploys
+        self.assertIn("format('deploy-noop-{0}', github.run_id)", content)
+        # Pending remote D1 migrations gate runs before wrangler deploy
+        mig_idx = content.find("wrangler d1 migrations list DB --remote")
+        deploy_idx = content.find("npx wrangler deploy -c wrangler.local.jsonc")
+        self.assertGreater(mig_idx, 0)
+        self.assertLess(mig_idx, deploy_idx)
+        # SMOKE_ACCESS_REQUIRED is checked BEFORE early exit when SMOKE_TEST_API_KEY is empty
+        smoke_req_idx = content.find('if [ "$SMOKE_ACCESS_REQUIRED" = "true" ]; then')
+        smoke_skip_idx = content.find('elif [ -z "$SMOKE_TEST_API_KEY" ]; then')
+        self.assertGreater(smoke_req_idx, 0)
+        self.assertLess(smoke_req_idx, smoke_skip_idx)
 
 
 if __name__ == "__main__":

@@ -93,6 +93,19 @@ class WranglerInvariantTests(DiffBaseTestCase):
             self.assertIn("env.staging.queues.producers[0].queue", errs_res)
             self.assertIn("env.staging.queues.consumers[0].dead_letter_queue", errs_res)
 
+            # Prod pointing to staging resources, wrong class_name, missing consumers, missing triggers
+            bad_prod = json.loads(json.dumps(local_cfg))
+            bad_prod["vectorize"][0]["index_name"] = "flaregraph-vec-staging"
+            bad_prod["workflows"][0]["class_name"] = "WrongWorkflowClass"
+            bad_prod["queues"]["consumers"] = []
+            del bad_prod["triggers"]
+            (root / "wrangler.local.jsonc").write_text(json.dumps(bad_prod), encoding="utf-8")
+            errs_prod = "\n".join(LINT.check_wrangler_config(root))
+            self.assertIn("vectorize[VECTORIZE].index_name", errs_prod)
+            self.assertIn("workflows[ADD_EPISODE_WORKFLOW].class_name", errs_prod)
+            self.assertIn("queues.consumers queues differ", errs_prod)
+            self.assertIn("triggers missing", errs_prod)
+
     def test_wrangler_access_lock_trims_whitespace(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

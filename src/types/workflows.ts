@@ -22,9 +22,13 @@ export type BuildCommunitiesParams = {
   groupId: string;
 };
 
+export type ReembedGraphKind = "entities" | "edges" | "communities";
+
 export type ReembedGraphParams = {
   tenantId: string;
   groupId: string;
+  startKind?: ReembedGraphKind;
+  startCursor?: string;
 };
 
 export interface WorkflowStepLike {

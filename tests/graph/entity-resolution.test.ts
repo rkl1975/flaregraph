@@ -252,4 +252,82 @@ describe("src/graph/entity-resolution: resolveEntityBatch", () => {
     expect(retryRes.nameToUuid["acme corp"]).toBe(bandTargetUuid);
     expect(upsertSpy).not.toHaveBeenCalled();
   });
+
+  it("merges summary, labels, and attributes on exact-name matches and re-embeds only when text changes", async () => {
+    const episodeUuid = "77777777-7777-7777-7777-777777777777";
+    const entityUuid = "e7000001-0000-0000-0000-000000000001";
+    await seedEpisodeRow(testEnv.DB, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      episodeUuid,
+      content: "Exact match merge test",
+    });
+    await seedEntityRow(testEnv.DB, vectorize, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      uuid: entityUuid,
+      name: "FallbackNode",
+      summary: "",
+      labels: ["Entity"],
+      vector: makeBasisVector(5),
+    });
+
+    const upsertSpy = vi.spyOn(mockIndex, "upsert");
+    const { ai } = makeMockAi({
+      embed: async (texts) => texts.map(() => makeBasisVector(9)),
+    });
+
+    const first = await resolveEntityBatch(
+      { db: testEnv.DB, vectorize, embedding: ai.embedding, decision: ai.decision },
+      {
+        tenantId: "tenant-a",
+        groupId: "main",
+        episodeUuid,
+        nowIso: WORKFLOW_TEST_NOW_ISO,
+        entities: [
+          {
+            name: "FallbackNode",
+            labels: ["Service"],
+            summary: "Filled summary from later episode",
+            attributes: { tier: 1 },
+          },
+        ],
+      },
+    );
+    expect(first.stats.exactMatches).toBe(1);
+    expect(first.stats.embeddingsComputed).toBe(1);
+    expect(upsertSpy).toHaveBeenCalledTimes(1);
+
+    const row = await testEnv.DB.prepare(
+      "SELECT summary, labels, attributes FROM entities WHERE tenant_id = 'tenant-a' AND uuid = ?",
+    )
+      .bind(entityUuid)
+      .first<{ summary: string; labels: string; attributes: string | null }>();
+    expect(row?.summary).toBe("Filled summary from later episode");
+    expect(JSON.parse(row?.labels ?? "[]")).toEqual(["Entity", "Service"]);
+    expect(JSON.parse(row?.attributes ?? "null")).toEqual({ tier: 1 });
+
+    // Repeating exact match with identical summary skips re-embedding
+    upsertSpy.mockClear();
+    const second = await resolveEntityBatch(
+      { db: testEnv.DB, vectorize, embedding: ai.embedding, decision: ai.decision },
+      {
+        tenantId: "tenant-a",
+        groupId: "main",
+        episodeUuid,
+        nowIso: WORKFLOW_TEST_NOW_ISO,
+        entities: [
+          {
+            name: "FallbackNode",
+            labels: ["Service"],
+            summary: "Filled summary from later episode",
+            attributes: { tier: 1 },
+          },
+        ],
+      },
+    );
+    expect(second.stats.exactMatches).toBe(1);
+    expect(second.stats.embeddingsComputed).toBe(0);
+    expect(upsertSpy).not.toHaveBeenCalled();
+  });
 });

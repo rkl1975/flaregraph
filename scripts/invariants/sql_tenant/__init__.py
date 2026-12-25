@@ -46,7 +46,9 @@ def check_static_tenant_scoping(root: Path) -> list[str]:
     allowlist, errors = load_tenant_allowlist(root)
     used_allowlist: set[str] = set()
 
-    call_re = re.compile(r"([A-Za-z0-9_.\])]+)\s*(?:!\s*)?\??\.\s*(prepare|exec)\s*\(")
+    call_re = re.compile(
+        r"([A-Za-z0-9_.\])]+)\s*(?:!\s*)?\??\.\s*(prepare|exec)\s*(?:<[^()]*>\s*)?(?:\?\.\s*)?\("
+    )
 
     for path in iter_dir_files(src_dir):
         if path.suffix not in {".ts", ".tsx", ".js", ".mjs"}:
@@ -59,9 +61,21 @@ def check_static_tenant_scoping(root: Path) -> list[str]:
             method = m.group(2)
             open_paren = m.end() - 1
             arg = _extract_balanced_call_arg(text, open_paren)
-            if arg is None:
-                continue
             lineno = text.count("\n", 0, m.start()) + 1
+            recv_lower = receiver.lower()
+            is_db_recv = (
+                recv_lower.endswith("db")
+                or recv_lower.endswith(".db")
+                or recv_lower in {"d1", "database"}
+                or recv_lower.endswith(".d1")
+                or recv_lower.endswith(".database")
+            )
+            if arg is None:
+                if method == "prepare" or is_db_recv:
+                    errors.append(
+                        f"[tenant-scope] Unparseable .{method}(...) call in {rel}:{lineno}"
+                    )
+                continue
 
             raw_sql: str | None = _extract_single_string_literal(arg)
             decl_pos = m.start()
@@ -70,14 +84,6 @@ def check_static_tenant_scoping(root: Path) -> list[str]:
 
             # Distinguish D1 `.exec(sql)` from `RegExp.exec(str)` after resolving local const SQL
             if method == "exec":
-                recv_lower = receiver.lower()
-                is_db_recv = (
-                    recv_lower.endswith("db")
-                    or recv_lower.endswith(".db")
-                    or recv_lower in {"d1", "database"}
-                    or recv_lower.endswith(".d1")
-                    or recv_lower.endswith(".database")
-                )
                 sql_probe = raw_sql if raw_sql is not None else arg
                 is_sql_arg = bool(
                     re.search(r"\b(?:SELECT|UPDATE|DELETE|INSERT|WITH)\b", sql_probe, re.IGNORECASE)

@@ -236,4 +236,45 @@ describe("src/services/episodes: delete_episode edge pruning and orphan cleanup"
     const survivingVectors = await mockVectorize.getByIds(survivingVectorIds);
     expect(survivingVectors.map((row) => row.id).sort()).toEqual([...survivingVectorIds].sort());
   });
+
+  it("removes deleted episode UUID from sagas.episode_uuids while keeping sibling episodes", async () => {
+    await seedTenant(testEnv.DB, { id: tenantId, name: "Delete Pruning Tenant" });
+    await testEnv.DB.batch([
+      insertEpisode("ep-saga-del", "Saga Delete"),
+      insertEpisode("ep-saga-keep", "Saga Keep"),
+      testEnv.DB.prepare(
+        `INSERT INTO sagas (tenant_id, uuid, group_id, name, summary, episode_uuids, updated_at)
+         VALUES (?, 'saga-1', 'main', 'launch', 'summary', '["ep-saga-del","ep-saga-keep"]', ?)`,
+      ).bind(tenantId, DEFAULT_TEST_NOW_ISO),
+    ]);
+
+    const deps = resolveServiceDeps(testEnv, {
+      db: testEnv.DB,
+      vectorize: new TenantVectorizeClient(new MockVectorize()),
+      ai: createTestAIProviders(),
+      nowMs: () => DEFAULT_TEST_NOW_MS,
+    });
+    const auth = makeApiKeyAuth({
+      tenantId,
+      keyId: "key-saga-prune",
+      scopes: ["read", "write"],
+      allowedGroupIds: null,
+    });
+
+    const dryRun = await deleteEpisodeService(deps, auth, { uuid: "ep-saga-del", dry_run: true });
+    if (!("confirm_token" in dryRun)) {
+      throw new Error("Expected dry_run confirm_token response");
+    }
+    await deleteEpisodeService(deps, auth, {
+      uuid: "ep-saga-del",
+      confirm_token: dryRun.confirm_token,
+    });
+
+    const sagaRow = await testEnv.DB.prepare(
+      "SELECT episode_uuids FROM sagas WHERE tenant_id = ? AND uuid = 'saga-1'",
+    )
+      .bind(tenantId)
+      .first<{ episode_uuids: string }>();
+    expect(JSON.parse(sagaRow?.episode_uuids ?? "[]")).toEqual(["ep-saga-keep"]);
+  });
 });

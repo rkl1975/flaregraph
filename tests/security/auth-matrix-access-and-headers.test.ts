@@ -428,7 +428,7 @@ describe("src/middleware/auth: security matrix (Cloudflare Access JWKS & respons
         });
       });
       const fetchApp2 = vi.fn<typeof fetch>(async () => {
-        return new Response(JSON.stringify({ keys: [] }), {
+        return new Response(JSON.stringify({ keys: [{ kid: "other-app-kid", kty: "RSA" }] }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });

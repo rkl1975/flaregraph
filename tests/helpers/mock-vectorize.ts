@@ -4,6 +4,7 @@ import {
   cosineSimilarity,
   MAX_VECTOR_ID_BYTES,
   MAX_VECTORIZE_BATCH_SIZE,
+  MAX_VECTORIZE_FILTER_BYTES,
   VECTOR_DIMENSIONS,
 } from "../../src/vector/constants";
 
@@ -268,6 +269,14 @@ export class MockVectorize implements VectorizeIndex {
     options: VectorizeQueryOptions = {},
   ): Promise<VectorizeMatches> {
     const queryValues = assertValidVectorValues(vector, this.dimensions);
+    if (
+      options.filter &&
+      utf8ByteLength(JSON.stringify(options.filter)) > MAX_VECTORIZE_FILTER_BYTES
+    ) {
+      throw new Error(
+        `Vectorize metadata filter exceeds maximum ${MAX_VECTORIZE_FILTER_BYTES} bytes`,
+      );
+    }
     const topK = options.topK ?? 10;
     if (!Number.isInteger(topK) || topK < 0) {
       throw new Error("topK must be a non-negative integer");

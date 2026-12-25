@@ -8,6 +8,8 @@ export const DEFAULT_ALLOWED_AI_HOSTS = [
   "api.typesafe.ai",
 ] as const;
 
+export const DEFAULT_AI_FETCH_TIMEOUT_MS = 30_000;
+
 export function buildAllowedAiHosts(
   env: Pick<Partial<AppEnv>, "ALLOWED_AI_HOSTS"> | { ALLOWED_AI_HOSTS?: string },
 ): Set<string> {
@@ -308,6 +310,7 @@ export async function safeFetch(
   allowlistedHosts: Set<string>,
   fetchImpl: typeof fetch = fetch,
   provider = "ssrf",
+  timeoutMs = DEFAULT_AI_FETCH_TIMEOUT_MS,
 ): Promise<Response> {
   const safeUrl = assertSafeExternalUrl(
     typeof url === "string" ? url : url.toString(),
@@ -315,11 +318,15 @@ export async function safeFetch(
     provider,
   );
 
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = init?.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
+
   let response: Response;
   try {
     response = await fetchImpl(safeUrl.toString(), {
       ...init,
       redirect: "manual",
+      signal,
     });
   } catch (err) {
     if (err instanceof AIProviderError) {

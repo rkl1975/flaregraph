@@ -34,8 +34,10 @@ def make_heartbeat_server(
     mcp_mode: str = "json",
     status_body_override: dict[str, object] | str | None = None,
     episode_body_override: dict[str, object] | list[object] | str | None = None,
+    delete_status_override: int | None = None,
 ) -> tuple[LocalHttpStubServer, list[str]]:
     deleted_uuids: list[str] = []
+    confirm_token = "fgct_heartbeat_confirm"
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
@@ -136,7 +138,18 @@ def make_heartbeat_server(
                 send_json(self, 401, {"error": "unauthorized"})
                 return
             if self.path.startswith("/v1/episodes/"):
-                deleted_uuids.append(self.path.split("/")[-1])
+                if delete_status_override is not None:
+                    send_json(self, delete_status_override, {"error": "delete_failed"})
+                    return
+                path_only, _, query = self.path.partition("?")
+                ep_uuid = path_only.split("/")[-1]
+                if query == "dry_run=true":
+                    send_json(self, 200, {"dry_run": True, "confirm_token": confirm_token})
+                    return
+                if self.headers.get("X-Confirm-Token") != confirm_token:
+                    send_json(self, 403, {"error": "confirm_token_required"})
+                    return
+                deleted_uuids.append(ep_uuid)
                 send_json(self, 200, {"deleted": True})
                 return
             send_json(self, 404, {"error": "not_found"})
@@ -204,6 +217,22 @@ class HeartbeatScriptTests(unittest.TestCase):
             self.assertNotEqual(res_timeout.returncode, 0)
             self.assertIn("FAIL [4/4]", res_timeout.stderr)
             self.assertEqual(deleted_timeout, [EPISODE_UUID])
+
+        # If two-phase DELETE fails (e.g. HTTP 500), --write-probe must fail check 4/4
+        stub_del_fail, deleted_fail = make_heartbeat_server(
+            dlq_pending=0, entities_count=2, delete_status_override=500
+        )
+        with stub_del_fail:
+            res_del_fail = subprocess.run(
+                ["bash", str(HEARTBEAT_SCRIPT), "--url", stub_del_fail.url, "--write-probe", "--timeout", "5"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(res_del_fail.returncode, 0)
+            self.assertIn("FAIL [4/4]: Failed to delete synthetic probe episode", res_del_fail.stderr)
+            self.assertEqual(deleted_fail, [])
 
     def test_forwards_access_headers_and_handles_sse_mcp(self) -> None:
         env = self._env()

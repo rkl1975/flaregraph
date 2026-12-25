@@ -37,6 +37,7 @@ export function buildExtractionSystemPrompt(params: AddEpisodeParams): string {
     "You are an expert knowledge-graph extraction engine.",
     "In a single pass, extract all distinct named entities and all factual relationships from the episode.",
     "Return JSON strictly matching the EpisodeExtraction schema: { entities: [...], facts: [...] }.",
+    "Extract at most 50 entities and 100 facts.",
     "For each entity provide: name, labels (concise category tags), summary (concise factual description), and optional scalar attributes.",
     "For each fact provide: source_entity_name (matching an entity name), target_entity_name (matching an entity name), name (concise UPPER_SNAKE_CASE relation label), fact (clear factual statement), optional valid_at/invalid_at ISO-8601 timestamps when stated, and optional scalar attributes.",
   ];

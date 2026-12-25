@@ -121,7 +121,7 @@ describe("src/db/dlq: recordIngestionDlq, listIngestionDlq, and claimDlqEntryFor
     expect(await listIngestionDlq(testEnv.DB, "tenant-b", { includeReplayed: true })).toEqual([]);
   });
 
-  it("rejects cross-tenant DLQ id collisions and returns persisted replayed_at on same-tenant upsert", async () => {
+  it("rejects cross-tenant and cross-group DLQ id collisions and resets replayed_at on same-owner upsert", async () => {
     const initial = await recordIngestionDlq(testEnv.DB, {
       id: "dlq-shared-id",
       tenantId: "tenant-a",
@@ -148,15 +148,30 @@ describe("src/db/dlq: recordIngestionDlq, listIngestionDlq, and claimDlqEntryFor
       }),
     ).rejects.toMatchObject({ status: 409, code: "dlq_id_conflict" });
 
+    // Same-tenant cross-group collision with the same id must also fail with 409 dlq_id_conflict
+    await expect(
+      recordIngestionDlq(testEnv.DB, {
+        id: "dlq-shared-id",
+        tenantId: "tenant-a",
+        groupId: "group-b",
+        workflowId: "wf-2b",
+        stepName: "step-2b",
+        error: new Error("cross-group overwrite"),
+        payload: { attempt: 2 },
+        nowMs: 1700000002500,
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "dlq_id_conflict" });
+
     // Confirm tenant-a's row was untouched
     const [afterConflict] = await listIngestionDlq(testEnv.DB, "tenant-a", {
       includeReplayed: true,
     });
     expect(afterConflict?.tenant_id).toBe("tenant-a");
+    expect(afterConflict?.group_id).toBe("group-a");
     expect(afterConflict?.step_name).toBe("step-1");
     expect(afterConflict?.error_message).toBe("first failure");
 
-    // Claim for replay, then upsert again for the same tenant: replayed_at must match D1
+    // Claim for replay, then upsert again for the same tenant+group: replayed_at resets to NULL
     const claimed = await claimDlqEntryForReplay(
       testEnv.DB,
       "tenant-a",
@@ -175,9 +190,13 @@ describe("src/db/dlq: recordIngestionDlq, listIngestionDlq, and claimDlqEntryFor
       payload: { attempt: 2 },
       nowMs: 1700000004000,
     });
-    expect(updatedAfterReplay.replayed_at).toBe(1700000003000);
+    expect(updatedAfterReplay.replayed_at).toBeNull();
     expect(updatedAfterReplay.created_at).toBe(1700000001000);
     expect(updatedAfterReplay.step_name).toBe("step-1-retry");
     expect(updatedAfterReplay.error_message).toBe("second failure");
+
+    // Re-opened row appears in the default pending list and can be claimed again
+    const pending = await listIngestionDlq(testEnv.DB, "tenant-a", { groupIds: ["group-a"] });
+    expect(pending.map((row) => row.id)).toEqual(["dlq-shared-id"]);
   });
 });

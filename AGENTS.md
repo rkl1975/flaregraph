@@ -29,7 +29,7 @@ npm run deploy:local    # Deploy Worker using gitignored wrangler.local.jsonc
 - `src/index.ts`: Worker entrypoint (`fetch`, `queue`, `scheduled`, Workflow class exports, unauthenticated `GET /health`).
 - `src/routes/`: Hono REST route handlers (`core.ts`, `synthesis.ts`, `admin.ts`) and shared route helpers (`_shared.ts`, including `createServiceRouter`).
 - `src/mcp/`: Stateless Streamable HTTP MCP server (`server.ts`) and 15 tool bindings (`tools.ts`).
-- `src/services/`: Acyclic shared domain services invoked by both REST and MCP (`errors.ts` <- `runtime.ts` <- `groups.ts` <- `status.ts`, `episodes.ts`, `episode-delete.ts`, `search.ts`, `edges.ts`, `synthesis.ts`, `admin.ts`, `dlq.ts`, `clear.ts`, `reembed.ts`, `import.ts` <- `graphiti.ts`, which stays as the permanent compact `export *` service barrel).
+- `src/services/`: Acyclic shared domain services invoked by both REST and MCP (`errors.ts` <- `runtime.ts` <- `groups.ts` <- `status.ts`, `episodes.ts`, `episode-delete.ts`, `search.ts`, `edges.ts`, `synthesis.ts`, `admin.ts`, `dlq.ts`, `clear.ts`, `reembed.ts`, `import.ts` <- `graphiti.ts`, which stays as the permanent compact re-export barrel with selective `groups.ts` and `runtime.ts` exports).
 - `src/schemas/`: Domain-aligned Zod input/request validation schemas and identifier/payload bounds (`primitives.ts`, `core.ts`, `synthesis.ts`, `admin.ts`).
 - `src/types/`: Worker environment bindings (`env.ts`: `AppEnv` extending generated `Cloudflare.Env`) and shared workflow payload/step types (`workflows.ts`).
 - `src/config/`: Typed environment, feature-flag (`isFeatureFlagEnabled`), and numeric config parsers (`env.ts`).

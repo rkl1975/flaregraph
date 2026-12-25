@@ -979,4 +979,141 @@ describe("src/graph/edge-invalidation: resolveAndInvalidateEdgeBatch", () => {
     );
     expect(invResult.edgeUuids).toHaveLength(27);
   });
+
+  it("normalizes LLM timestamps, drops invalid valid_at/invalid_at strings, caps contradiction checks, and handles constructor/__proto__ names", async () => {
+    const episodeUuid = "91000000-0000-0000-0000-000000000001";
+    const aliceUuid = "e9100000-0000-0000-0000-000000000001";
+    const acmeUuid = "e9100000-0000-0000-0000-000000000002";
+    const refIso = "2026-05-10T00:00:00.000Z";
+
+    await seedEpisodeRow(testEnv.DB, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      episodeUuid,
+      content: "Timestamp and prototype safety check",
+      referenceTime: refIso,
+    });
+    await seedEntityRow(testEnv.DB, vectorize, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      uuid: aliceUuid,
+      name: "Alice",
+    });
+    await seedEntityRow(testEnv.DB, vectorize, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      uuid: acmeUuid,
+      name: "Acme",
+    });
+
+    const { ai } = makeMockAi({
+      embed: async (texts) => texts.map((_, i) => makeBasisVector((i + 40) % 64)),
+      decideYesNo: async () => ({ answer: false, confidence: 0.9, yesProbability: 0.1 }),
+    });
+
+    const tsRes = await resolveAndInvalidateEdgeBatch(
+      { db: testEnv.DB, vectorize, embedding: ai.embedding, decision: ai.decision },
+      {
+        tenantId: "tenant-a",
+        groupId: "main",
+        episodeUuid,
+        referenceTime: refIso,
+        nowIso: NOW_ISO,
+        nameToUuid: { alice: aliceUuid, acme: acmeUuid },
+        facts: [
+          {
+            source_entity_name: "Alice",
+            target_entity_name: "Acme",
+            name: "WORKS_AT",
+            fact: "Alice currently works at Acme",
+            valid_at: "2026-03",
+            invalid_at: "present",
+          },
+          {
+            source_entity_name: "Alice",
+            target_entity_name: "Acme",
+            name: "MENTORS",
+            fact: "Alice mentors at Acme",
+            valid_at: "2026-02-31",
+            invalid_at: "null",
+          },
+          {
+            source_entity_name: "constructor",
+            target_entity_name: "__proto__",
+            name: "RELATES_TO",
+            fact: "constructor relates to __proto__",
+          },
+        ],
+      },
+    );
+
+    expect(tsRes.edgeUuids).toHaveLength(3);
+    const e1 = await testEnv.DB.prepare(
+      "SELECT valid_at, invalid_at, expired_at FROM edges WHERE tenant_id = 'tenant-a' AND uuid = ?",
+    )
+      .bind(tsRes.edgeUuids[0])
+      .first<Pick<EdgeRecord, "valid_at" | "invalid_at" | "expired_at">>();
+    expect(e1).toEqual({
+      valid_at: "2026-03-01T00:00:00.000Z",
+      invalid_at: null,
+      expired_at: null,
+    });
+
+    const e2 = await testEnv.DB.prepare(
+      "SELECT valid_at, invalid_at, expired_at FROM edges WHERE tenant_id = 'tenant-a' AND uuid = ?",
+    )
+      .bind(tsRes.edgeUuids[1])
+      .first<Pick<EdgeRecord, "valid_at" | "invalid_at" | "expired_at">>();
+    expect(e2).toEqual({
+      valid_at: refIso,
+      invalid_at: null,
+      expired_at: null,
+    });
+
+    expect(Object.hasOwn(tsRes.nameToUuid, "constructor")).toBe(true);
+    expect(Object.hasOwn(tsRes.nameToUuid, "__proto__")).toBe(true);
+    expect(typeof Object.getOwnPropertyDescriptor(tsRes.nameToUuid, "constructor")?.value).toBe(
+      "string",
+    );
+
+    // Seed 20 active edges between Alice and Acme and assert contradiction checks cap at 15
+    for (let i = 0; i < 20; i++) {
+      await seedEdgeRow(testEnv.DB, vectorize, {
+        tenantId: "tenant-a",
+        groupId: "main",
+        uuid: `f9100000-0000-0000-0000-${String(i).padStart(12, "0")}`,
+        sourceUuid: aliceUuid,
+        targetUuid: acmeUuid,
+        name: "NOTE",
+        fact: `Active fact ${i}`,
+        episodeUuid,
+        validAt: `2026-04-${String(i + 1).padStart(2, "0")}T00:00:00.000Z`,
+      });
+    }
+
+    const capAi = makeMockAi({
+      embed: async () => [makeBasisVector(1)],
+      decideYesNo: async () => ({ answer: false, confidence: 0.9, yesProbability: 0.1 }),
+    });
+    const capRes = await resolveAndInvalidateEdgeBatch(
+      { db: testEnv.DB, vectorize, embedding: capAi.ai.embedding, decision: capAi.ai.decision },
+      {
+        tenantId: "tenant-a",
+        groupId: "main",
+        episodeUuid,
+        referenceTime: refIso,
+        nowIso: NOW_ISO,
+        nameToUuid: { alice: aliceUuid, acme: acmeUuid },
+        facts: [
+          {
+            source_entity_name: "Alice",
+            target_entity_name: "Acme",
+            name: "EXTRA",
+            fact: "Additional fact checked against capped pair candidates",
+          },
+        ],
+      },
+    );
+    expect(capRes.stats.decisionCalls).toBe(15);
+  });
 });

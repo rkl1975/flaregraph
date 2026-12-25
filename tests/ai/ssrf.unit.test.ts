@@ -166,4 +166,55 @@ describe("src/ai/ssrf: SSRF guard", () => {
       ),
     ).rejects.toBe(providerErr);
   });
+
+  it("enforces request timeout and combines caller AbortSignal in safeFetch", async () => {
+    const hosts = buildAllowedAiHosts({});
+    const hangingFetch = vi.fn<typeof fetch>((_url, init) => {
+      return new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        if (!signal) {
+          reject(new Error("Expected AbortSignal"));
+          return;
+        }
+        if (signal.aborted) {
+          reject(signal.reason ?? new Error("aborted"));
+          return;
+        }
+        signal.addEventListener("abort", () => {
+          reject(signal.reason ?? new Error("aborted"));
+        });
+      });
+    });
+
+    await expect(
+      safeFetch(
+        "https://api.openai.com/v1/embeddings",
+        { method: "POST" },
+        hosts,
+        hangingFetch,
+        "openai",
+        25,
+      ),
+    ).rejects.toMatchObject({
+      code: "provider_request_failed",
+      provider: "openai",
+    });
+
+    const callerController = new AbortController();
+    callerController.abort(new Error("caller_cancelled"));
+    await expect(
+      safeFetch(
+        "https://api.openai.com/v1/embeddings",
+        { method: "POST", signal: callerController.signal },
+        hosts,
+        hangingFetch,
+        "openai",
+        5000,
+      ),
+    ).rejects.toMatchObject({
+      code: "provider_request_failed",
+      provider: "openai",
+      message: expect.stringContaining("caller_cancelled"),
+    });
+  });
 });

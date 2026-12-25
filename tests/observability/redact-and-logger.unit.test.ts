@@ -187,4 +187,36 @@ describe("src/observability: secret redaction & structured logger", () => {
       expect(redactedJson).toContain(`"${k}":"[REDACTED]"`);
     }
   });
+
+  it("redacts quoted values after unquoted keys, internal/escaped quotes, arbitrary Authorization schemes, and preserves __proto__ own keys", () => {
+    const cases: Array<[string, string]> = [
+      ['password: "hunter2"', "hunter2"],
+      ['token="hunter2"', "hunter2"],
+      ["api_key='hunter2'", "hunter2"],
+      ['{"password":"it\'s-hunter2"}', "hunter2"],
+      ['{"password":"ab\\"cd-hunter2"}', "hunter2"],
+      ["Authorization: Token hunter2abc", "hunter2abc"],
+    ];
+
+    for (const [input, secret] of cases) {
+      const out = redactText(input);
+      expect(out, `failed to redact ${input}`).not.toContain(secret);
+      expect(out, `missing [REDACTED] for ${input}`).toContain("[REDACTED]");
+    }
+
+    const parsedProto = JSON.parse('{"__proto__":{"a":1,"secret":"s1"},"b":2}') as Record<
+      string,
+      unknown
+    >;
+    const redactedProto = redactObject(parsedProto);
+    expect(Object.getPrototypeOf(redactedProto)).toBeNull();
+    expect(Object.hasOwn(redactedProto, "__proto__")).toBe(true);
+    const protoProp = Object.getOwnPropertyDescriptor(redactedProto, "__proto__")?.value as Record<
+      string,
+      unknown
+    >;
+    expect(protoProp.a).toBe(1);
+    expect(protoProp.secret).toBe("[REDACTED]");
+    expect(redactedProto.b).toBe(2);
+  });
 });

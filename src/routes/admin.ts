@@ -36,7 +36,10 @@ export function createAdminRoutes(options?: AdminRoutesOptions): Hono<HonoAppEnv
   router.post("/v1/graph/clear", adminBodyLimit, async (c) => {
     const deps = getDeps(c);
     const auth = getAuthContext(c);
-    const input = await extractDestructiveInput(c);
+    const input = await extractDestructiveInput(c, undefined, {
+      acceptGroupId: true,
+      acceptGroupIds: true,
+    });
 
     const result = await clearGraphService(deps, auth, input);
     return c.json(result, 200);
@@ -124,7 +127,7 @@ export function createAdminRoutes(options?: AdminRoutesOptions): Hono<HonoAppEnv
   router.post("/v1/admin/reembed", adminBodyLimit, async (c) => {
     const deps = getDeps(c);
     const auth = getAuthContext(c);
-    const input = await extractDestructiveInput(c);
+    const input = await extractDestructiveInput(c, undefined, { acceptGroupId: true });
 
     const result = await reembedGraphService(deps, auth, input);
     return c.json(result, "confirm_token" in result ? 200 : 202);

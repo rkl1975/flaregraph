@@ -49,6 +49,13 @@ export class ReembedGraphWorkflow extends WorkflowEntrypoint<AppEnv, ReembedGrap
         vectorize,
         embedding: ai.embedding,
         step,
+        enqueueContinuation: async (nextParams) => {
+          if (!this.env.REEMBED_GRAPH_WORKFLOW) {
+            throw new Error("REEMBED_GRAPH_WORKFLOW binding is required for continuation");
+          }
+          const inst = await this.env.REEMBED_GRAPH_WORKFLOW.create({ params: nextParams });
+          return inst.id;
+        },
       },
       event.payload,
     );
@@ -57,6 +64,9 @@ export class ReembedGraphWorkflow extends WorkflowEntrypoint<AppEnv, ReembedGrap
       edges: result.edgesReembedded,
       communities: result.communitiesReembedded,
       total_vectors: result.totalVectors,
+      ...(result.continued
+        ? { continued: true, continuation_id: result.continuationWorkflowId }
+        : {}),
     });
     return result;
   }

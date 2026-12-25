@@ -516,4 +516,115 @@ describe("src/workflows/ingest-queue: batch dispatch, chunking, oversized fallba
     expect(acked).toHaveLength(9);
     expect(retried).toEqual([]);
   });
+
+  it("recovers duplicate workflow IDs after delete/failure, preserves running duplicates, and rejects conflicting content", async () => {
+    const fixedNowMs = 1_750_000_000_000;
+    const auth = {
+      kind: "api_key" as const,
+      tenantId: "t-queue",
+      keyId: writeKeyId,
+      scopes: ["read" as const, "write" as const],
+      allowedGroupIds: null,
+    };
+
+    const mkDeps = (workflow: Workflow<AddEpisodeParams>) =>
+      resolveServiceDeps(
+        testEnv({
+          INGEST_QUEUE: undefined,
+          FEATURE_INGEST_QUEUE: "false",
+          ADD_EPISODE_WORKFLOW: workflow,
+        }),
+        { vectorizeBinding: harness.vectorize, ai: harness.ai },
+      );
+
+    // 1. Deleted episode (no D1 row) with prior instance "complete" starts a fresh workflow ID
+    const statusMap = new Map<string, string>();
+    const wfRecover = createStubAddEpisodeWorkflow({
+      idPrefix: "wf-fresh",
+      onCreate: async (opts) => {
+        if (opts?.id) {
+          throw new Error(`Workflow instance ${opts.id} already exists`);
+        }
+      },
+      getStatus: (id) => ({ status: statusMap.get(id) ?? "complete" }),
+    });
+    const depsRecover = mkDeps(wfRecover.workflow);
+    const epDeletedId = "ep-recover-deleted";
+    const resDeleted = await addMemoryService(depsRecover, auth, {
+      uuid: epDeletedId,
+      group_id: "personal",
+      name: "Re-added after delete",
+      episode_body: "Fresh body after delete",
+    });
+    expect(resDeleted.workflow_id).toBe("wf-fresh-2");
+    expect(wfRecover.calls).toHaveLength(1);
+
+    // 2. Prior instance "errored" starts a fresh workflow ID
+    const epErroredId = "ep-recover-errored";
+    statusMap.set(await deriveIngestWorkflowId("t-queue", epErroredId), "errored");
+    const resErrored = await addMemoryService(depsRecover, auth, {
+      uuid: epErroredId,
+      group_id: "personal",
+      name: "Retry after error",
+      episode_body: "Retry body",
+    });
+    expect(resErrored.workflow_id).toBe("wf-fresh-4");
+    expect(wfRecover.calls).toHaveLength(2);
+
+    // 3. Prior instance "running" with no conflict stays idempotent
+    const epRunningId = "ep-still-running";
+    const runningWfId = await deriveIngestWorkflowId("t-queue", epRunningId);
+    statusMap.set(runningWfId, "running");
+    const resRunning = await addMemoryService(depsRecover, auth, {
+      uuid: epRunningId,
+      group_id: "personal",
+      name: "In flight",
+      episode_body: "Still running",
+    });
+    expect(resRunning.workflow_id).toBe(runningWfId);
+    expect(wfRecover.calls).toHaveLength(2);
+
+    // 4. Duplicate workflow ID in handleIngestQueueBatch with conflicting D1 content acks+rejects
+    const epConflictId = "ep-queue-conflict";
+    await baseEnv.DB.prepare(
+      `INSERT INTO episodes (
+        tenant_id, uuid, group_id, name, source, content, content_sha256, reference_time, created_at
+      ) VALUES ('t-queue', ?, 'personal', 'Existing', 'text', 'Original', 'sha-orig', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+    )
+      .bind(epConflictId)
+      .run();
+    const acked: string[] = [];
+    const batch = {
+      queue: "flaregraph-ingest",
+      messages: [
+        {
+          id: "msg-conflict",
+          attempts: 1,
+          body: {
+            tenantId: "t-queue",
+            groupId: "personal",
+            episodeUuid: epConflictId,
+            name: "Conflict",
+            source: "text",
+            content: "Conflicting body",
+            referenceTime: "2026-01-01T00:00:00.000Z",
+            createdByKeyId: writeKeyId,
+          },
+          ack() {
+            acked.push("msg-conflict");
+          },
+          retry() {
+            throw new Error("Should not retry 409 conflict");
+          },
+        },
+      ],
+    } as unknown as MessageBatch<AddEpisodeParams>;
+    const summary = await handleIngestQueueBatch(
+      batch,
+      testEnv({ ADD_EPISODE_WORKFLOW: wfRecover.workflow }),
+      { nowMs: () => fixedNowMs, jitterFn: () => 0 },
+    );
+    expect(summary).toEqual({ total: 1, acked: 1, deduplicated: 0, rejected: 1, retried: 0 });
+    expect(acked).toEqual(["msg-conflict"]);
+  });
 });

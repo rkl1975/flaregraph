@@ -144,11 +144,85 @@ ACCESS_CONFIG="${TMP_DIR}/access.curl"
 AUTH_CONFIG="${TMP_DIR}/auth.curl"
 PROBE_EPISODE_UUID=""
 
+delete_probe_episode() {
+  local dry_body="${TMP_DIR}/delete-dry.body"
+  local confirm_cfg="${TMP_DIR}/confirm.curl"
+  local del_body="${TMP_DIR}/delete.body"
+  local dry_code=""
+  local confirm_token=""
+  local del_code=""
+
+  dry_code="$(curl -sS --max-time 15 -X DELETE -o "$dry_body" -w "%{http_code}" \
+    -H "Accept: application/json" \
+    -K "$ACCESS_CONFIG" -K "$AUTH_CONFIG" \
+    "${WORKER_URL}/v1/episodes/${PROBE_EPISODE_UUID}?dry_run=true")" || return 1
+
+  if [[ "$dry_code" == "404" ]]; then
+    return 0
+  fi
+  if [[ "$dry_code" != "200" ]]; then
+    return 1
+  fi
+
+  confirm_token="$(python3 - "$dry_body" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+except (OSError, json.JSONDecodeError):
+    sys.exit(1)
+
+if not isinstance(data, dict):
+    sys.exit(1)
+
+token = data.get("confirm_token")
+if not isinstance(token, str) or not token or "\r" in token or "\n" in token or '"' in token or "\\" in token:
+    sys.exit(1)
+
+print(token)
+PY
+)" || return 1
+
+  if [[ -z "$confirm_token" ]]; then
+    return 1
+  fi
+
+  (
+    umask 077
+    printf 'header = "X-Confirm-Token: %s"\n' "$confirm_token" > "$confirm_cfg"
+  )
+
+  del_code="$(curl -sS --max-time 15 -X DELETE -o "$del_body" -w "%{http_code}" \
+    -H "Accept: application/json" \
+    -K "$ACCESS_CONFIG" -K "$AUTH_CONFIG" -K "$confirm_cfg" \
+    "${WORKER_URL}/v1/episodes/${PROBE_EPISODE_UUID}")" || return 1
+
+  if [[ "$del_code" == "404" ]]; then
+    return 0
+  fi
+  if [[ "$del_code" != "200" ]]; then
+    return 1
+  fi
+
+  python3 - "$del_body" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+except (OSError, json.JSONDecodeError):
+    sys.exit(1)
+
+sys.exit(0 if isinstance(data, dict) and data.get("deleted") is True else 1)
+PY
+}
+
 cleanup() {
   if [[ -n "$PROBE_EPISODE_UUID" ]]; then
-    curl -sS --max-time 15 -X DELETE \
-      -K "$ACCESS_CONFIG" -K "$AUTH_CONFIG" \
-      "${WORKER_URL}/v1/episodes/${PROBE_EPISODE_UUID}" >/dev/null 2>&1 || true
+    delete_probe_episode >/dev/null 2>&1 || true
   fi
   rm -rf "$TMP_DIR"
 }
@@ -282,7 +356,14 @@ PY
         if search_code="$(curl -sS --max-time 15 -X POST -o "$search_body" -w "%{http_code}" -H "Content-Type: application/json" -H "Accept: application/json" -K "$ACCESS_CONFIG" -K "$AUTH_CONFIG" -d "$search_payload" "${WORKER_URL}/v1/search/nodes")" \
           && [[ "$search_code" == "200" ]] \
           && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("count",0) > 0 else 1)' "$search_body"; then
-          echo "PASS [4/${total_checks}]: End-to-end write -> extract (${ent_count} entities) -> search succeeded (cleanup via trap)"
+          if delete_probe_episode; then
+            PROBE_EPISODE_UUID=""
+            echo "PASS [4/${total_checks}]: End-to-end write -> extract (${ent_count} entities) -> search -> delete succeeded"
+          else
+            echo "FAIL [4/${total_checks}]: Failed to delete synthetic probe episode ${PROBE_EPISODE_UUID}" >&2
+            PROBE_EPISODE_UUID=""
+            failures=$((failures + 1))
+          fi
         else
           echo "FAIL [4/${total_checks}]: Hybrid search did not return extracted probe entity" >&2
           failures=$((failures + 1))

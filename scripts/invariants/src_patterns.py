@@ -15,7 +15,7 @@ FORBIDDEN_SRC_DRIVERS_RE = re.compile(
 )
 
 DATETIME_NOW_RE = re.compile(r"\bdatetime\s*\(\s*['\"]now['\"]\s*\)", re.IGNORECASE)
-INSERT_OR_REPLACE_RE = re.compile(r"\bINSERT\s+OR\s+REPLACE\b", re.IGNORECASE)
+INSERT_OR_REPLACE_RE = re.compile(r"\b(?:INSERT\s+OR\s+REPLACE|REPLACE\s+INTO)\b", re.IGNORECASE)
 
 
 def check_shell_syntax(root: Path) -> list[str]:

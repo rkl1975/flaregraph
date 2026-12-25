@@ -530,4 +530,55 @@ describe("src/vector/client: sentinel guard and removed dead export", () => {
       }),
     ).rejects.toMatchObject({ status: 400, code: "invalid_input" });
   });
+
+  it("splits large allowed group lists across multiple Vectorize filters under 2048 bytes and merges topK", async () => {
+    const mock = new MockVectorize({ indexedMetadataKeys: ["tenant_id", "group_id", "kind"] });
+    const querySizes: number[] = [];
+    const spyingIndex: VectorizeIndex = {
+      describe: () => mock.describe(),
+      insert: (v) => mock.insert(v),
+      upsert: (v) => mock.upsert(v),
+      deleteByIds: (ids) => mock.deleteByIds(ids),
+      getByIds: (ids) => mock.getByIds(ids),
+      query: async (vec, opts) => {
+        if (opts?.filter) {
+          querySizes.push(new TextEncoder().encode(JSON.stringify(opts.filter)).byteLength);
+        }
+        return mock.query(vec, opts);
+      },
+    };
+    const client = new TenantVectorizeClient(spyingIndex);
+
+    const groups = Array.from(
+      { length: 40 },
+      (_, i) => `g${String(i).padStart(2, "0")}-${"x".repeat(60)}`,
+    );
+    const highGroup = groups[39];
+    const midGroup = groups[0];
+    if (!highGroup || !midGroup) {
+      throw new Error("Expected 40 generated groups");
+    }
+    await client.upsertRecords("tenant-12345678901234", highGroup, [
+      { kind: "e", uuid: "u-high", values: makeBasisVector(0) },
+    ]);
+    await client.upsertRecords("tenant-12345678901234", midGroup, [
+      { kind: "e", uuid: "u-mid", values: makeBasisVector(0, 1, 0.5) },
+    ]);
+
+    const auth = makeApiKeyAuth({
+      tenantId: "tenant-12345678901234",
+      allowedGroupIds: groups,
+    });
+    const matches = await client.queryScoped(auth, {
+      vector: makeBasisVector(0),
+      kind: "entity",
+      topK: 2,
+    });
+
+    expect(querySizes.length).toBeGreaterThan(1);
+    for (const size of querySizes) {
+      expect(size).toBeLessThanOrEqual(2048);
+    }
+    expect(matches.map((m) => m.uuid)).toEqual(["u-high", "u-mid"]);
+  });
 });

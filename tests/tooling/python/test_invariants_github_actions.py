@@ -119,7 +119,8 @@ class GitHubActionsInvariantTests(DiffBaseTestCase):
                 "    if: >+\n"
                 "      github.event.workflow_run.event == 'push' &&\n"
                 "      github.event.workflow_run.head_repository.full_name == github.repository &&\n"
-                "      github.event.workflow_run.path == '.github/workflows/ci.yml'\n"
+                "      github.event.workflow_run.path == '.github/workflows/ci.yml' &&\n"
+                "      github.event.workflow_run.conclusion == 'success'\n"
                 "    runs-on: ubuntu-latest\n"
                 "  second_job:\n"
                 "    runs-on: ubuntu-latest\n"
@@ -129,6 +130,58 @@ class GitHubActionsInvariantTests(DiffBaseTestCase):
             self.assertIn("Forbidden direct 'push'", errs6)
             self.assertNotIn("jobs.deploy.if", errs6)
             self.assertIn("Missing jobs.second_job.if", errs6)
+
+            # Quoted/spaced/flow uses & permissions, comment block-scalar trick, and valid |2-
+            bypass_ci = (
+                "name: CI\n"
+                "on:\n"
+                "  push:\n"
+                "permissions:\n"
+                "  contents: read\n"
+                "jobs:\n"
+                "  test:\n"
+                '    "permissions": write-all\n'
+                "    runs-on: ubuntu-latest\n"
+                "    steps: # note: |\n"
+                "      - {uses: evil/flow@main, permissions: write-all}\n"
+                '      - "uses": evil/quoted@main\n'
+                "      - uses : evil/spaced@main\n"
+                "      - run: |2-\n"
+                "          echo 'uses: fake/valid-block@v1'\n"
+            )
+            (root / ".github" / "workflows" / "ci.yml").write_text(bypass_ci, encoding="utf-8")
+            errs_bypass = "\n".join(LINT.check_github_actions(root))
+            self.assertIn("evil/flow@main", errs_bypass)
+            self.assertIn("evil/quoted@main", errs_bypass)
+            self.assertIn("evil/spaced@main", errs_bypass)
+            self.assertIn("write-all", errs_bypass)
+            self.assertNotIn("fake/valid-block@v1", errs_bypass)
+
+            # Quoted "on": push, always() || (...), and missing conclusion == 'success'
+            deploy_bypass = (
+                "name: Deploy\n"
+                '"on":\n'
+                "  push:\n"
+                "  workflow_run:\n"
+                '    workflows: ["CI"]\n'
+                "    types: [completed]\n"
+                "permissions:\n"
+                "  contents: read\n"
+                "jobs:\n"
+                "  deploy:\n"
+                "    if: >\n"
+                "      always() || (\n"
+                "        github.event.workflow_run.event == 'push' &&\n"
+                "        github.event.workflow_run.head_repository.full_name == github.repository &&\n"
+                "        github.event.workflow_run.path == '.github/workflows/ci.yml'\n"
+                "      )\n"
+                "    runs-on: ubuntu-latest\n"
+            )
+            (root / ".github" / "workflows" / "deploy.yml").write_text(deploy_bypass, encoding="utf-8")
+            errs_db = "\n".join(LINT.check_github_actions(root))
+            self.assertIn("Forbidden direct 'push:'", errs_db)
+            self.assertIn("unguarded branch", errs_db)
+            self.assertIn("conclusion == 'success'", errs_db)
 
             # Quoted permissions: 'write-all' / "write-all" and sibling unpinned uses: under `- name: |`
             for quote in ("'", '"'):
