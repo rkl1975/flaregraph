@@ -187,3 +187,4 @@ Output token caps are enforced by default (`4096` extraction, `1024` text summar
 | `src/ai/` | 3-slot AI provider adapters (`errors.ts`, `extraction.ts`, `embeddings.ts`, `decisions.ts`, `provider.ts`, `ssrf.ts`) |
 | `src/auth/`, `src/middleware/`, `src/security/` | HMAC API key auth (`keys.ts`), transport-agnostic scope guards (`scopes.ts`), CF Access JWKS (`auth.ts`), structured logging (`logging.ts`), `confirm_token`, ingest secret hygiene |
 | `src/db/`, `src/vector/` | Canonical D1 row types (`types.ts`), D1 batch helpers (`batch.ts`), tenant/DLQ repositories (`tenants.ts`, `dlq.ts`), and 768-dim vector constants (`constants.ts`) and Vectorize client (`client.ts`) |
+| `src/lib/` | Zero-dependency pure leaf utilities using only Web APIs and JS stdlib (`crypto.ts`, `canonical-json.ts`, `secret-patterns.ts`, `collections.ts`) |
