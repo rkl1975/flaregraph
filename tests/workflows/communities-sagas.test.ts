@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { AIProviderError, setTestAIProvidersHook } from "../../src/ai/provider";
+import { AIProviderError } from "../../src/ai/provider";
 import { AuthError, sha256Hex } from "../../src/auth/keys";
 import { summarizeSaga } from "../../src/graph/sagas";
 import type { AppEnv } from "../../src/types/env";
@@ -12,6 +12,7 @@ import {
   runBuildCommunitiesPipeline,
 } from "../../src/workflows/build-communities";
 import {
+  createMockAIProviders,
   createMockEmbeddingProvider,
   createMockExtractionProvider,
   type RecordedMockEmbeddingProvider,
@@ -150,7 +151,6 @@ describe("src/workflows/build-communities + src/graph/sagas: BuildCommunitiesWor
   });
 
   afterEach(() => {
-    setTestAIProvidersHook(null);
     resetSharedMockVectorize();
   });
 
@@ -547,7 +547,7 @@ describe("src/workflows/build-communities + src/graph/sagas: BuildCommunitiesWor
       expect((await vectorize.describe()).vectorCount).toBe(0);
     });
 
-    it("executes BuildCommunitiesWorkflow.run using tenant-resolved providers and shared MockVectorize fallback", async () => {
+    it("executes BuildCommunitiesWorkflow.run using protected resolveProviders seam and shared MockVectorize fallback", async () => {
       await seedEntity({
         tenantId: "tenant-m4-comm",
         uuid: "ent-wf-1",
@@ -558,14 +558,13 @@ describe("src/workflows/build-communities + src/graph/sagas: BuildCommunitiesWor
 
       const extraction = makeMockExtraction();
       const embedding = makeMockEmbedding();
-      setTestAIProvidersHook({
-        extraction,
-        embedding,
-      });
 
       const workflow = Object.assign(
         Object.create(BuildCommunitiesWorkflow.prototype) as BuildCommunitiesWorkflow,
-        { env: testEnv as unknown as AppEnv },
+        {
+          env: testEnv as unknown as AppEnv,
+          resolveProviders: () => createMockAIProviders({ extraction, embedding }),
+        },
       );
       const { step } = createRecordingStep();
       const res = await workflow.run(
@@ -581,6 +580,46 @@ describe("src/workflows/build-communities + src/graph/sagas: BuildCommunitiesWor
       expect(res.totalCommunities).toBe(1);
       expect(res.summarizedCount).toBe(1);
       expect((await getSharedMockVectorize().describe()).vectorCount).toBe(1);
+    });
+
+    it("propagates AIProviderError from mock provider without a fallback catch branch", async () => {
+      await seedEntity({
+        tenantId: "tenant-m4-comm",
+        uuid: "ent-wf-err-1",
+        groupId: "wf-err-group",
+        name: "Error Entity",
+        summary: "Should propagate malformed_structured_output",
+      });
+
+      const failingExtraction = createMockExtractionProvider({
+        providerName: "mock",
+        extractStructured: () => {
+          throw new AIProviderError(
+            "malformed_structured_output",
+            "mock",
+            "Simulated malformed community summary output",
+          );
+        },
+      });
+      const mockVec = new MockVectorize();
+      const vectorize = new TenantVectorizeClient(mockVec);
+      const { step } = createRecordingStep();
+
+      await expect(
+        runBuildCommunitiesPipeline(
+          {
+            db: testEnv.DB,
+            vectorize,
+            extraction: failingExtraction,
+            embedding: makeMockEmbedding(),
+            step,
+          },
+          { tenantId: "tenant-m4-comm", groupId: "wf-err-group" },
+        ),
+      ).rejects.toMatchObject({
+        code: "malformed_structured_output",
+        provider: "mock",
+      });
     });
   });
 

@@ -2,10 +2,10 @@ import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloud
 import { z } from "zod";
 import type { EmbeddingProvider } from "../ai/embeddings";
 import type { ExtractionProvider } from "../ai/extraction";
-import { AIProviderError, resolveAIProviders } from "../ai/provider";
+import { type AIProviderBundle, resolveAIProviders } from "../ai/provider";
 import { assertUtf8MaxBytes, MAX_IDENTIFIER_BYTES, sha256Hex } from "../auth/keys";
 import { chunkArray, D1_MAX_IN_PARAMS, runD1Batches } from "../db/batch";
-import { getTenantById } from "../db/tenants";
+import { getTenantById, type TenantRecord } from "../db/tenants";
 import { createLogger } from "../observability/logger";
 import type { AppEnv } from "../types/env";
 import type { BuildCommunitiesParams, WorkflowStepLike } from "../types/workflows";
@@ -234,36 +234,12 @@ async function generateCommunitySummary(
 ): Promise<{ name: string; summary: string }> {
   const prompt = buildCommunityPrompt(members, facts, entityNameByUuid);
 
-  try {
-    return await extraction.extractStructured({
-      system: COMMUNITY_SUMMARY_SYSTEM_PROMPT,
-      prompt,
-      schema: CommunitySummarySchema,
-      schemaName: "community_summary",
-    });
-  } catch (err) {
-    // Default createMockAIProviders() returns { entities: [], facts: [] } for extractStructured.
-    if (
-      err instanceof AIProviderError &&
-      err.provider === "mock" &&
-      err.code === "malformed_structured_output"
-    ) {
-      const text = await extraction.generateText({
-        system: COMMUNITY_SUMMARY_SYSTEM_PROMPT,
-        prompt,
-      });
-      const fallbackName =
-        members
-          .slice(0, 3)
-          .map((m) => m.name)
-          .join(", ") || "Community";
-      return {
-        name: fallbackName.slice(0, 160),
-        summary: text.trim() || `Community covering ${fallbackName}`,
-      };
-    }
-    throw err;
-  }
+  return extraction.extractStructured({
+    system: COMMUNITY_SUMMARY_SYSTEM_PROMPT,
+    prompt,
+    schema: CommunitySummarySchema,
+    schemaName: "community_summary",
+  });
 }
 
 async function loadEntitiesForUuids(
@@ -604,6 +580,10 @@ export async function runBuildCommunitiesPipeline(
 }
 
 export class BuildCommunitiesWorkflow extends WorkflowEntrypoint<AppEnv, BuildCommunitiesParams> {
+  protected resolveProviders(tenant: TenantRecord | null): AIProviderBundle {
+    return resolveAIProviders(this.env, { tenant });
+  }
+
   override async run(
     event: Readonly<WorkflowEvent<BuildCommunitiesParams>>,
     step: WorkflowStep,
@@ -624,7 +604,7 @@ export class BuildCommunitiesWorkflow extends WorkflowEntrypoint<AppEnv, BuildCo
     }
 
     const tenant = await getTenantById(this.env.DB, params.tenantId);
-    const providers = resolveAIProviders(this.env, { tenant });
+    const providers = this.resolveProviders(tenant);
     const vectorizeBinding = resolveVectorizeBinding({
       binding: this.env.VECTORIZE,
       fallbackMock: getSharedMockVectorize(),
