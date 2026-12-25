@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Unit tests for GitHub Actions workflow invariants."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import tempfile
+import unittest
+
+from _helpers import LINT, VALID_SHA, DiffBaseTestCase, scaffold_minimal_repo
+
+
+class GitHubActionsInvariantTests(DiffBaseTestCase):
+    def test_deploy_workflow_guards_reject_comments_and_direct_push(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            scaffold_minimal_repo(root)
+
+            # Comment-only guard must fail
+            comment_only = (
+                "name: Deploy\n"
+                "on:\n"
+                "  workflow_run:\n"
+                '    workflows: ["CI"]\n'
+                "    types: [completed]\n"
+                "permissions:\n"
+                "  contents: read\n"
+                "jobs:\n"
+                "  deploy:\n"
+                "    # github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.path == '.github/workflows/ci.yml'\n"
+                "    if: vars.CF_DEPLOY_ENABLED == 'true'\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                f"      - uses: actions/checkout@{VALID_SHA}\n"
+            )
+            (root / ".github" / "workflows" / "deploy.yml").write_text(comment_only, encoding="utf-8")
+            errs = LINT.check_github_actions(root)
+            self.assertTrue(any("event == 'push'" in e for e in errs), errs)
+            self.assertTrue(any("workflow_run.path" in e for e in errs), errs)
+
+            # Unpinned action tag & direct push trigger must fail
+            unpinned = (
+                "name: Deploy\n"
+                "on:\n"
+                "  push:\n"
+                "    branches: [main]\n"
+                "permissions:\n"
+                "  contents: read\n"
+                "jobs:\n"
+                "  deploy:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                "      - uses: actions/checkout@v4\n"
+            )
+            (root / ".github" / "workflows" / "deploy.yml").write_text(unpinned, encoding="utf-8")
+            errs2 = LINT.check_github_actions(root)
+            self.assertTrue(any("Forbidden direct 'push:'" in e for e in errs2), errs2)
+            self.assertTrue(any("Unpinned 'uses:'" in e for e in errs2), errs2)
+
+            # Inline flow-style `on: [push, pull_request_target]`, 4-space indent, run-gemini-cli, write-all, missing permissions
+            flow_bad = (
+                "name: Deploy\n"
+                "on: [push, pull_request_target]\n"
+                "permissions: write-all\n"
+                "jobs:\n"
+                "  deploy:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                f"      - uses: google-github-actions/run-gemini-cli@{VALID_SHA}\n"
+            )
+            (root / ".github" / "workflows" / "deploy.yml").write_text(flow_bad, encoding="utf-8")
+            errs3 = "\n".join(LINT.check_github_actions(root))
+            self.assertIn("Forbidden direct 'push'", errs3)
+            self.assertIn("pull_request_target", errs3)
+            self.assertIn("write-all", errs3)
+            self.assertIn("run-gemini-cli", errs3)
+
+            indent4_bad = (
+                "name: Deploy\n"
+                "on:\n"
+                "    push:\n"
+                "        branches: [main]\n"
+                "jobs:\n"
+                "    deploy:\n"
+                "        runs-on: ubuntu-latest\n"
+            )
+            (root / ".github" / "workflows" / "deploy.yml").write_text(indent4_bad, encoding="utf-8")
+            errs4 = "\n".join(LINT.check_github_actions(root))
+            self.assertIn("Forbidden direct 'push:'", errs4)
+            self.assertIn("Missing top-level 'permissions:'", errs4)
+
+            # Block sequence `on:\n  - push`, multi-line flow `on: [\n  push\n]`, missing jobs.deploy.if, unguarded second job, and `>+` scalar
+            block_seq_bad = (
+                "name: Deploy\n"
+                "on:\n"
+                "  - push\n"
+                "  - workflow_run\n"
+                "permissions:\n"
+                "  contents: read\n"
+                "jobs:\n"
+                "  deploy:\n"
+                "    runs-on: ubuntu-latest\n"
+            )
+            (root / ".github" / "workflows" / "deploy.yml").write_text(block_seq_bad, encoding="utf-8")
+            errs5 = "\n".join(LINT.check_github_actions(root))
+            self.assertIn("Forbidden direct 'push'", errs5)
+            self.assertIn("Missing jobs.deploy.if", errs5)
+
+            multiline_flow_bad = (
+                "name: Deploy\n"
+                "on: [\n"
+                "  push,\n"
+                "  workflow_run\n"
+                "]\n"
+                "permissions:\n"
+                "  contents: read\n"
+                "jobs:\n"
+                "  deploy:\n"
+                "    if: >+\n"
+                "      github.event.workflow_run.event == 'push' &&\n"
+                "      github.event.workflow_run.head_repository.full_name == github.repository &&\n"
+                "      github.event.workflow_run.path == '.github/workflows/ci.yml'\n"
+                "    runs-on: ubuntu-latest\n"
+                "  second_job:\n"
+                "    runs-on: ubuntu-latest\n"
+            )
+            (root / ".github" / "workflows" / "deploy.yml").write_text(multiline_flow_bad, encoding="utf-8")
+            errs6 = "\n".join(LINT.check_github_actions(root))
+            self.assertIn("Forbidden direct 'push'", errs6)
+            self.assertNotIn("jobs.deploy.if", errs6)
+            self.assertIn("Missing jobs.second_job.if", errs6)
+
+
+if __name__ == "__main__":
+    unittest.main()

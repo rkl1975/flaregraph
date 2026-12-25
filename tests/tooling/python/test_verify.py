@@ -9,8 +9,10 @@ import subprocess
 import tempfile
 import unittest
 
+from _helpers import SCRIPTS_DIR
 
-VERIFY_SCRIPT = Path(__file__).resolve().parent / "verify.mjs"
+
+VERIFY_SCRIPT = SCRIPTS_DIR / "verify.mjs"
 
 
 class VerifyRunnerTests(unittest.TestCase):

@@ -4,19 +4,16 @@
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
 
+from _helpers import SCRIPTS_DIR, load_script_module
 
-SCRIPT_PATH = Path(__file__).resolve().parent / "check-licenses.py"
-SPEC = importlib.util.spec_from_file_location("check_licenses", SCRIPT_PATH)
-assert SPEC is not None and SPEC.loader is not None
-LIC = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(LIC)
+
+LIC = load_script_module("check_licenses", SCRIPTS_DIR / "check-licenses.py")
 
 
 class CheckLicensesTests(unittest.TestCase):
