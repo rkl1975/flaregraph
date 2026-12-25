@@ -124,18 +124,6 @@ export async function resolveServiceTenantId(
   return resolveTargetTenantId(db, auth, effectiveRequestedTenantId);
 }
 
-export function parseJsonStringArray(raw: string): string[] {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    return parsed.filter((item): item is string => typeof item === "string" && item.length > 0);
-  } catch {
-    return [];
-  }
-}
-
 export interface ConfirmTokenGateOptions {
   deps: ServiceRuntimeDeps;
   auth: AuthContext;

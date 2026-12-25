@@ -1,8 +1,10 @@
-import { assertGroupAllowed, resolveReadableGroupIds, sha256Hex } from "../auth/keys";
+import { assertGroupAllowed, resolveReadableGroupIds } from "../auth/keys";
 import { type AuthContext, AuthError, requireScope } from "../auth/scopes";
-import { chunkArray, runD1Batches } from "../db/batch";
+import { runD1Batches } from "../db/batch";
 import { getTenantById } from "../db/tenants";
 import { normalizeEntityName } from "../graph/entity-resolution";
+import { chunkArray } from "../lib/collections";
+import { sha256Hex } from "../lib/crypto";
 import { ImportRecordsSchema } from "../schemas/admin";
 import type { VectorUpsertRecord } from "../vector/client";
 import { parseInput, ServiceError } from "./errors";

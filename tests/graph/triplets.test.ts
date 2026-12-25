@@ -1,8 +1,9 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EmbeddingProvider } from "../../src/ai/embeddings";
-import { AuthError, sha256Hex } from "../../src/auth/keys";
+import { AuthError } from "../../src/auth/keys";
 import { addTriplet, normalizeEntityName } from "../../src/graph/triplets";
+import { sha256Hex } from "../../src/lib/crypto";
 import { searchEdgesFts, searchEntitiesFts } from "../../src/search/fts";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
 import { VECTOR_DIMENSIONS } from "../../src/vector/constants";

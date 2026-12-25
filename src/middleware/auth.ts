@@ -1,6 +1,7 @@
 import { createMiddleware } from "hono/factory";
-import { sha256Bytes, timingSafeEqualBytes, verifyApiKey } from "../auth/keys";
+import { verifyApiKey } from "../auth/keys";
 import { type AuthContext, AuthError } from "../auth/scopes";
+import { sha256Bytes, timingSafeEqualBytes } from "../lib/crypto";
 import type { AppEnv } from "../types/env";
 
 export {

@@ -5,11 +5,11 @@ import {
   assertGroupAllowed,
   assertUtf8MaxBytes,
   MAX_IDENTIFIER_BYTES,
-  sha256Hex,
 } from "../auth/keys";
 import { resolveTargetTenantId } from "../db/tenants";
 import type { EdgeRecord, EntityRecord } from "../db/types";
 import { canonicalJson } from "../lib/canonical-json";
+import { sha256Hex } from "../lib/crypto";
 import { ServiceError } from "../services/errors";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
 import { normalizeEntityName } from "./entity-resolution";

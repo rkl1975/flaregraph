@@ -5,7 +5,6 @@ import {
   assertIngestKeyAuthorized,
   assertUtf8MaxBytes,
   MAX_IDENTIFIER_BYTES,
-  sha256Hex,
 } from "../auth/keys";
 import { parseEnvBoolean } from "../config/env";
 import { recordIngestionDlq } from "../db/dlq";
@@ -20,6 +19,7 @@ import {
   EpisodeExtractionSchema,
   resolveEntityBatch,
 } from "../graph/entity-resolution";
+import { sha256Hex } from "../lib/crypto";
 import { createLogger } from "../observability/logger";
 import { ServiceError } from "../services/errors";
 import type { AppEnv } from "../types/env";

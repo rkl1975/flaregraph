@@ -6,9 +6,9 @@ import {
   AuthError,
   assertUtf8MaxBytes,
   MAX_IDENTIFIER_BYTES,
-  sha256Hex,
 } from "../auth/keys";
-import { chunkArray } from "../db/batch";
+import { chunkArray } from "../lib/collections";
+import { sha256Hex } from "../lib/crypto";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
 
 export const ENTITY_AUTO_MERGE_SCORE = 0.9;

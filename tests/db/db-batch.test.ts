@@ -1,10 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  chunkArray,
-  D1_BATCH_STATEMENT_LIMIT,
-  D1_MAX_IN_PARAMS,
-  runD1Batches,
-} from "../../src/db/batch";
+import { D1_BATCH_STATEMENT_LIMIT, D1_MAX_IN_PARAMS, runD1Batches } from "../../src/db/batch";
 import type { IngestionDlqRecord as DlqRecordReexport } from "../../src/db/dlq";
 import type {
   ApiKeyRecord as TenantsApiKeyRecord,
@@ -28,6 +23,7 @@ import type {
 } from "../../src/db/types";
 import { normalizeEntityName } from "../../src/graph/entity-resolution";
 import { normalizeEntityName as tripletsNormalizeEntityName } from "../../src/graph/triplets";
+import { chunkArray } from "../../src/lib/collections";
 import type { EntityRecord as FtsEntityRecord } from "../../src/search/fts";
 import type {
   CommunityRecord as ServiceCommunityRecord,

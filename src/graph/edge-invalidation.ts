@@ -5,10 +5,10 @@ import {
   AuthError,
   assertUtf8MaxBytes,
   MAX_IDENTIFIER_BYTES,
-  sha256Hex,
 } from "../auth/keys";
-import { chunkArray } from "../db/batch";
 import type { EdgeRecord } from "../db/types";
+import { chunkArray } from "../lib/collections";
+import { sha256Hex } from "../lib/crypto";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
 import { cosineSimilarity } from "../vector/constants";
 import {

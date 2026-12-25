@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { Hono } from "hono";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { AIProviderError } from "../../src/ai/provider";
-import { sha256Hex } from "../../src/auth/keys";
+import { sha256Hex } from "../../src/lib/crypto";
 import { createMcpRoutes } from "../../src/mcp/server";
 import { GRAPHITI_MCP_TOOL_NAMES } from "../../src/mcp/tools";
 import {
