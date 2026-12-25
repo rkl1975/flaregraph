@@ -3,7 +3,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { generateApiKey } from "../../src/auth/keys";
 import { insertApiKey } from "../../src/db/tenants";
 import { createApp } from "../../src/index";
-import { clearJwksCache, verifyCloudflareAccessJwt } from "../../src/middleware/auth";
+import { createJwksCache, verifyCloudflareAccessJwt } from "../../src/middleware/auth";
 import { redactText } from "../../src/observability/logger";
 import { AddMemorySchema, MAX_EPISODE_BODY_CHARS } from "../../src/schemas/graphiti";
 import {
@@ -27,7 +27,6 @@ describe("src/security + src/middleware/auth: pre-deploy security hardening", ()
   });
 
   beforeEach(async () => {
-    clearJwksCache();
     await resetAllTables(testEnv.DB);
   });
 
@@ -177,16 +176,19 @@ describe("src/security + src/middleware/auth: pre-deploy security hardening", ()
       CF_ACCESS_AUD: "aud1",
     };
 
+    const jwksCache = createJwksCache();
     await expect(
       verifyCloudflareAccessJwt(fakeJwt, accessEnv, {
         fetchImpl: fetchMock,
         nowSec: 1_700_000_000,
+        jwksCache,
       }),
     ).rejects.toMatchObject({ code: "cf_access_unauthorized" });
     await expect(
       verifyCloudflareAccessJwt(fakeJwt, accessEnv, {
         fetchImpl: fetchMock,
         nowSec: 1_700_000_010,
+        jwksCache,
       }),
     ).rejects.toMatchObject({ code: "cf_access_unauthorized" });
 

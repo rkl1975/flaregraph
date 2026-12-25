@@ -1,6 +1,11 @@
 import { Hono } from "hono";
 import { createMcpRoutes } from "./mcp/server";
-import { authMiddleware, type HonoAppEnv, securityHeadersMiddleware } from "./middleware/auth";
+import {
+  authMiddleware,
+  createJwksCache,
+  type HonoAppEnv,
+  securityHeadersMiddleware,
+} from "./middleware/auth";
 import { requestLoggingMiddleware } from "./middleware/logging";
 import { createLogger } from "./observability/logger";
 import { handleRouteError, safeGetLoggerFromDepsFactory } from "./routes/_shared";
@@ -39,8 +44,10 @@ export function createApp(options?: CreateAppOptions): Hono<HonoAppEnv> {
     return c.json({ status: "ok" }, 200);
   });
 
-  app.use("/v1/*", authMiddleware(options?.authOptions));
-  app.use("/mcp", authMiddleware(options?.authOptions));
+  const jwksCache = createJwksCache();
+  const authOptions = { ...options?.authOptions, jwksCache };
+  app.use("/v1/*", authMiddleware(authOptions));
+  app.use("/mcp", authMiddleware(authOptions));
 
   const routeOptions = options?.depsFactory ? { depsFactory: options.depsFactory } : undefined;
   app.route("/", createCoreRoutes(routeOptions));

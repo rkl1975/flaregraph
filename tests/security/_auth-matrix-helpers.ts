@@ -20,6 +20,7 @@ import {
 import {
   assertCanMintKey,
   authMiddleware,
+  createJwksCache,
   type HonoAppEnv,
   requireBootstrapAdmin,
   requireScope,
@@ -65,11 +66,13 @@ export function createSecurityHarness(options: HarnessOptions = {}) {
   app.use("/mcp", securityHeadersMiddleware());
   app.use("/mcp/*", securityHeadersMiddleware());
 
+  const jwksCache = createJwksCache();
   app.use(
     "/v1/*",
     authMiddleware({
       fetchImpl: options.fetchImpl,
       nowMs: options.nowMs,
+      jwksCache,
     }),
   );
   app.use(
@@ -77,6 +80,7 @@ export function createSecurityHarness(options: HarnessOptions = {}) {
     authMiddleware({
       fetchImpl: options.fetchImpl,
       nowMs: options.nowMs,
+      jwksCache,
     }),
   );
   app.use(
@@ -84,6 +88,7 @@ export function createSecurityHarness(options: HarnessOptions = {}) {
     authMiddleware({
       fetchImpl: options.fetchImpl,
       nowMs: options.nowMs,
+      jwksCache,
     }),
   );
 
