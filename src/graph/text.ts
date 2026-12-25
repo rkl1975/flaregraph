@@ -22,7 +22,7 @@ export async function computeEdgeTextSha256(name: string, fact: string): Promise
   return sha256Hex(`${name}\n${fact}`);
 }
 
-export function cleanLabels(labels: readonly string[] | undefined): string[] {
+function cleanLabels(labels: readonly string[] | undefined): string[] {
   const cleaned: string[] = [];
   for (const label of labels ?? []) {
     const trimmed = label.trim();
@@ -37,14 +37,7 @@ export function mergeLabelArrays(
   existing: readonly string[],
   incoming: readonly string[],
 ): string[] {
-  const merged: string[] = [];
-  for (const label of [...existing, ...incoming]) {
-    const trimmed = label.trim();
-    if (trimmed.length > 0 && !merged.includes(trimmed)) {
-      merged.push(trimmed);
-    }
-  }
-  return merged.length > 0 ? merged : ["Entity"];
+  return cleanLabels([...existing, ...incoming]);
 }
 
 export function parseLabelsJson(raw: string): string[] {

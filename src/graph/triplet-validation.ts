@@ -76,7 +76,7 @@ export function assertOptionalNullableTimestamp(
   return value.trim();
 }
 
-export function assertOptionalLabels(value: unknown, field: string): string[] | undefined {
+function assertOptionalLabels(value: unknown, field: string): string[] | undefined {
   if (value === undefined) {
     return undefined;
   }
@@ -109,7 +109,7 @@ export function assertOptionalAttributes(
   return value as Record<string, unknown>;
 }
 
-export function attributesJsonEqual(a: string | null, b: string | null): boolean {
+function attributesJsonEqual(a: string | null, b: string | null): boolean {
   if (a === b) {
     return true;
   }
