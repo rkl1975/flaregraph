@@ -1,166 +1,28 @@
 import { generateApiKey } from "../auth/keys";
 import {
   assertCanMintKey,
-  assertGroupAllowed,
   assertUtf8MaxBytes,
   requireBootstrapAdmin,
   requireScope,
-  resolveReadableGroupIds,
 } from "../auth/scopes";
 import { type AuthContext, AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
-import { readVectorCapacityConfig } from "../config/env";
 import { getApiKeyById, insertApiKey, revokeApiKey } from "../db/api-keys";
-import {
-  claimDlqEntryForReplay,
-  getIngestionDlqById,
-  listIngestionDlq,
-  releaseDlqEntryClaim,
-} from "../db/dlq";
 import { createTenant, getTenantById } from "../db/tenants";
-import type { ApiKeyRecord, IngestionDlqRecord, TenantRecord } from "../db/types";
+import type { ApiKeyRecord, TenantRecord } from "../db/types";
 import {
   CreateKeySchema,
   CreateTenantSchema,
-  ListDlqSchema,
-  ReplayDlqSchema,
   RevokeKeySchema,
   type RevokeKeySchemaInput,
 } from "../schemas/admin";
-import { GetStatusSchema } from "../schemas/synthesis";
 import type { IssueConfirmTokenResult } from "../security/confirm-token";
-import type { AddEpisodeParams } from "../types/workflows";
 import { parseInput, ServiceError } from "./errors";
-import { listTenantRegisteredGroupIds } from "./groups";
 import {
   normalizeCamelAliases,
-  requireWorkflowBinding,
-  resolveAiForTenant,
   resolveServiceTenantId,
   runConfirmTokenGate,
   type ServiceRuntimeDeps,
 } from "./runtime";
-
-export interface StatusCounts {
-  episodes: number;
-  entities: number;
-  edges: number;
-  communities: number;
-  sagas: number;
-  dlq_pending: number;
-}
-
-export interface StatusProviderSummary {
-  extraction: { provider: string; model: string };
-  embedding: { provider: string; model: string };
-  decision: { provider: string; model: string };
-}
-
-export interface GetStatusResult {
-  status: "ok";
-  tenant_id: string;
-  counts: StatusCounts;
-  registered_groups: string[];
-  providers: StatusProviderSummary;
-  vector_capacity_warning: boolean;
-  vector_count?: number;
-}
-
-export async function getStatusService(
-  deps: ServiceRuntimeDeps,
-  auth: AuthContext,
-  input?: unknown,
-): Promise<GetStatusResult> {
-  requireScope(auth, "read");
-  const parsed = parseInput(GetStatusSchema, input ?? {});
-  const allowedGroups = resolveReadableGroupIds(auth);
-
-  const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
-  const tenant = await getTenantById(deps.db, tenantId);
-  if (!tenant) {
-    throw new AuthError(404, "tenant_not_found", "Target tenant does not exist");
-  }
-
-  const groupClause =
-    allowedGroups !== null ? ` AND group_id IN (${allowedGroups.map(() => "?").join(", ")})` : "";
-  const countBindings: unknown[] =
-    allowedGroups !== null ? [tenantId, ...allowedGroups] : [tenantId];
-
-  const [
-    episodesRow,
-    entitiesRow,
-    edgesRow,
-    communitiesRow,
-    sagasRow,
-    dlqRow,
-    registeredGroups,
-    vecDescribe,
-  ] = await Promise.all([
-    deps.db
-      .prepare(`SELECT COUNT(*) AS count FROM episodes WHERE tenant_id = ?${groupClause}`)
-      .bind(...countBindings)
-      .first<{ count: number }>(),
-    deps.db
-      .prepare(`SELECT COUNT(*) AS count FROM entities WHERE tenant_id = ?${groupClause}`)
-      .bind(...countBindings)
-      .first<{ count: number }>(),
-    deps.db
-      .prepare(`SELECT COUNT(*) AS count FROM edges WHERE tenant_id = ?${groupClause}`)
-      .bind(...countBindings)
-      .first<{ count: number }>(),
-    deps.db
-      .prepare(`SELECT COUNT(*) AS count FROM communities WHERE tenant_id = ?${groupClause}`)
-      .bind(...countBindings)
-      .first<{ count: number }>(),
-    deps.db
-      .prepare(`SELECT COUNT(*) AS count FROM sagas WHERE tenant_id = ?${groupClause}`)
-      .bind(...countBindings)
-      .first<{ count: number }>(),
-    deps.db
-      .prepare(
-        `SELECT COUNT(*) AS count FROM ingestion_dlq WHERE tenant_id = ? AND replayed_at IS NULL${groupClause}`,
-      )
-      .bind(...countBindings)
-      .first<{ count: number }>(),
-    listTenantRegisteredGroupIds(deps.db, tenantId, allowedGroups),
-    deps.vectorize.describe(),
-  ]);
-
-  const tenantAi = resolveAiForTenant(deps, tenant);
-  const vectorCount = Number(vecDescribe.vectorCount ?? 0);
-  const { warningThreshold } = readVectorCapacityConfig(deps.env);
-  const vectorCapacityWarning = vectorCount >= warningThreshold;
-  const isAdmin = auth.kind === "bootstrap" || auth.scopes.includes("admin");
-
-  return {
-    status: "ok",
-    tenant_id: tenantId,
-    counts: {
-      episodes: Number(episodesRow?.count ?? 0),
-      entities: Number(entitiesRow?.count ?? 0),
-      edges: Number(edgesRow?.count ?? 0),
-      communities: Number(communitiesRow?.count ?? 0),
-      sagas: Number(sagasRow?.count ?? 0),
-      dlq_pending: Number(dlqRow?.count ?? 0),
-    },
-    registered_groups: registeredGroups,
-    providers: {
-      extraction: {
-        provider: tenantAi.extraction.providerName,
-        model: tenantAi.extraction.model,
-      },
-      embedding: {
-        provider: tenantAi.embedding.providerName,
-        model: tenantAi.embedding.model,
-      },
-      decision: {
-        provider: tenantAi.decision.providerName,
-        model: tenantAi.decision.model,
-      },
-    },
-    vector_capacity_warning: vectorCapacityWarning,
-    ...(isAdmin ? { vector_count: vectorCount } : {}),
-  };
-}
 
 export async function createTenantService(
   deps: ServiceRuntimeDeps,
@@ -325,171 +187,5 @@ export async function revokeKeyService(
     key_id: keyRecord.id,
     tenant_id: targetTenantId,
     revoked_at: nowMs,
-  };
-}
-
-export interface ListDlqResult {
-  tenant_id: string;
-  entries: IngestionDlqRecord[];
-  count: number;
-}
-
-export async function listDlqService(
-  deps: ServiceRuntimeDeps,
-  auth: AuthContext,
-  input?: unknown,
-): Promise<ListDlqResult> {
-  requireScope(auth, "admin");
-  const parsed = parseInput(ListDlqSchema, input ?? {});
-  const allowedGroups = resolveReadableGroupIds(
-    auth,
-    parsed.group_id !== undefined ? [parsed.group_id] : undefined,
-  );
-  const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
-
-  const entries = await listIngestionDlq(deps.db, tenantId, {
-    groupIds: allowedGroups,
-    includeReplayed: parsed.include_replayed,
-    limit: parsed.limit,
-  });
-
-  return {
-    tenant_id: tenantId,
-    entries,
-    count: entries.length,
-  };
-}
-
-export interface ReplayDlqResult {
-  workflow_id: string;
-  dlq_id: string;
-  tenant_id: string;
-  group_id: string;
-  episode_uuid: string;
-  status: "queued";
-}
-
-function asString(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
-function asNonEmptyString(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
-function buildReplayParamsFromDlq(
-  entry: IngestionDlqRecord,
-  nowMs: number,
-  authorizedByKeyId: string,
-): AddEpisodeParams {
-  let rawPayload: Record<string, unknown> = {};
-  try {
-    rawPayload = asRecord(JSON.parse(entry.payload)) ?? {};
-  } catch {
-    rawPayload = {};
-  }
-
-  const episodeUuid =
-    entry.episode_uuid ?? asNonEmptyString(rawPayload.episodeUuid)?.trim() ?? crypto.randomUUID();
-  const sourceDescription = asString(rawPayload.sourceDescription);
-  const createdByKeyId = asString(rawPayload.createdByKeyId);
-  const agentId = asString(rawPayload.agentId);
-  const saga = asString(rawPayload.saga);
-  const sagaPreviousEpisodeUuid = asString(rawPayload.sagaPreviousEpisodeUuid);
-  const entityTypes = asRecord(rawPayload.entityTypes);
-  const edgeTypes = asRecord(rawPayload.edgeTypes);
-
-  return {
-    tenantId: entry.tenant_id,
-    groupId: entry.group_id,
-    episodeUuid,
-    name: asNonEmptyString(rawPayload.name) ?? `dlq-replay-${episodeUuid}`,
-    source: asNonEmptyString(rawPayload.source) ?? "text",
-    ...(sourceDescription !== undefined ? { sourceDescription } : {}),
-    ...(createdByKeyId !== undefined ? { createdByKeyId } : {}),
-    authorizedByKeyId,
-    ...(agentId !== undefined ? { agentId } : {}),
-    content: asString(rawPayload.content) ?? "",
-    referenceTime: asNonEmptyString(rawPayload.referenceTime) ?? new Date(nowMs).toISOString(),
-    ...(saga !== undefined ? { saga } : {}),
-    ...(sagaPreviousEpisodeUuid !== undefined ? { sagaPreviousEpisodeUuid } : {}),
-    ...(entityTypes !== undefined ? { entityTypes } : {}),
-    ...(edgeTypes !== undefined ? { edgeTypes } : {}),
-    replay: true,
-  };
-}
-
-export async function replayDlqService(
-  deps: ServiceRuntimeDeps,
-  auth: AuthContext,
-  input: unknown,
-): Promise<ReplayDlqResult> {
-  requireScope(auth, "admin");
-  const parsed = parseInput(ReplayDlqSchema, input);
-  const workflowBinding = requireWorkflowBinding<AddEpisodeParams>(
-    deps.env.ADD_EPISODE_WORKFLOW,
-    "ADD_EPISODE_WORKFLOW",
-  );
-
-  let targetTenantId: string;
-  let existing: IngestionDlqRecord | null;
-
-  if (auth.kind === "bootstrap") {
-    const requestedTenantId =
-      parsed.tenant_id ?? (auth.tenantId !== "__platform__" ? auth.tenantId : undefined);
-    existing = await getIngestionDlqById(deps.db, parsed.id, requestedTenantId);
-    if (!existing) {
-      throw new AuthError(404, "dlq_not_found", `DLQ entry '${parsed.id}' not found`);
-    }
-    targetTenantId = existing.tenant_id;
-  } else {
-    targetTenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
-    existing = await getIngestionDlqById(deps.db, parsed.id, targetTenantId);
-    if (!existing) {
-      throw new AuthError(404, "dlq_not_found", `DLQ entry '${parsed.id}' not found`);
-    }
-    assertGroupAllowed(auth, existing.group_id);
-  }
-
-  if (existing.replayed_at !== null) {
-    throw new ServiceError(
-      409,
-      "dlq_already_replayed",
-      `DLQ entry '${parsed.id}' has already been replayed`,
-    );
-  }
-
-  const nowMs = deps.nowMs?.() ?? Date.now();
-  const claimed = await claimDlqEntryForReplay(deps.db, targetTenantId, parsed.id, nowMs);
-  if (!claimed) {
-    throw new ServiceError(
-      409,
-      "dlq_already_replayed",
-      `DLQ entry '${parsed.id}' has already been replayed`,
-    );
-  }
-
-  const replayParams = buildReplayParamsFromDlq(claimed, nowMs, auth.keyId);
-  let instance: WorkflowInstance;
-  try {
-    instance = await workflowBinding.create({ params: replayParams });
-  } catch (err) {
-    await releaseDlqEntryClaim(deps.db, targetTenantId, parsed.id, nowMs);
-    throw err;
-  }
-
-  return {
-    workflow_id: instance.id,
-    dlq_id: claimed.id,
-    tenant_id: claimed.tenant_id,
-    group_id: claimed.group_id,
-    episode_uuid: replayParams.episodeUuid,
-    status: "queued",
   };
 }
