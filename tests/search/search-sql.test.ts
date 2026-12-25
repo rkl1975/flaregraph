@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
-import { AuthError } from "../../src/auth/keys";
+import { AuthError } from "../../src/auth/types";
 import { resolveAndInvalidateEdgeBatch } from "../../src/graph/edge-invalidation";
 import { sanitizeFtsQuery, searchEdgesFts, searchEntitiesFts } from "../../src/search/fts";
 import { traverseGraphFromCenter } from "../../src/search/traversal";

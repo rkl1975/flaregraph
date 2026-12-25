@@ -1,4 +1,5 @@
-import { AuthError, assertUtf8MaxBytes, MAX_IDENTIFIER_BYTES } from "../auth/keys";
+import { assertUtf8MaxBytes } from "../auth/scopes";
+import { AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
 import { canonicalJson } from "../lib/canonical-json";
 import {
   base64UrlToBytes,

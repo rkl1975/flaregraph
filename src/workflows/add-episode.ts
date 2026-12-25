@@ -1,11 +1,8 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 import { type AIProviderBundle, resolveAIProviders } from "../ai/provider";
-import {
-  AuthError,
-  assertIngestKeyAuthorized,
-  assertUtf8MaxBytes,
-  MAX_IDENTIFIER_BYTES,
-} from "../auth/keys";
+import { assertIngestKeyAuthorized } from "../auth/keys";
+import { assertUtf8MaxBytes } from "../auth/scopes";
+import { AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
 import { parseEnvBoolean } from "../config/env";
 import { recordIngestionDlq } from "../db/dlq";
 import { getTenantById } from "../db/tenants";

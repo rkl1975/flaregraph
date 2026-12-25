@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { AuthError } from "../../src/auth/keys";
+import { AuthError } from "../../src/auth/types";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
 import { VECTOR_DIMENSIONS } from "../../src/vector/constants";
 import { MockVectorize, makeApiKeyAuth, makeBasisVector } from "../helpers/pure";

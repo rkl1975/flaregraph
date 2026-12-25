@@ -1,3 +1,4 @@
+import type { ApiKeyRow } from "../db/types";
 import {
   bytesToBase64Url,
   bytesToHex,
@@ -6,33 +7,8 @@ import {
   hmacSha256Hex,
   timingSafeEqualBytes,
 } from "../lib/crypto";
-import { MAX_IDENTIFIER_UTF8_BYTES as MAX_IDENTIFIER_BYTES } from "../schemas/primitives";
-
-export type Scope = "read" | "write" | "admin";
-
-export const VALID_SCOPES: readonly Scope[] = ["read", "write", "admin"] as const;
-
-export interface AuthContext {
-  kind: "bootstrap" | "api_key";
-  tenantId: string; // "__platform__" for bootstrap unless scoped
-  keyId: string; // "bootstrap" for BOOTSTRAP_ADMIN_TOKEN
-  scopes: Scope[];
-  allowedGroupIds: string[] | null; // null = all; [] = deny all
-}
-
-export type AuthErrorStatus = 400 | 401 | 403 | 404 | 503;
-
-export class AuthError extends Error {
-  readonly status: AuthErrorStatus;
-  readonly code: string;
-
-  constructor(status: AuthErrorStatus, code: string, message: string) {
-    super(message);
-    this.name = "AuthError";
-    this.status = status;
-    this.code = code;
-  }
-}
+import { parseAllowedGroupIdsJson, parseScopesJson } from "./scopes";
+import { type AuthContext, AuthError } from "./types";
 
 export interface GeneratedApiKey {
   keyId: string;
@@ -41,125 +17,7 @@ export interface GeneratedApiKey {
   keyHash: string;
 }
 
-interface ApiKeyRow {
-  id: string;
-  tenant_id: string;
-  key_hash: string;
-  scopes: string;
-  allowed_group_ids: string | null;
-  expires_at: number | null;
-  revoked_at: number | null;
-}
-
-export { MAX_IDENTIFIER_BYTES };
 export const API_KEY_PATTERN = /^fg_([0-9a-f]{16})_([A-Za-z0-9_-]{43})$/;
-
-const textEncoder = new TextEncoder();
-
-export function assertUtf8MaxBytes(
-  value: string,
-  field: string,
-  maxBytes = MAX_IDENTIFIER_BYTES,
-): string {
-  if (typeof value !== "string" || value.length === 0) {
-    throw new AuthError(400, "invalid_input", `${field} must be a non-empty string`);
-  }
-  if (textEncoder.encode(value).byteLength > maxBytes) {
-    throw new AuthError(400, "invalid_input", `${field} must not exceed ${maxBytes} UTF-8 bytes`);
-  }
-  return value;
-}
-
-export function assertGroupAllowed(auth: AuthContext, groupId: string): void {
-  assertUtf8MaxBytes(groupId, "group_id", MAX_IDENTIFIER_BYTES);
-  if (auth.kind === "bootstrap") {
-    return;
-  }
-  if (auth.allowedGroupIds === null) {
-    return;
-  }
-  if (!auth.allowedGroupIds.includes(groupId)) {
-    throw new AuthError(403, "group_forbidden", "API key does not permit access to this group");
-  }
-}
-
-export function resolveReadableGroupIds(
-  auth: AuthContext,
-  requestedGroupIds?: string[],
-): string[] | null {
-  if (
-    auth.kind !== "bootstrap" &&
-    auth.allowedGroupIds !== null &&
-    auth.allowedGroupIds.length === 0
-  ) {
-    throw new AuthError(403, "group_forbidden", "API key denies all groups");
-  }
-
-  if (requestedGroupIds && requestedGroupIds.length > 0) {
-    for (const groupId of requestedGroupIds) {
-      assertGroupAllowed(auth, groupId);
-    }
-    return Array.from(new Set(requestedGroupIds));
-  }
-
-  if (auth.kind === "bootstrap") {
-    return null;
-  }
-
-  return auth.allowedGroupIds === null ? null : Array.from(new Set(auth.allowedGroupIds));
-}
-
-export function isScope(value: unknown): value is Scope {
-  return typeof value === "string" && (VALID_SCOPES as readonly string[]).includes(value);
-}
-
-export function parseScopesJson(raw: string): Scope[] | null {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed) || parsed.length === 0) {
-      return null;
-    }
-    const scopes: Scope[] = [];
-    for (const item of parsed) {
-      if (!isScope(item)) {
-        return null;
-      }
-      if (!scopes.includes(item)) {
-        scopes.push(item);
-      }
-    }
-    return scopes;
-  } catch {
-    return null;
-  }
-}
-
-export function parseAllowedGroupIdsJson(raw: string | null): string[] | null | undefined {
-  if (raw === null) {
-    return null;
-  }
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return undefined;
-    }
-    const groupIds: string[] = [];
-    for (const item of parsed) {
-      if (typeof item !== "string" || item.length === 0) {
-        return undefined;
-      }
-      if (textEncoder.encode(item).byteLength > MAX_IDENTIFIER_BYTES) {
-        return undefined;
-      }
-      if (!groupIds.includes(item)) {
-        groupIds.push(item);
-      }
-    }
-    return groupIds;
-  } catch {
-    return undefined;
-  }
-}
 
 export async function generateApiKey(pepper: string | undefined): Promise<GeneratedApiKey> {
   if (!pepper) {
@@ -204,7 +62,7 @@ export async function verifyApiKey(
     return null;
   }
 
-  if (!/^[0-9a-fA-F]{64}$/.test(row.key_hash)) {
+  if (typeof row.key_hash !== "string" || !/^[0-9a-fA-F]{64}$/.test(row.key_hash)) {
     return null;
   }
 
@@ -270,7 +128,7 @@ export async function assertIngestKeyAuthorized(
       "SELECT id, tenant_id, scopes, allowed_group_ids, expires_at, revoked_at FROM api_keys WHERE id = ? AND tenant_id = ? LIMIT 1",
     )
     .bind(params.keyId, params.tenantId)
-    .first<Omit<ApiKeyRow, "key_hash">>();
+    .first<Omit<ApiKeyRow, "key_hash" | "label" | "created_at">>();
 
   if (!row || row.revoked_at !== null || (row.expires_at !== null && row.expires_at <= nowMs)) {
     throw new AuthError(401, "unauthorized", "Authorizing API key is missing, revoked, or expired");

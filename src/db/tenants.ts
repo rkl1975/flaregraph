@@ -1,14 +1,16 @@
 import {
-  type AuthContext,
-  AuthError,
   assertGroupAllowed,
   assertUtf8MaxBytes,
-  isScope,
-  MAX_IDENTIFIER_BYTES,
   parseAllowedGroupIdsJson,
   parseScopesJson,
+} from "../auth/scopes";
+import {
+  type AuthContext,
+  AuthError,
+  isScope,
+  MAX_IDENTIFIER_BYTES,
   type Scope,
-} from "../auth/keys";
+} from "../auth/types";
 import type { ApiKeyRecord, ApiKeyRow, EdgeRecord, EpisodeRecord, TenantRecord } from "./types";
 
 export type { ApiKeyRecord, EdgeRecord, EpisodeRecord, TenantRecord } from "./types";

@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuthError, generateApiKey } from "../../src/auth/keys";
+import { generateApiKey } from "../../src/auth/keys";
+import { AuthError } from "../../src/auth/types";
 import { insertApiKey } from "../../src/db/tenants";
 import { createApp } from "../../src/index";
 import { createJwksCache, verifyCloudflareAccessJwt } from "../../src/middleware/auth";

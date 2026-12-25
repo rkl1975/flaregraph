@@ -1,10 +1,5 @@
-import {
-  type AuthContext,
-  AuthError,
-  assertUtf8MaxBytes,
-  MAX_IDENTIFIER_BYTES,
-  resolveReadableGroupIds,
-} from "../auth/keys";
+import { assertUtf8MaxBytes, resolveReadableGroupIds } from "../auth/scopes";
+import { type AuthContext, AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
 import { chunkArray } from "../lib/collections";
 import { sha256Hex } from "../lib/crypto";
 import {

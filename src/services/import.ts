@@ -1,5 +1,10 @@
-import { assertGroupAllowed, resolveReadableGroupIds } from "../auth/keys";
-import { type AuthContext, AuthError, requireScope } from "../auth/scopes";
+import {
+  type AuthContext,
+  AuthError,
+  assertGroupAllowed,
+  requireScope,
+  resolveReadableGroupIds,
+} from "../auth/scopes";
 import { runD1Batches } from "../db/batch";
 import { getTenantById } from "../db/tenants";
 import { normalizeEntityName } from "../graph/entity-resolution";

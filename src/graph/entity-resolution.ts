@@ -1,12 +1,8 @@
 import { z } from "zod";
 import type { DecisionProvider } from "../ai/decisions";
 import type { EmbeddingProvider } from "../ai/embeddings";
-import {
-  type AuthContext,
-  AuthError,
-  assertUtf8MaxBytes,
-  MAX_IDENTIFIER_BYTES,
-} from "../auth/keys";
+import { assertUtf8MaxBytes } from "../auth/scopes";
+import { type AuthContext, AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
 import { chunkArray } from "../lib/collections";
 import { sha256Hex } from "../lib/crypto";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";

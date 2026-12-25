@@ -1,11 +1,6 @@
 import type { EmbeddingProvider } from "../ai/embeddings";
-import {
-  type AuthContext,
-  AuthError,
-  assertGroupAllowed,
-  assertUtf8MaxBytes,
-  MAX_IDENTIFIER_BYTES,
-} from "../auth/keys";
+import { assertGroupAllowed, assertUtf8MaxBytes } from "../auth/scopes";
+import { type AuthContext, AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
 import { resolveTargetTenantId } from "../db/tenants";
 import type { EdgeRecord, EntityRecord } from "../db/types";
 import { canonicalJson } from "../lib/canonical-json";

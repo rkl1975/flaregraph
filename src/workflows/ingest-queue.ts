@@ -1,4 +1,5 @@
-import { AuthError, assertIngestKeyAuthorized } from "../auth/keys";
+import { assertIngestKeyAuthorized } from "../auth/keys";
+import { AuthError } from "../auth/types";
 import { sha256Hex } from "../lib/crypto";
 import { createLogger, type StructuredLogger } from "../observability/logger";
 import type { AppEnv } from "../types/env";

@@ -1,12 +1,8 @@
 import { env } from "cloudflare:workers";
 import { Hono } from "hono";
-import {
-  AuthError,
-  assertGroupAllowed,
-  generateApiKey,
-  resolveReadableGroupIds,
-  type Scope,
-} from "../../src/auth/keys";
+import { generateApiKey } from "../../src/auth/keys";
+import { assertGroupAllowed, resolveReadableGroupIds } from "../../src/auth/scopes";
+import { AuthError, type Scope } from "../../src/auth/types";
 import {
   createTenant,
   getApiKeyById,

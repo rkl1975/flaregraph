@@ -1,17 +1,15 @@
-import {
-  assertGroupAllowed,
-  assertUtf8MaxBytes,
-  generateApiKey,
-  MAX_IDENTIFIER_BYTES,
-  resolveReadableGroupIds,
-} from "../auth/keys";
+import { generateApiKey } from "../auth/keys";
 import {
   type AuthContext,
   AuthError,
   assertCanMintKey,
+  assertGroupAllowed,
+  assertUtf8MaxBytes,
   requireBootstrapAdmin,
   requireScope,
+  resolveReadableGroupIds,
 } from "../auth/scopes";
+import { MAX_IDENTIFIER_BYTES } from "../auth/types";
 import { readVectorCapacityConfig } from "../config/env";
 import {
   claimDlqEntryForReplay,
