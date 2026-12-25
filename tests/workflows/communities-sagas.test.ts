@@ -1,8 +1,9 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AIProviderError } from "../../src/ai/provider";
-import { AuthError, sha256Hex } from "../../src/auth/keys";
+import { AuthError } from "../../src/auth/keys";
 import { summarizeSaga } from "../../src/graph/sagas";
+import { sha256Hex } from "../../src/lib/crypto";
 import type { AppEnv } from "../../src/types/env";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
 import {

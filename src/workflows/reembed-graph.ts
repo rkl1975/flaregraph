@@ -1,9 +1,10 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 import type { EmbeddingProvider } from "../ai/embeddings";
 import { resolveAIProviders } from "../ai/provider";
-import { AuthError, assertUtf8MaxBytes, MAX_IDENTIFIER_BYTES, sha256Hex } from "../auth/keys";
+import { AuthError, assertUtf8MaxBytes, MAX_IDENTIFIER_BYTES } from "../auth/keys";
 import { runD1Batches } from "../db/batch";
 import { getTenantById } from "../db/tenants";
+import { sha256Hex } from "../lib/crypto";
 import { createLogger } from "../observability/logger";
 import type { AppEnv } from "../types/env";
 import type { ReembedGraphParams, WorkflowStepLike } from "../types/workflows";

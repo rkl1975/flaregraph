@@ -1,8 +1,9 @@
 import type { ExtractionProvider } from "../ai/extraction";
 import { type AuthContext, AuthError, assertGroupAllowed } from "../auth/keys";
-import { chunkArray, D1_MAX_IN_PARAMS } from "../db/batch";
+import { D1_MAX_IN_PARAMS } from "../db/batch";
 import { resolveTargetTenantId } from "../db/tenants";
 import type { SagaRecord } from "../db/types";
+import { chunkArray } from "../lib/collections";
 
 const SAGA_SUMMARY_SYSTEM_PROMPT =
   "You synthesize chronological episode sequences into a concise, accurate narrative summary. Preserve temporal progression and key facts without inventing details.";

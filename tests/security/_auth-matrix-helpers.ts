@@ -6,7 +6,6 @@ import {
   generateApiKey,
   resolveReadableGroupIds,
   type Scope,
-  sha256Hex,
 } from "../../src/auth/keys";
 import {
   createTenant,
@@ -17,6 +16,7 @@ import {
   resolveTargetTenantId,
   revokeApiKey,
 } from "../../src/db/tenants";
+import { sha256Hex } from "../../src/lib/crypto";
 import {
   assertCanMintKey,
   authMiddleware,

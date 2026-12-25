@@ -3,12 +3,12 @@ import type { DecisionProvider } from "../../src/ai/decisions";
 import type { EmbeddingProvider } from "../../src/ai/embeddings";
 import type { ExtractStructuredParams } from "../../src/ai/extraction";
 import type { AIProviderBundle } from "../../src/ai/provider";
-import { sha256Hex } from "../../src/auth/keys";
 import {
   computeEntityTextSha256,
   type EpisodeExtraction,
   normalizeEntityName,
 } from "../../src/graph/entity-resolution";
+import { sha256Hex } from "../../src/lib/crypto";
 import type { TenantVectorizeClient } from "../../src/vector/client";
 import { createTestAIProviders } from "../helpers/ai";
 import { makeBasisVector } from "../helpers/vectors";
