@@ -1,0 +1,290 @@
+import { type AIProviderBundle, resolveAIProviders } from "../ai/provider";
+import { AuthError } from "../auth/types";
+import { parseEnvBoolean } from "../config/env";
+import { recordIngestionDlq } from "../db/dlq";
+import { getTenantById } from "../db/tenants";
+import {
+  EDGE_RESOLUTION_BATCH_SIZE,
+  resolveAndInvalidateEdgeBatch,
+} from "../graph/edge-invalidation";
+import { ENTITY_RESOLUTION_BATCH_SIZE, resolveEntityBatch } from "../graph/entity-resolution";
+import { type EpisodeExtraction, EpisodeExtractionSchema } from "../graph/extraction-schema";
+import { chunkArray } from "../lib/collections";
+import { createLogger } from "../observability/logger";
+import { ServiceError } from "../services/errors";
+import type { AppEnv } from "../types/env";
+import type { AddEpisodeParams, WorkflowStepLike } from "../types/workflows";
+import { TenantVectorizeClient } from "../vector/client";
+import {
+  buildExtractionSystemPrompt,
+  buildExtractionUserPrompt,
+  type PersistEpisodeResult,
+  persistEpisodeStep,
+  upsertSagaEpisode,
+  validateAddEpisodeParams,
+} from "./add-episode-steps";
+
+const ADD_EPISODE_NOISE_CONFIDENCE_THRESHOLD = 0.85;
+
+export interface AddEpisodeDeps {
+  db: D1Database;
+  vectorize: TenantVectorizeClient;
+  ai: AIProviderBundle;
+  now?: () => string;
+  workflowId?: string;
+}
+
+export interface AddEpisodeResult {
+  status: "completed" | "deduplicated" | "noise_filtered";
+  deduplicated: boolean;
+  noiseFiltered: boolean;
+  episodeUuid: string;
+  entityNameToUuid: Record<string, string>;
+  extractedFactsCount: number;
+}
+
+export async function runAddEpisodePipeline(
+  params: AddEpisodeParams,
+  step: WorkflowStepLike,
+  env: AppEnv,
+  deps?: Partial<AddEpisodeDeps>,
+): Promise<AddEpisodeResult> {
+  validateAddEpisodeParams(params);
+
+  const db = deps?.db ?? env.DB;
+  if (!db) {
+    throw new AuthError(503, "server_misconfigured", "DB binding is not configured");
+  }
+
+  const vectorize =
+    deps?.vectorize ?? (env.VECTORIZE ? new TenantVectorizeClient(env.VECTORIZE) : undefined);
+  if (!vectorize) {
+    throw new AuthError(503, "server_misconfigured", "VECTORIZE binding is not configured");
+  }
+
+  const now = deps?.now ?? (() => new Date().toISOString());
+  const workflowId =
+    deps?.workflowId && deps.workflowId.trim().length > 0
+      ? deps.workflowId.trim()
+      : `add-episode:${params.episodeUuid}`;
+  const logger = createLogger({
+    component: "AddEpisodeWorkflow",
+    tenantId: params.tenantId,
+    groupId: params.groupId,
+    episodeUuid: params.episodeUuid,
+    workflowId,
+  });
+  logger.info("add_episode_workflow_started", {});
+
+  let cachedAi: AIProviderBundle | undefined = deps?.ai;
+  const getAi = async (): Promise<AIProviderBundle> => {
+    if (cachedAi) {
+      return cachedAi;
+    }
+    const tenant = await getTenantById(db, params.tenantId);
+    cachedAi = resolveAIProviders(env, { tenant });
+    return cachedAi;
+  };
+
+  let currentStep = "persist-episode";
+
+  try {
+    // Step 1: Persist episode & deterministic content_sha256 deduplication
+    const persistResult = await step.do<PersistEpisodeResult>("persist-episode", () =>
+      persistEpisodeStep({ db, params, now }),
+    );
+
+    if (persistResult.deduplicated) {
+      return {
+        status: "deduplicated",
+        deduplicated: true,
+        noiseFiltered: false,
+        episodeUuid: persistResult.episodeUuid,
+        entityNameToUuid: {},
+        extractedFactsCount: 0,
+      };
+    }
+
+    // Step 2 (optional): Noise triage using cheap DecisionProvider before generative extraction
+    if (parseEnvBoolean(env.ENABLE_NOISE_TRIAGE)) {
+      currentStep = "triage-noise";
+      const triageResult = await step.do<{ isNoise: boolean }>("triage-noise", async () => {
+        const ai = await getAi();
+        const decision = await ai.decision.decideYesNo({
+          instructions:
+            "Determine whether this episode is purely non-informational chit-chat or noise with no entities, facts, events, or preferences worth storing in a knowledge graph.",
+          input: JSON.stringify({
+            name: params.name,
+            source: params.source,
+            content: params.content,
+          }),
+          trueCriteria:
+            "Purely trivial greetings, acknowledgements, filler, or noise without factual content.",
+          falseCriteria:
+            "Contains entities, facts, preferences, events, technical context, or relationships worth keeping.",
+        });
+
+        return {
+          isNoise:
+            decision.answer === true &&
+            decision.confidence >= ADD_EPISODE_NOISE_CONFIDENCE_THRESHOLD,
+        };
+      });
+
+      if (triageResult.isNoise) {
+        return {
+          status: "noise_filtered",
+          deduplicated: false,
+          noiseFiltered: true,
+          episodeUuid: params.episodeUuid,
+          entityNameToUuid: {},
+          extractedFactsCount: 0,
+        };
+      }
+    }
+
+    // Step 3a: Single-pass combined entity + fact extraction
+    currentStep = "extract-entities-and-facts";
+    const extraction = await step.do<EpisodeExtraction>("extract-entities-and-facts", async () => {
+      const ai = await getAi();
+      return ai.extraction.extractStructured({
+        system: buildExtractionSystemPrompt(params),
+        prompt: buildExtractionUserPrompt(params),
+        schema: EpisodeExtractionSchema,
+        schemaName: "EpisodeExtraction",
+      });
+    });
+
+    // Step 3b: Chunked entity resolution (<= 10 entities per step)
+    const entityNameToUuid: Record<string, string> = {};
+    const entityBatches = chunkArray(extraction.entities, ENTITY_RESOLUTION_BATCH_SIZE);
+
+    for (let idx = 0; idx < entityBatches.length; idx++) {
+      const batch = entityBatches[idx];
+      if (!batch || batch.length === 0) {
+        continue;
+      }
+
+      const stepName = `resolve-entities-batch-${idx}`;
+      currentStep = stepName;
+
+      const batchMapping = await step.do<Record<string, string>>(stepName, async () => {
+        const ai = await getAi();
+        const resolved = await resolveEntityBatch(
+          {
+            db,
+            vectorize,
+            embedding: ai.embedding,
+            decision: ai.decision,
+          },
+          {
+            tenantId: params.tenantId,
+            groupId: params.groupId,
+            episodeUuid: params.episodeUuid,
+            entities: batch,
+            nowIso: now(),
+          },
+        );
+        return resolved.nameToUuid;
+      });
+
+      Object.assign(entityNameToUuid, batchMapping);
+    }
+
+    // Step 4: Chunked edge resolution & bi-temporal invalidation (<= 10 facts per step)
+    if (extraction.facts.length > 0) {
+      const factBatches = chunkArray(extraction.facts, EDGE_RESOLUTION_BATCH_SIZE);
+      for (let idx = 0; idx < factBatches.length; idx++) {
+        const batch = factBatches[idx];
+        if (!batch || batch.length === 0) {
+          continue;
+        }
+
+        const stepName = `resolve-and-invalidate-edges-batch-${idx}`;
+        currentStep = stepName;
+
+        const batchUpdatedNames = await step.do<Record<string, string>>(stepName, async () => {
+          const ai = await getAi();
+          const resolved = await resolveAndInvalidateEdgeBatch(
+            {
+              db,
+              vectorize,
+              embedding: ai.embedding,
+              decision: ai.decision,
+            },
+            {
+              tenantId: params.tenantId,
+              groupId: params.groupId,
+              episodeUuid: params.episodeUuid,
+              referenceTime: params.referenceTime,
+              facts: batch,
+              nameToUuid: entityNameToUuid,
+              nowIso: now(),
+            },
+          );
+          return resolved.nameToUuid;
+        });
+
+        Object.assign(entityNameToUuid, batchUpdatedNames);
+      }
+    }
+
+    // Step 5: Idempotent saga append when params.saga is non-empty
+    const sagaName = params.saga?.trim();
+    if (sagaName && sagaName.length > 0) {
+      currentStep = "update-saga";
+      await step.do<{ sagaUuid: string; episodeCount: number }>("update-saga", async () => {
+        return upsertSagaEpisode({
+          db,
+          tenantId: params.tenantId,
+          groupId: params.groupId,
+          sagaName,
+          episodeUuid: params.episodeUuid,
+          updatedAt: now(),
+        });
+      });
+    }
+
+    return {
+      status: "completed",
+      deduplicated: false,
+      noiseFiltered: false,
+      episodeUuid: params.episodeUuid,
+      entityNameToUuid,
+      extractedFactsCount: extraction.facts.length,
+    };
+  } catch (error) {
+    if (
+      (error instanceof AuthError && (error.status === 401 || error.status === 403)) ||
+      (error instanceof ServiceError && error.status === 409)
+    ) {
+      logger.warn("add_episode_terminal_rejected", {
+        stepName: currentStep,
+        status: error.status,
+        code: error.code,
+        error,
+      });
+      throw error;
+    }
+    try {
+      await step.do<string>("record-dlq", async () => {
+        const entry = await recordIngestionDlq(db, {
+          tenantId: params.tenantId,
+          groupId: params.groupId,
+          workflowId,
+          episodeUuid: params.episodeUuid,
+          stepName: currentStep,
+          error,
+          payload: params,
+        });
+        return entry.id;
+      });
+    } catch (dlqError) {
+      logger.error("Failed to persist workflow failure to DLQ", {
+        failedStep: currentStep,
+        dlqError,
+      });
+    }
+    throw error;
+  }
+}

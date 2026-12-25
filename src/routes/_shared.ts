@@ -1,4 +1,4 @@
-import type { Context } from "hono";
+import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { type AuthContext, AuthError } from "../auth/types";
@@ -6,7 +6,11 @@ import type { HonoAppEnv } from "../middleware/auth";
 import { createLogger, type StructuredLogger } from "../observability/logger";
 import { resolveConfirmTokenFromRequest } from "../security/confirm-token";
 import { ServiceError, toErrorEnvelope } from "../services/errors";
-import type { ResolveServiceDepsOverrides, ServiceRuntimeDeps } from "../services/graphiti";
+import {
+  type ResolveServiceDepsOverrides,
+  resolveServiceDeps,
+  type ServiceRuntimeDeps,
+} from "../services/graphiti";
 import type { AppEnv } from "../types/env";
 
 export const BODY_LIMIT_64KB = 64 * 1024;
@@ -73,6 +77,27 @@ export function handleRouteError(
   return c.json(body, status as ContentfulStatusCode);
 }
 
+export interface ServiceRouterContext {
+  router: Hono<HonoAppEnv>;
+  getDeps: (c: Context<HonoAppEnv>) => ServiceRuntimeDeps;
+}
+
+export function createServiceRouter(depsFactory?: DepsFactory): ServiceRouterContext {
+  const router = new Hono<HonoAppEnv>();
+
+  const getDeps = (c: Context<HonoAppEnv>): ServiceRuntimeDeps => {
+    const overrides = depsFactory?.(c.env);
+    return resolveServiceDeps(c.env, overrides);
+  };
+
+  router.onError((err, c) => {
+    const logger = safeGetLoggerFromDepsFactory(depsFactory, c.env);
+    return handleRouteError(c, err, logger);
+  });
+
+  return { router, getDeps };
+}
+
 export async function readJsonBody(c: Context<HonoAppEnv>): Promise<Record<string, unknown>> {
   const text = await c.req.text();
   let parsed: unknown;
@@ -128,7 +153,7 @@ export function parseBooleanQuery(raw: string | undefined, fieldName: string): b
   throw new AuthError(400, "invalid_input", `${fieldName} query parameter must be a boolean`);
 }
 
-export function parseDryRunQuery(raw: string | undefined): boolean | undefined {
+function parseDryRunQuery(raw: string | undefined): boolean | undefined {
   return parseBooleanQuery(raw, "dry_run");
 }
 

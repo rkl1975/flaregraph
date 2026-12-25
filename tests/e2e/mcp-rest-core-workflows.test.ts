@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { GRAPHITI_MCP_TOOL_NAMES, type GraphitiMcpToolName } from "../../src/mcp/tools";
-import { runAddEpisodePipeline } from "../../src/workflows/add-episode";
-import { runBuildCommunitiesPipeline } from "../../src/workflows/build-communities";
+import { runAddEpisodePipeline } from "../../src/workflows/add-episode-pipeline";
+import { runBuildCommunitiesPipeline } from "../../src/workflows/build-communities-pipeline";
 import { createTestHarness, MCP_ACCEPT_HEADER, type TestHarness } from "../helpers/app";
 import {
   DEFAULT_TEST_NOW_ISO,

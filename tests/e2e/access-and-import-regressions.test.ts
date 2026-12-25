@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { ExtractStructuredParams } from "../../src/ai/extraction";
-import { runAddEpisodePipeline } from "../../src/workflows/add-episode";
+import { runAddEpisodePipeline } from "../../src/workflows/add-episode-pipeline";
 import { createMockEmbeddingProvider } from "../helpers/ai";
 import { createTestHarness, restRequest } from "../helpers/app";
 import {

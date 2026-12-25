@@ -7,7 +7,8 @@ import { reembedGraphService, resolveServiceDeps } from "../../src/services/grap
 import type { AppEnv } from "../../src/types/env";
 import type { ReembedGraphParams } from "../../src/types/workflows";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
-import { ReembedGraphWorkflow, runReembedGraphPipeline } from "../../src/workflows/reembed-graph";
+import { ReembedGraphWorkflow } from "../../src/workflows/reembed-graph";
+import { runReembedGraphPipeline } from "../../src/workflows/reembed-graph-pipeline";
 import { createMockEmbeddingProvider } from "../helpers/ai";
 import { makeApiKeyAuth } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";

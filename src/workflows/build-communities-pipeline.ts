@@ -1,0 +1,84 @@
+import type { EmbeddingProvider } from "../ai/embeddings";
+import type { ExtractionProvider } from "../ai/extraction";
+import { assertUtf8MaxBytes } from "../auth/scopes";
+import { MAX_IDENTIFIER_BYTES } from "../auth/types";
+import { chunkArray } from "../lib/collections";
+import type { BuildCommunitiesParams, WorkflowStepLike } from "../types/workflows";
+import type { TenantVectorizeClient } from "../vector/client";
+import {
+  type ClusterGraphResult,
+  executeClusterGraphStep,
+  executeSummarizeCommunityBatchStep,
+  type SummarizeCommunityBatchResult,
+} from "./build-communities-steps";
+
+export const COMMUNITY_SUMMARIZE_BATCH_SIZE = 5;
+
+export type BuildCommunitiesResult = {
+  tenantId: string;
+  groupId: string;
+  communityUuids: string[];
+  totalCommunities: number;
+  summarizedCount: number;
+};
+
+export interface BuildCommunitiesPipelineDeps {
+  db: D1Database;
+  vectorize: TenantVectorizeClient;
+  extraction: ExtractionProvider;
+  embedding: EmbeddingProvider;
+  step: WorkflowStepLike;
+  now?: () => Date;
+}
+
+export async function runBuildCommunitiesPipeline(
+  deps: BuildCommunitiesPipelineDeps,
+  params: BuildCommunitiesParams,
+): Promise<BuildCommunitiesResult> {
+  assertUtf8MaxBytes(params.tenantId, "tenant_id", MAX_IDENTIFIER_BYTES);
+  assertUtf8MaxBytes(params.groupId, "group_id", MAX_IDENTIFIER_BYTES);
+
+  const nowFn = deps.now ?? (() => new Date());
+
+  const clusterResult = await deps.step.do(
+    "cluster-graph",
+    (): Promise<ClusterGraphResult> =>
+      executeClusterGraphStep(deps.db, deps.vectorize, params, nowFn),
+  );
+
+  if (clusterResult.communityUuids.length === 0) {
+    return {
+      tenantId: params.tenantId,
+      groupId: params.groupId,
+      communityUuids: [],
+      totalCommunities: 0,
+      summarizedCount: 0,
+    };
+  }
+
+  let summarizedCount = 0;
+  const batches = chunkArray(clusterResult.communityUuids, COMMUNITY_SUMMARIZE_BATCH_SIZE);
+
+  for (let batchIdx = 0; batchIdx < batches.length; batchIdx++) {
+    const batchUuids = batches[batchIdx] ?? [];
+    if (batchUuids.length === 0) {
+      continue;
+    }
+
+    const batchRes = await deps.step.do(
+      `summarize-community-batch-${batchIdx}`,
+      (): Promise<SummarizeCommunityBatchResult> =>
+        executeSummarizeCommunityBatchStep(deps, params, batchUuids, nowFn),
+    );
+
+    summarizedCount += batchRes.updatedCount;
+  }
+
+  return {
+    tenantId: params.tenantId,
+    groupId: params.groupId,
+    communityUuids: clusterResult.communityUuids,
+    totalCommunities: clusterResult.totalCommunities,
+    summarizedCount,
+  };
+}

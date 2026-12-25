@@ -734,6 +734,12 @@ function findCircularImports(graph: DependencyGraph): string[][] {
   return cycles;
 }
 
+const WORKFLOW_ENTRYPOINT_FILES = new Set([
+  "src/workflows/add-episode.ts",
+  "src/workflows/build-communities.ts",
+  "src/workflows/reembed-graph.ts",
+]);
+
 function getServiceLayerRank(modulePath: string): number | null {
   if (!modulePath.startsWith("src/services/")) {
     return null;
@@ -748,7 +754,7 @@ function getServiceLayerRank(modulePath: string): number | null {
     case "src/services/graphiti.ts":
       return 4;
     default:
-      // Focused domain service modules (episodes, search, synthesis, admin, clear, import)
+      // Focused domain service modules (status, episodes, episode-delete, search, edges, synthesis, admin, dlq, clear, reembed, import)
       return 3;
   }
 }
@@ -851,6 +857,15 @@ function findLayerViolations(graph: DependencyGraph): LayerViolation[] {
           rule: "lib-is-pure-leaf",
         });
       }
+
+      // 8. src/services/** never imports WorkflowEntrypoint files
+      if (from.startsWith("src/services/") && WORKFLOW_ENTRYPOINT_FILES.has(to)) {
+        violations.push({
+          from,
+          to,
+          rule: "services-no-workflow-entrypoints",
+        });
+      }
     }
   }
 
@@ -928,11 +943,16 @@ describe("src/*: architecture layers & acyclic import graph", () => {
     expect(graph.has("src/services/errors.ts")).toBe(true);
     expect(graph.has("src/services/runtime.ts")).toBe(true);
     expect(graph.has("src/services/groups.ts")).toBe(true);
+    expect(graph.has("src/services/status.ts")).toBe(true);
     expect(graph.has("src/services/episodes.ts")).toBe(true);
+    expect(graph.has("src/services/episode-delete.ts")).toBe(true);
     expect(graph.has("src/services/search.ts")).toBe(true);
+    expect(graph.has("src/services/edges.ts")).toBe(true);
     expect(graph.has("src/services/synthesis.ts")).toBe(true);
     expect(graph.has("src/services/admin.ts")).toBe(true);
+    expect(graph.has("src/services/dlq.ts")).toBe(true);
     expect(graph.has("src/services/clear.ts")).toBe(true);
+    expect(graph.has("src/services/reembed.ts")).toBe(true);
     expect(graph.has("src/services/import.ts")).toBe(true);
   });
 
@@ -944,6 +964,44 @@ describe("src/*: architecture layers & acyclic import graph", () => {
   it("enforces acyclic service layer order and forbidden upward layer boundaries", () => {
     const violations = findLayerViolations(graph);
     expect(violations).toEqual([]);
+  });
+
+  it("fails services-no-workflow-entrypoints on synthetic src/services/* imports of WorkflowEntrypoint files", () => {
+    const synthetic = buildDependencyGraph({
+      "/src/services/bad-episode.ts":
+        'import { AddEpisodeWorkflow } from "../workflows/add-episode"; export const W = AddEpisodeWorkflow;',
+      "/src/services/bad-communities.ts":
+        'import { BuildCommunitiesWorkflow } from "../workflows/build-communities"; export const W = BuildCommunitiesWorkflow;',
+      "/src/services/bad-reembed.ts":
+        'import { ReembedGraphWorkflow } from "../workflows/reembed-graph"; export const W = ReembedGraphWorkflow;',
+      "/src/services/ok-queue.ts":
+        'import { deriveIngestWorkflowId } from "../workflows/ingest-queue"; export const f = deriveIngestWorkflowId;',
+      "/src/workflows/add-episode.ts": "export class AddEpisodeWorkflow {}",
+      "/src/workflows/build-communities.ts": "export class BuildCommunitiesWorkflow {}",
+      "/src/workflows/reembed-graph.ts": "export class ReembedGraphWorkflow {}",
+      "/src/workflows/ingest-queue.ts": "export const deriveIngestWorkflowId = () => '';",
+    });
+
+    const violations = findLayerViolations(synthetic).filter(
+      (v) => v.rule === "services-no-workflow-entrypoints",
+    );
+    expect(violations).toEqual([
+      {
+        from: "src/services/bad-episode.ts",
+        to: "src/workflows/add-episode.ts",
+        rule: "services-no-workflow-entrypoints",
+      },
+      {
+        from: "src/services/bad-communities.ts",
+        to: "src/workflows/build-communities.ts",
+        rule: "services-no-workflow-entrypoints",
+      },
+      {
+        from: "src/services/bad-reembed.ts",
+        to: "src/workflows/reembed-graph.ts",
+        rule: "services-no-workflow-entrypoints",
+      },
+    ]);
   });
 
   it("enforces lib-is-pure-leaf: src/lib/** imports zero other src/* modules and zero cloudflare:* modules", () => {

@@ -1,4 +1,4 @@
-import { type Context, Hono } from "hono";
+import type { Hono } from "hono";
 import type { HonoAppEnv } from "../middleware/auth";
 import {
   addMemoryBatchService,
@@ -12,8 +12,6 @@ import {
   getStatusService,
   listGroupsService,
   registerGroupService,
-  resolveServiceDeps,
-  type ServiceRuntimeDeps,
   searchFactsService,
   searchNodesService,
 } from "../services/graphiti";
@@ -21,13 +19,12 @@ import {
   BODY_LIMIT_64KB,
   BODY_LIMIT_512KB,
   createJsonBodyLimit,
+  createServiceRouter,
   type DepsFactory,
   extractDestructiveInput,
   getAuthContext,
-  handleRouteError,
   parseOptionalIntQuery,
   readJsonBody,
-  safeGetLoggerFromDepsFactory,
 } from "./_shared";
 
 export interface CoreRoutesOptions {
@@ -35,19 +32,9 @@ export interface CoreRoutesOptions {
 }
 
 export function createCoreRoutes(options?: CoreRoutesOptions): Hono<HonoAppEnv> {
-  const router = new Hono<HonoAppEnv>();
+  const { router, getDeps } = createServiceRouter(options?.depsFactory);
   const coreBodyLimit = createJsonBodyLimit(BODY_LIMIT_64KB);
   const batchBodyLimit = createJsonBodyLimit(BODY_LIMIT_512KB);
-
-  const getDeps = (c: Context<HonoAppEnv>): ServiceRuntimeDeps => {
-    const overrides = options?.depsFactory?.(c.env);
-    return resolveServiceDeps(c.env, overrides);
-  };
-
-  router.onError((err, c) => {
-    const logger = safeGetLoggerFromDepsFactory(options?.depsFactory, c.env);
-    return handleRouteError(c, err, logger);
-  });
 
   router.get("/v1/status", async (c) => {
     const deps = getDeps(c);

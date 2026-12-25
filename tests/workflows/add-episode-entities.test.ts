@@ -11,7 +11,8 @@ import { computeEntityTextSha256, normalizeEntityName } from "../../src/graph/te
 import type { AppEnv } from "../../src/types/env";
 import type { AddEpisodeParams } from "../../src/types/workflows";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
-import { AddEpisodeWorkflow, runAddEpisodePipeline } from "../../src/workflows/add-episode";
+import { AddEpisodeWorkflow } from "../../src/workflows/add-episode";
+import { runAddEpisodePipeline } from "../../src/workflows/add-episode-pipeline";
 import { mintTestKey } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
 import type { TestAppEnv } from "../helpers/env";

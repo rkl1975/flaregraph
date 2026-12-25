@@ -2,16 +2,16 @@ import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AIProviderError } from "../../src/ai/provider";
 import { AuthError } from "../../src/auth/types";
+import { clusterEntitiesWithLabelPropagation } from "../../src/graph/communities";
 import { summarizeSaga } from "../../src/graph/sagas";
 import { sha256Hex } from "../../src/lib/crypto";
 import type { AppEnv } from "../../src/types/env";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
+import { BuildCommunitiesWorkflow } from "../../src/workflows/build-communities";
 import {
-  BuildCommunitiesWorkflow,
   COMMUNITY_SUMMARIZE_BATCH_SIZE,
-  clusterEntitiesWithLabelPropagation,
   runBuildCommunitiesPipeline,
-} from "../../src/workflows/build-communities";
+} from "../../src/workflows/build-communities-pipeline";
 import {
   createMockAIProviders,
   createMockEmbeddingProvider,
