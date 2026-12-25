@@ -1,41 +1,32 @@
+import { generateApiKey } from "../auth/keys";
 import {
+  assertCanMintKey,
   assertGroupAllowed,
   assertUtf8MaxBytes,
-  generateApiKey,
-  MAX_IDENTIFIER_BYTES,
-  resolveReadableGroupIds,
-} from "../auth/keys";
-import {
-  type AuthContext,
-  AuthError,
-  assertCanMintKey,
   requireBootstrapAdmin,
   requireScope,
+  resolveReadableGroupIds,
 } from "../auth/scopes";
+import { type AuthContext, AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
 import { readVectorCapacityConfig } from "../config/env";
+import { getApiKeyById, insertApiKey, revokeApiKey } from "../db/api-keys";
 import {
   claimDlqEntryForReplay,
   getIngestionDlqById,
   listIngestionDlq,
   releaseDlqEntryClaim,
 } from "../db/dlq";
-import {
-  createTenant,
-  getApiKeyById,
-  getTenantById,
-  insertApiKey,
-  revokeApiKey,
-} from "../db/tenants";
+import { createTenant, getTenantById } from "../db/tenants";
 import type { ApiKeyRecord, IngestionDlqRecord, TenantRecord } from "../db/types";
 import {
   CreateKeySchema,
   CreateTenantSchema,
-  GetStatusSchema,
   ListDlqSchema,
   ReplayDlqSchema,
   RevokeKeySchema,
   type RevokeKeySchemaInput,
-} from "../schemas/graphiti";
+} from "../schemas/admin";
+import { GetStatusSchema } from "../schemas/synthesis";
 import type { IssueConfirmTokenResult } from "../security/confirm-token";
 import type { AddEpisodeParams } from "../types/workflows";
 import { parseInput, ServiceError } from "./errors";

@@ -1,11 +1,13 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuthError, generateApiKey } from "../../src/auth/keys";
-import { insertApiKey } from "../../src/db/tenants";
+import { createJwksCache, verifyCloudflareAccessJwt } from "../../src/auth/cloudflare-access";
+import { generateApiKey } from "../../src/auth/keys";
+import { AuthError } from "../../src/auth/types";
+import { insertApiKey } from "../../src/db/api-keys";
 import { createApp } from "../../src/index";
-import { createJwksCache, verifyCloudflareAccessJwt } from "../../src/middleware/auth";
-import { redactText } from "../../src/observability/logger";
-import { AddMemorySchema, MAX_EPISODE_BODY_CHARS } from "../../src/schemas/graphiti";
+import { redactText } from "../../src/observability/redact";
+import { AddMemorySchema } from "../../src/schemas/core";
+import { MAX_EPISODE_BODY_CHARS } from "../../src/schemas/primitives";
 import {
   buildCommunitiesService,
   getStatusService,

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { redactText } from "../observability/logger";
+import { redactText } from "../observability/redact";
 import type { AppEnv } from "../types/env";
 import { AIProviderError, redactConfiguredSecretValues } from "./errors";
 import { buildAllowedAiHosts, safeFetch } from "./ssrf";

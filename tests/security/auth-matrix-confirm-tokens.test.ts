@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bytesToBase64Url } from "../../src/auth/keys";
-import { getApiKeyById } from "../../src/db/tenants";
+import { getApiKeyById } from "../../src/db/api-keys";
+import { bytesToBase64Url } from "../../src/lib/crypto";
 import {
   CONFIRM_TOKEN_TTL_MS,
   consumeConfirmToken,

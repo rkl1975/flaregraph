@@ -1,10 +1,10 @@
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { AIProviderError } from "../../src/ai/provider";
-import { AuthError } from "../../src/auth/scopes";
+import { AuthError } from "../../src/auth/types";
 import { createApp } from "../../src/index";
 import { GRAPHITI_MCP_TOOL_NAMES, type GraphitiMcpToolName } from "../../src/mcp/tools";
-import { redactText } from "../../src/observability/logger";
+import { redactText } from "../../src/observability/redact";
 import { ServiceError as DirectServiceError, toErrorEnvelope } from "../../src/services/errors";
 import { ServiceError as ReexportedServiceError } from "../../src/services/graphiti";
 import type { AppEnv } from "../../src/types/env";

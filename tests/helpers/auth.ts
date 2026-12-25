@@ -1,5 +1,6 @@
-import { generateApiKey, type Scope } from "../../src/auth/keys";
-import { insertApiKey } from "../../src/db/tenants";
+import { generateApiKey } from "../../src/auth/keys";
+import type { Scope } from "../../src/auth/types";
+import { insertApiKey } from "../../src/db/api-keys";
 import type { AppEnv } from "../../src/types/env";
 import { DEFAULT_TEST_NOW_MS } from "./constants";
 

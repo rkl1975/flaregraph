@@ -3,7 +3,7 @@ import {
   resolveAIProviders,
   type TenantAIProviderConfig,
 } from "../ai/provider";
-import { type AuthContext, AuthError } from "../auth/scopes";
+import { type AuthContext, AuthError } from "../auth/types";
 import { resolveTargetTenantId } from "../db/tenants";
 import type { TenantRecord } from "../db/types";
 import { createLogger, type StructuredLogger } from "../observability/logger";
@@ -122,18 +122,6 @@ export async function resolveServiceTenantId(
     requestedTenantId ??
     (auth.kind === "bootstrap" && auth.tenantId !== "__platform__" ? auth.tenantId : undefined);
   return resolveTargetTenantId(db, auth, effectiveRequestedTenantId);
-}
-
-export function parseJsonStringArray(raw: string): string[] {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    return parsed.filter((item): item is string => typeof item === "string" && item.length > 0);
-  } catch {
-    return [];
-  }
 }
 
 export interface ConfirmTokenGateOptions {

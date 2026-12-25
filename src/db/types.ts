@@ -1,4 +1,4 @@
-import type { Scope } from "../auth/scopes";
+import type { Scope } from "../auth/types";
 
 /**
  * Canonical D1 table row interfaces matching `migrations/0001_initial.sql`

@@ -1,8 +1,8 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { AuthError } from "../../src/auth/keys";
+import { AuthError } from "../../src/auth/types";
+import { revokeApiKey } from "../../src/db/api-keys";
 import { recordIngestionDlq } from "../../src/db/dlq";
-import { revokeApiKey } from "../../src/db/tenants";
 import { createApp } from "../../src/index";
 import { addMemoryService } from "../../src/services/episodes";
 import { resolveServiceDeps } from "../../src/services/runtime";

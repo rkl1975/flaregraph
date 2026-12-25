@@ -1,53 +1,12 @@
+import { SECRET_DETECT_RULES } from "../lib/secret-patterns";
+
 export interface SecretMatch {
   category: string;
 }
 
-const SECRET_RULES: ReadonlyArray<{ category: string; pattern: RegExp }> = [
-  {
-    category: "flaregraph_api_key",
-    pattern: /\bfg_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}\b/,
-  },
-  {
-    category: "legacy_graphiti_api_key",
-    pattern: /\bgcf_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}\b/,
-  },
-  {
-    category: "confirm_token",
-    pattern: /\b(?:fgct|gcfct)_[A-Za-z0-9_-]{10,}\b/,
-  },
-  {
-    category: "google_api_key",
-    pattern: /\bAIza[0-9A-Za-z_-]{33,}\b/,
-  },
-  {
-    category: "openai_api_key",
-    pattern: /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b/,
-  },
-  {
-    category: "github_token",
-    pattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/,
-  },
-  {
-    category: "github_pat",
-    pattern: /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
-  },
-  {
-    category: "aws_access_key",
-    pattern: /\bAKIA[0-9A-Z]{16}\b/,
-  },
-  {
-    category: "private_key",
-    pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
-  },
-  {
-    category: "bearer_token",
-    pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b/i,
-  },
-];
-
 export function detectSecretInText(text: string): SecretMatch | null {
-  for (const rule of SECRET_RULES) {
-    if (rule.pattern.test(text)) {
+  for (const rule of SECRET_DETECT_RULES) {
+    if (rule.detectPattern.test(text)) {
       return { category: rule.category };
     }
   }

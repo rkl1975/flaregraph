@@ -1,7 +1,8 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuthError, sha256Hex } from "../../src/auth/keys";
+import { AuthError } from "../../src/auth/types";
 import { createApp } from "../../src/index";
+import { sha256Hex } from "../../src/lib/crypto";
 import { reembedGraphService, resolveServiceDeps } from "../../src/services/graphiti";
 import type { AppEnv } from "../../src/types/env";
 import type { ReembedGraphParams } from "../../src/types/workflows";

@@ -1,11 +1,7 @@
-import {
-  type AuthContext,
-  AuthError,
-  assertUtf8MaxBytes,
-  MAX_IDENTIFIER_BYTES,
-  resolveReadableGroupIds,
-  sha256Hex,
-} from "../auth/keys";
+import { assertUtf8MaxBytes, resolveReadableGroupIds } from "../auth/scopes";
+import { type AuthContext, AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
+import { chunkArray } from "../lib/collections";
+import { sha256Hex } from "../lib/crypto";
 import {
   assertValidVectorValues,
   MAX_VECTOR_ID_BYTES,
@@ -145,14 +141,6 @@ export async function toVectorId(
   assertValidVectorIdInputs(tenantId, kind, uuid);
   const tenantHash16 = (await sha256Hex(tenantId)).slice(0, 16);
   return (await resolveVectorIds(tenantHash16, kind, uuid)).currentId;
-}
-
-function chunkArray<T>(items: readonly T[], chunkSize: number): T[][] {
-  const chunks: T[][] = [];
-  for (let i = 0; i < items.length; i += chunkSize) {
-    chunks.push(items.slice(i, i + chunkSize));
-  }
-  return chunks;
 }
 
 interface LegacyVectorCandidate {

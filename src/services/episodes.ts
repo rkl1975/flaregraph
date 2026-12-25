@@ -1,18 +1,25 @@
-import { assertGroupAllowed, resolveReadableGroupIds, sha256Hex } from "../auth/keys";
-import { type AuthContext, AuthError, requireScope, requireScopes } from "../auth/scopes";
-import { isFeatureFlagEnabled } from "../config/flags";
-import { chunkArray, D1_MAX_IN_PARAMS, runD1Batches } from "../db/batch";
-import { getEpisodeWithGroupCheck } from "../db/tenants";
+import {
+  assertGroupAllowed,
+  requireScope,
+  requireScopes,
+  resolveReadableGroupIds,
+} from "../auth/scopes";
+import { type AuthContext, AuthError } from "../auth/types";
+import { isFeatureFlagEnabled } from "../config/env";
+import { D1_MAX_IN_PARAMS, runD1Batches } from "../db/batch";
+import { getEpisodeWithGroupCheck } from "../db/scoped-records";
 import type { EntityRecord, EpisodeRecord } from "../db/types";
+import { chunkArray, parseJsonStringArray } from "../lib/collections";
+import { sha256Hex } from "../lib/crypto";
 import {
   AddMemoryBatchSchema,
   AddMemorySchema,
-  canonicalizeIsoTimestamp,
   type DeleteEpisodeInput,
   DeleteEpisodeSchema,
   GetEpisodeEntitiesSchema,
   GetEpisodesSchema,
-} from "../schemas/graphiti";
+} from "../schemas/core";
+import { canonicalizeIsoTimestamp } from "../schemas/primitives";
 import type { IssueConfirmTokenResult } from "../security/confirm-token";
 import { detectSecretInEpisodeFields, normalizeEpisodeContent } from "../security/ingest-hygiene";
 import type { AddEpisodeParams } from "../types/workflows";
@@ -28,7 +35,6 @@ import { assertGroupRegisteredIfStrict } from "./groups";
 import {
   deleteVectorsIfPresent,
   normalizeCamelAliases,
-  parseJsonStringArray,
   requireWorkflowBinding,
   resolveServiceTenantId,
   runConfirmTokenGate,

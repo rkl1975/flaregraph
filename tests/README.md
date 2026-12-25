@@ -7,11 +7,12 @@ Tests are organized to mirror `src/` domains so editing any source module points
 | Source Path | Primary Test File(s) |
 | --- | --- |
 | `src/ai/` | `tests/ai/ai-providers.test.ts` |
-| `src/auth/` | `tests/security/auth-matrix-tenants-and-keys.test.ts`, `tests/security/hardening.test.ts` |
+| `src/auth/` | `tests/security/auth-matrix-tenants-and-keys.test.ts`, `tests/security/auth-matrix-access-and-headers.test.ts`, `tests/security/hardening.test.ts` |
 | `src/config/` | `tests/config/config-env.test.ts` |
 | `src/db/` | `tests/db/schema.test.ts`, `tests/db/db-batch.test.ts`, `tests/workflows/add-episode-edges.test.ts` |
 | `src/graph/` | `tests/graph/triplets.test.ts`, `tests/graph/groups-registry.test.ts`, `tests/workflows/add-episode-entities.test.ts`, `tests/workflows/add-episode-edges.test.ts`, `tests/workflows/communities-sagas.test.ts` |
 | `src/index.ts` | `tests/routes/health.test.ts`, `tests/e2e/mcp-rest-core-workflows.test.ts`, `tests/e2e/mcp-rest-destructive-admin.test.ts`, `tests/e2e/mcp-rest-errors-and-sentinel.test.ts`, `tests/e2e/mcp-rest-isolation-and-parsing.test.ts`, `tests/e2e/clear-graph-groups.test.ts`, `tests/tooling/architecture-layers.test.ts` |
+| `src/lib/` | `tests/lib/canonical-json.unit.test.ts`, `tests/lib/collections.unit.test.ts`, `tests/lib/crypto.unit.test.ts`, `tests/lib/secret-patterns.unit.test.ts` |
 | `src/mcp/` | `tests/mcp/mcp.test.ts`, `tests/e2e/mcp-rest-core-workflows.test.ts`, `tests/e2e/mcp-rest-destructive-admin.test.ts`, `tests/e2e/mcp-rest-errors-and-sentinel.test.ts`, `tests/e2e/mcp-rest-isolation-and-parsing.test.ts` |
 | `src/middleware/` | `tests/security/auth-matrix-tenants-and-keys.test.ts`, `tests/security/auth-matrix-access-and-headers.test.ts`, `tests/security/hardening.test.ts`, `tests/observability/observability-logging.test.ts` |
 | `src/observability/` | `tests/observability/observability-logging.unit.test.ts`, `tests/observability/observability-logging.test.ts` |

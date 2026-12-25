@@ -1,9 +1,5 @@
-import {
-  type AuthContext,
-  AuthError,
-  assertGroupAllowed,
-  resolveReadableGroupIds,
-} from "../auth/keys";
+import { assertGroupAllowed, resolveReadableGroupIds } from "../auth/scopes";
+import { type AuthContext, AuthError } from "../auth/types";
 import { resolveTargetTenantId } from "../db/tenants";
 
 export const DEFAULT_TRAVERSAL_MAX_HOPS = 2;

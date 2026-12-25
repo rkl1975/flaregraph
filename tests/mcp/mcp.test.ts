@@ -2,14 +2,11 @@ import { env } from "cloudflare:workers";
 import { Hono } from "hono";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { AIProviderError } from "../../src/ai/provider";
-import { sha256Hex } from "../../src/auth/keys";
+import { sha256Hex } from "../../src/lib/crypto";
 import { createMcpRoutes } from "../../src/mcp/server";
 import { GRAPHITI_MCP_TOOL_NAMES } from "../../src/mcp/tools";
-import {
-  authMiddleware,
-  type HonoAppEnv,
-  securityHeadersMiddleware,
-} from "../../src/middleware/auth";
+import { authMiddleware, type HonoAppEnv } from "../../src/middleware/auth";
+import { securityHeadersMiddleware } from "../../src/middleware/security-headers";
 import type { AppEnv } from "../../src/types/env";
 import { TenantVectorizeClient } from "../../src/vector/client";
 import {

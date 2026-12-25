@@ -4,25 +4,27 @@ import {
   type CallToolResult,
   type ToolAnnotations,
 } from "@modelcontextprotocol/sdk/types.js";
-import type { AuthContext } from "../auth/scopes";
+import type { AuthContext } from "../auth/types";
 import type { StructuredLogger } from "../observability/logger";
 import {
   AddMemorySchema,
   AddTripletSchema,
-  BuildCommunitiesSchema,
-  ClearGraphSchema,
   DeleteEdgeSchema,
   DeleteEpisodeSchema,
   GetEdgeSchema,
   GetEpisodeEntitiesSchema,
   GetEpisodesSchema,
-  GetStatusSchema,
   ListGroupsSchema,
   RegisterGroupSchema,
   SearchFactsSchema,
   SearchNodesSchema,
+} from "../schemas/core";
+import {
+  BuildCommunitiesSchema,
+  ClearGraphSchema,
+  GetStatusSchema,
   SummarizeSagaSchema,
-} from "../schemas/graphiti";
+} from "../schemas/synthesis";
 import { ServiceError, toErrorEnvelope } from "../services/errors";
 import {
   addMemoryService,

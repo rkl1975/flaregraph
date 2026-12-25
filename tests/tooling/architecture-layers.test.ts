@@ -791,12 +791,15 @@ function findLayerViolations(graph: DependencyGraph): LayerViolation[] {
         });
       }
 
-      // 3. src/db/**, src/auth/**, src/config/**, and src/vector/constants.ts never import
-      //    src/services/**, src/routes/**, src/mcp/**, or src/middleware/**
+      // 3. src/db/**, src/auth/**, src/config/**, src/security/**, src/observability/**,
+      //    and src/vector/constants.ts never import src/services/**, src/routes/**,
+      //    src/mcp/**, or src/middleware/**
       if (
         (from.startsWith("src/db/") ||
           from.startsWith("src/auth/") ||
           from.startsWith("src/config/") ||
+          from.startsWith("src/security/") ||
+          from.startsWith("src/observability/") ||
           from === "src/vector/constants.ts") &&
         (to.startsWith("src/services/") ||
           to.startsWith("src/routes/") ||
@@ -837,6 +840,15 @@ function findLayerViolations(graph: DependencyGraph): LayerViolation[] {
           from,
           to,
           rule: "src-no-test-doubles-or-test-env",
+        });
+      }
+
+      // 7. src/lib/** is a pure leaf: never imports other src/* directories or src/index.ts
+      if (from.startsWith("src/lib/") && to.startsWith("src/") && !to.startsWith("src/lib/")) {
+        violations.push({
+          from,
+          to,
+          rule: "lib-is-pure-leaf",
         });
       }
     }
@@ -932,6 +944,63 @@ describe("src/*: architecture layers & acyclic import graph", () => {
   it("enforces acyclic service layer order and forbidden upward layer boundaries", () => {
     const violations = findLayerViolations(graph);
     expect(violations).toEqual([]);
+  });
+
+  it("enforces lib-is-pure-leaf: src/lib/** imports zero other src/* modules and zero cloudflare:* modules", () => {
+    const libEntries = Object.keys(RAW_SRC_MODULES)
+      .map(normalizeModulePath)
+      .filter((p) => p.startsWith("src/lib/") && p.endsWith(".ts"))
+      .sort();
+    expect(libEntries.length).toBeGreaterThanOrEqual(4);
+
+    const layerViolations = findLayerViolations(graph).filter((v) => v.rule === "lib-is-pure-leaf");
+    expect(layerViolations).toEqual([]);
+
+    const cfViolations = findTransitiveCloudflareImports(RAW_SRC_MODULES, libEntries);
+    expect(cfViolations).toEqual([]);
+  });
+
+  it("fails lib-is-pure-leaf on synthetic src/lib/** imports of other src/* modules or cloudflare:*", () => {
+    const cfSpecifier = ["cloudflare", "workers"].join(":");
+    const syntheticModules: Record<string, string> = {
+      "/src/lib/ok.ts": 'import { bytesToHex } from "./crypto"; export const fn = bytesToHex;',
+      "/src/lib/crypto.ts": "export const bytesToHex = () => '';",
+      "/src/lib/bad-auth.ts":
+        'import { AuthError } from "../auth/types"; export const E = AuthError;',
+      "/src/lib/bad-index.ts": 'import app from "../index"; export const a = app;',
+      "/src/lib/bad-cf.ts": `import { env } from "${cfSpecifier}"; export const e = env;`,
+      "/src/auth/types.ts": "export class AuthError extends Error {}",
+      "/src/index.ts": "export default {};",
+    };
+
+    const syntheticGraph = buildDependencyGraph(syntheticModules);
+    const layerViolations = findLayerViolations(syntheticGraph).filter(
+      (v) => v.rule === "lib-is-pure-leaf",
+    );
+    expect(layerViolations).toEqual([
+      {
+        from: "src/lib/bad-auth.ts",
+        to: "src/auth/types.ts",
+        rule: "lib-is-pure-leaf",
+      },
+      {
+        from: "src/lib/bad-index.ts",
+        to: "src/index.ts",
+        rule: "lib-is-pure-leaf",
+      },
+    ]);
+
+    const cfViolations = findTransitiveCloudflareImports(syntheticModules, [
+      "src/lib/ok.ts",
+      "src/lib/bad-cf.ts",
+    ]);
+    expect(cfViolations).toEqual([
+      {
+        entry: "src/lib/bad-cf.ts",
+        module: "src/lib/bad-cf.ts",
+        specifier: cfSpecifier,
+      },
+    ]);
   });
 
   it("keeps src/services/graphiti.ts as a thin barrel (<80 lines) and domain modules under 550 lines", () => {
@@ -1156,6 +1225,8 @@ const d = import("./template-dyn");
       "/src/services/search.ts": `import { addMemoryService } from "./episodes"; export const z = addMemoryService;`,
       "/src/db/tenants.ts": `import { resolveServiceDeps } from "../services/runtime"; export const t = resolveServiceDeps;`,
       "/src/auth/scopes.ts": `import { authMiddleware } from "../middleware/auth"; export const s = authMiddleware;`,
+      "/src/security/confirm-token.ts": `import { authMiddleware } from "../middleware/auth"; export const c = authMiddleware;`,
+      "/src/observability/logger.ts": `import { resolveServiceDeps } from "../services/runtime"; export const l = resolveServiceDeps;`,
       "/src/routes/core.ts": `import app from "../index"; export const r = app;`,
       "/src/types/env.ts": `import type { AddEpisodeParams } from "../workflows/add-episode"; export type E = AddEpisodeParams;`,
       "/src/vector/client.ts": `import { MockVectorize } from "./mock"; export const v = MockVectorize;`,
@@ -1201,6 +1272,22 @@ const d = import("./template-dyn");
         (v) =>
           v.from === "src/auth/scopes.ts" &&
           v.to === "src/middleware/auth.ts" &&
+          v.rule === "foundation-no-upper-layers",
+      ),
+    ).toBe(true);
+    expect(
+      violations.some(
+        (v) =>
+          v.from === "src/security/confirm-token.ts" &&
+          v.to === "src/middleware/auth.ts" &&
+          v.rule === "foundation-no-upper-layers",
+      ),
+    ).toBe(true);
+    expect(
+      violations.some(
+        (v) =>
+          v.from === "src/observability/logger.ts" &&
+          v.to === "src/services/runtime.ts" &&
           v.rule === "foundation-no-upper-layers",
       ),
     ).toBe(true);

@@ -1,7 +1,8 @@
-import { assertGroupAllowed } from "../auth/keys";
-import { type AuthContext, AuthError, requireScope, requireScopes } from "../auth/scopes";
-import { isFeatureFlagEnabled } from "../config/flags";
-import { getEdgeWithGroupCheck, getTenantById } from "../db/tenants";
+import { assertGroupAllowed, requireScope, requireScopes } from "../auth/scopes";
+import { type AuthContext, AuthError } from "../auth/types";
+import { isFeatureFlagEnabled } from "../config/env";
+import { getEdgeWithGroupCheck } from "../db/scoped-records";
+import { getTenantById } from "../db/tenants";
 import type { EdgeRecord } from "../db/types";
 import { type AddTripletResult, addTriplet } from "../graph/triplets";
 import {
@@ -11,7 +12,7 @@ import {
   GetEdgeSchema,
   SearchFactsSchema,
   SearchNodesSchema,
-} from "../schemas/graphiti";
+} from "../schemas/core";
 import {
   type HybridSearchDeps,
   type ScoredFact,

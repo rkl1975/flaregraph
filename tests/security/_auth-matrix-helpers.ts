@@ -1,32 +1,22 @@
 import { env } from "cloudflare:workers";
 import { Hono } from "hono";
-import {
-  AuthError,
-  assertGroupAllowed,
-  generateApiKey,
-  resolveReadableGroupIds,
-  type Scope,
-  sha256Hex,
-} from "../../src/auth/keys";
-import {
-  createTenant,
-  getApiKeyById,
-  getEdgeWithGroupCheck,
-  getEpisodeWithGroupCheck,
-  insertApiKey,
-  resolveTargetTenantId,
-  revokeApiKey,
-} from "../../src/db/tenants";
+import { createJwksCache } from "../../src/auth/cloudflare-access";
+import { generateApiKey } from "../../src/auth/keys";
 import {
   assertCanMintKey,
-  authMiddleware,
-  createJwksCache,
-  type HonoAppEnv,
+  assertGroupAllowed,
   requireBootstrapAdmin,
   requireScope,
   requireScopes,
-  securityHeadersMiddleware,
-} from "../../src/middleware/auth";
+  resolveReadableGroupIds,
+} from "../../src/auth/scopes";
+import { AuthError, type Scope } from "../../src/auth/types";
+import { getApiKeyById, insertApiKey, revokeApiKey } from "../../src/db/api-keys";
+import { getEdgeWithGroupCheck, getEpisodeWithGroupCheck } from "../../src/db/scoped-records";
+import { createTenant, resolveTargetTenantId } from "../../src/db/tenants";
+import { sha256Hex } from "../../src/lib/crypto";
+import { authMiddleware, type HonoAppEnv } from "../../src/middleware/auth";
+import { securityHeadersMiddleware } from "../../src/middleware/security-headers";
 import {
   consumeConfirmToken,
   issueConfirmToken,

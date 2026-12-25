@@ -1,7 +1,8 @@
 import type { ZodError, ZodType } from "zod";
 import { AIProviderError } from "../ai/errors";
-import { AuthError } from "../auth/scopes";
-import { redactObject, redactText, type StructuredLogger } from "../observability/logger";
+import { AuthError } from "../auth/types";
+import type { StructuredLogger } from "../observability/logger";
+import { redactObject, redactText } from "../observability/redact";
 
 export type ServiceErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 500 | 502 | 503;
 

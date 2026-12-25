@@ -1,8 +1,8 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuthError } from "../../src/auth/keys";
+import { AuthError } from "../../src/auth/types";
+import { revokeApiKey } from "../../src/db/api-keys";
 import { listIngestionDlq } from "../../src/db/dlq";
-import { ensureTenantExists, revokeApiKey } from "../../src/db/tenants";
 import {
   computeEntityTextSha256,
   ENTITY_RESOLUTION_BATCH_SIZE,
@@ -14,7 +14,7 @@ import type { AddEpisodeParams } from "../../src/types/workflows";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
 import { AddEpisodeWorkflow, runAddEpisodePipeline } from "../../src/workflows/add-episode";
 import { mintTestKey } from "../helpers/auth";
-import { ensureTestMigrations, resetAllTables } from "../helpers/db";
+import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
 import type { TestAppEnv } from "../helpers/env";
 import { MockVectorize } from "../helpers/mock-vectorize";
 import { makeBasisVector, VECTOR_DIMENSIONS } from "../helpers/vectors";
@@ -37,8 +37,8 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
     vectorize = new TenantVectorizeClient(mockIndex);
 
     await resetAllTables(testEnv.DB);
-    await ensureTenantExists(testEnv.DB, "tenant-a", "Tenant A");
-    await ensureTenantExists(testEnv.DB, "tenant-b", "Tenant B");
+    await seedTenant(testEnv.DB, { id: "tenant-a", name: "Tenant A" });
+    await seedTenant(testEnv.DB, { id: "tenant-b", name: "Tenant B" });
   });
 
   it("normalizes entity names and computes deterministic text SHA-256", async () => {

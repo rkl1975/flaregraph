@@ -1,5 +1,5 @@
-import { assertGroupAllowed, resolveReadableGroupIds } from "../auth/keys";
-import { type AuthContext, requireScope } from "../auth/scopes";
+import { assertGroupAllowed, requireScope, resolveReadableGroupIds } from "../auth/scopes";
+import type { AuthContext } from "../auth/types";
 import { getTenantById } from "../db/tenants";
 import type { CommunityRecord } from "../db/types";
 import { type SummarizeSagaResult, summarizeSaga } from "../graph/sagas";
@@ -7,7 +7,7 @@ import {
   BuildCommunitiesSchema,
   ListCommunitiesSchema,
   SummarizeSagaSchema,
-} from "../schemas/graphiti";
+} from "../schemas/synthesis";
 import type { IssueConfirmTokenResult } from "../security/confirm-token";
 import { parseInput } from "./errors";
 import {

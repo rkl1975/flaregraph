@@ -30,22 +30,23 @@ npm run deploy:local    # Deploy Worker using gitignored wrangler.local.jsonc
 - `src/routes/`: Hono REST route handlers (`core.ts`, `synthesis.ts`, `admin.ts`) and shared route helpers (`_shared.ts`).
 - `src/mcp/`: Stateless Streamable HTTP MCP server (`server.ts`) and 15 tool bindings (`tools.ts`).
 - `src/services/`: Acyclic shared domain services invoked by both REST and MCP (`errors.ts` <- `runtime.ts` <- `groups.ts` <- `episodes.ts`, `search.ts`, `synthesis.ts`, `admin.ts`, `clear.ts`, `import.ts` <- `graphiti.ts`, which stays as the permanent service barrel).
-- `src/schemas/`: Zod input/request validation schemas and identifier/payload bounds (`graphiti.ts`).
+- `src/schemas/`: Domain-aligned Zod input/request validation schemas and identifier/payload bounds (`primitives.ts`, `core.ts`, `synthesis.ts`, `admin.ts`).
 - `src/types/`: Worker environment bindings (`env.ts`: `AppEnv` extending generated `Cloudflare.Env`) and shared workflow payload/step types (`workflows.ts`).
-- `src/config/`: Feature-flag parser (`flags.ts`: `isFeatureFlagEnabled`) and typed environment/numeric config parsers (`env.ts`).
-- `src/observability/`: Structured JSON logger and deterministic secret redaction (`logger.ts`).
+- `src/config/`: Typed environment, feature-flag (`isFeatureFlagEnabled`), and numeric config parsers (`env.ts`).
+- `src/observability/`: Structured JSON logger (`logger.ts`) and deterministic secret redaction (`redact.ts`).
 - `src/workflows/`: Durable Workflows (`add-episode.ts`, `build-communities.ts`, `reembed-graph.ts`), queue consumer (`ingest-queue.ts`), and cron scheduler (`scheduled-communities.ts`).
 - `src/graph/`: Entity resolution, bi-temporal edge invalidation, triplets, and sagas.
 - `src/search/`: Hybrid RRF search (`hybrid.ts`), FTS5 sanitizer (`fts.ts`), iterative level-wise BFS traversal with global deduplication (`traversal.ts`), and BGE/MMR reranking (`rerank.ts`).
 - `src/ai/`: 3-slot pluggable AI adapters (`errors.ts`, `provider.ts`, `extraction.ts`, `embeddings.ts`, `decisions.ts`, `ssrf.ts`; embeddings are strictly 768-dim).
-- `src/auth/`: Keyed `HMAC-SHA256` `fg_` API key hashing and verification (`keys.ts`) and transport-agnostic scope/auth guards (`scopes.ts`).
-- `src/middleware/`: Auth/Cloudflare Access JWKS verification (`auth.ts`) and structured request logging (`logging.ts`).
+- `src/auth/`: Core auth types (`types.ts`), keyed `HMAC-SHA256` `fg_` API key hashing and verification (`keys.ts`), transport-agnostic scope/auth guards (`scopes.ts`), and Cloudflare Access RS256 JWKS verification (`cloudflare-access.ts`).
+- `src/middleware/`: Layered auth middleware (`auth.ts`), security response headers (`security-headers.ts`), and structured request logging (`logging.ts`).
 - `src/security/`: Two-phase `confirm_token` (`fgct_`, `confirm-token.ts`) and ingest secret/group hygiene (`ingest-hygiene.ts`).
-- `src/db/`: Canonical D1 row interfaces (`types.ts`), D1 chunking/batch helpers (`batch.ts`), and D1 repositories for tenants (`tenants.ts`) and `ingestion_dlq` (`dlq.ts`).
+- `src/db/`: Canonical D1 row interfaces (`types.ts`), D1 chunking/batch helpers (`batch.ts`), and focused D1 repositories for tenants (`tenants.ts`), API keys (`api-keys.ts`), group-scoped episode/edge lookups (`scoped-records.ts`), and `ingestion_dlq` (`dlq.ts`).
+- `src/lib/`: Zero-dependency pure leaf utilities using only Web APIs and JS stdlib (`crypto.ts`, `canonical-json.ts`, `secret-patterns.ts`, `collections.ts`).
 - `src/vector/`: Shared 768-dim vector constants (`constants.ts`) and Vectorize client (`client.ts`).
 
 ### `tests/`, `migrations/`, `scripts/`, `docs/`
-- `tests/`: Domain-aligned offline Vitest suite (`ai/`, `config/`, `db/`, `e2e/`, `graph/`, `helpers/`, `mcp/`, `observability/`, `routes/`, `search/`, `security/`, `services/`, `tooling/`, `vector/`, `workflows/`, plus [`tests/README.md`](tests/README.md)) split into Node `unit` and Miniflare `workers` projects, plus `tests/tooling/python/` stdlib Python unittest suites.
+- `tests/`: Domain-aligned offline Vitest suite (`ai/`, `config/`, `db/`, `e2e/`, `graph/`, `helpers/`, `lib/`, `mcp/`, `observability/`, `routes/`, `search/`, `security/`, `services/`, `tooling/`, `vector/`, `workflows/`, plus [`tests/README.md`](tests/README.md)) split into Node `unit` and Miniflare `workers` projects, plus `tests/tooling/python/` stdlib Python unittest suites.
 - `migrations/`: Forward-only D1 SQL migrations (`0001_initial.sql` through `0004_query_indexes.sql`) plus raw-byte SHA-256 lockfile `migrations/CHECKSUMS`.
 - `scripts/`: `lint-invariants.py` (`invariants/`: `common.py`, `docs_mcp.py`, `migrations.py`, `gh_deploy_guards.py`, `github_actions.py`, `repo_hygiene.py`, `src_patterns.py`, `wrangler_common.py`, `wrangler_local.py`, `wrangler.py`, `sql_tenant/{__init__,lexer,ts_extract,analyzer}.py`), shared `lib/` modules (`deps-planner.mjs`, `node-cli.mjs`, `node-version.mjs`, `tls-probe.mjs`, `http-probe-common.sh`), `check-licenses.py`, `verify.mjs`, `update-deps.mjs`, `probe-tls-pqc.mjs`, `tenant-global-allowlist.txt`, `smoke-test.sh`, and `heartbeat.sh`.
 - `docs/`: `architecture-and-design.md`, `client-integration.md` (external MCP/CI setup), `reference/api-and-mcp.md`, `reference/schema.md`, `runbooks/01-setup.md`, `runbooks/03-cloudflare-deploy-and-troubleshooting.md`, and `adr/0001..0010` (immutable accepted ADRs).
