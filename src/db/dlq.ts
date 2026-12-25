@@ -1,5 +1,5 @@
 import { AuthError, assertUtf8MaxBytes, MAX_IDENTIFIER_BYTES } from "../auth/keys";
-import { redactObject, redactText } from "../observability/logger";
+import { redactObject, redactText } from "../observability/redact";
 import type { IngestionDlqRecord } from "./types";
 
 export type { IngestionDlqRecord } from "./types";

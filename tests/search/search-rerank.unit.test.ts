@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { isFeatureFlagEnabled } from "../../src/config/flags";
+import { isFeatureFlagEnabled } from "../../src/config/env";
 import {
   MAX_RERANK_CANDIDATES,
   type RerankerBinding,

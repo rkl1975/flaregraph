@@ -1,6 +1,6 @@
 import { assertGroupAllowed } from "../auth/keys";
 import { type AuthContext, AuthError, requireScope, requireScopes } from "../auth/scopes";
-import { isFeatureFlagEnabled } from "../config/flags";
+import { isFeatureFlagEnabled } from "../config/env";
 import { getEdgeWithGroupCheck, getTenantById } from "../db/tenants";
 import type { EdgeRecord } from "../db/types";
 import { type AddTripletResult, addTriplet } from "../graph/triplets";

@@ -1,6 +1,6 @@
 import { assertGroupAllowed, resolveReadableGroupIds, sha256Hex } from "../auth/keys";
 import { type AuthContext, AuthError, requireScope, requireScopes } from "../auth/scopes";
-import { isFeatureFlagEnabled } from "../config/flags";
+import { isFeatureFlagEnabled } from "../config/env";
 import { chunkArray, D1_MAX_IN_PARAMS, runD1Batches } from "../db/batch";
 import { getEpisodeWithGroupCheck } from "../db/tenants";
 import type { EntityRecord, EpisodeRecord } from "../db/types";

@@ -32,8 +32,8 @@ npm run deploy:local    # Deploy Worker using gitignored wrangler.local.jsonc
 - `src/services/`: Acyclic shared domain services invoked by both REST and MCP (`errors.ts` <- `runtime.ts` <- `groups.ts` <- `episodes.ts`, `search.ts`, `synthesis.ts`, `admin.ts`, `clear.ts`, `import.ts` <- `graphiti.ts`, which stays as the permanent service barrel).
 - `src/schemas/`: Zod input/request validation schemas and identifier/payload bounds (`graphiti.ts`).
 - `src/types/`: Worker environment bindings (`env.ts`: `AppEnv` extending generated `Cloudflare.Env`) and shared workflow payload/step types (`workflows.ts`).
-- `src/config/`: Feature-flag parser (`flags.ts`: `isFeatureFlagEnabled`) and typed environment/numeric config parsers (`env.ts`).
-- `src/observability/`: Structured JSON logger and deterministic secret redaction (`logger.ts`).
+- `src/config/`: Typed environment, feature-flag (`isFeatureFlagEnabled`), and numeric config parsers (`env.ts`).
+- `src/observability/`: Structured JSON logger (`logger.ts`) and deterministic secret redaction (`redact.ts`).
 - `src/workflows/`: Durable Workflows (`add-episode.ts`, `build-communities.ts`, `reembed-graph.ts`), queue consumer (`ingest-queue.ts`), and cron scheduler (`scheduled-communities.ts`).
 - `src/graph/`: Entity resolution, bi-temporal edge invalidation, triplets, and sagas.
 - `src/search/`: Hybrid RRF search (`hybrid.ts`), FTS5 sanitizer (`fts.ts`), iterative level-wise BFS traversal with global deduplication (`traversal.ts`), and BGE/MMR reranking (`rerank.ts`).
