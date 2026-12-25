@@ -6,7 +6,7 @@ import type {
   jsonSchemaValidator,
 } from "@modelcontextprotocol/sdk/validation";
 import { Hono } from "hono";
-import type { AuthContext } from "../auth/scopes";
+import type { AuthContext } from "../auth/types";
 import type { HonoAppEnv } from "../middleware/auth";
 import {
   BODY_LIMIT_64KB,

@@ -966,10 +966,10 @@ describe("src/*: architecture layers & acyclic import graph", () => {
       "/src/lib/ok.ts": 'import { bytesToHex } from "./crypto"; export const fn = bytesToHex;',
       "/src/lib/crypto.ts": "export const bytesToHex = () => '';",
       "/src/lib/bad-auth.ts":
-        'import { AuthError } from "../auth/keys"; export const E = AuthError;',
+        'import { AuthError } from "../auth/types"; export const E = AuthError;',
       "/src/lib/bad-index.ts": 'import app from "../index"; export const a = app;',
       "/src/lib/bad-cf.ts": `import { env } from "${cfSpecifier}"; export const e = env;`,
-      "/src/auth/keys.ts": "export class AuthError extends Error {}",
+      "/src/auth/types.ts": "export class AuthError extends Error {}",
       "/src/index.ts": "export default {};",
     };
 
@@ -980,7 +980,7 @@ describe("src/*: architecture layers & acyclic import graph", () => {
     expect(layerViolations).toEqual([
       {
         from: "src/lib/bad-auth.ts",
-        to: "src/auth/keys.ts",
+        to: "src/auth/types.ts",
         rule: "lib-is-pure-leaf",
       },
       {

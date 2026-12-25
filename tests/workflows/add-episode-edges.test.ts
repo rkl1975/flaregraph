@@ -1,7 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { claimDlqEntryForReplay, listIngestionDlq, recordIngestionDlq } from "../../src/db/dlq";
-import { ensureTenantExists } from "../../src/db/tenants";
 import type { EdgeRecord } from "../../src/db/types";
 import {
   computeEdgeTextSha256,
@@ -11,7 +10,7 @@ import {
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
 import { VECTOR_DIMENSIONS } from "../../src/vector/constants";
 import { runAddEpisodePipeline } from "../../src/workflows/add-episode";
-import { ensureTestMigrations, resetAllTables } from "../helpers/db";
+import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
 import type { TestAppEnv } from "../helpers/env";
 import { MockVectorize } from "../helpers/mock-vectorize";
 import { makeBasisVector } from "../helpers/vectors";
@@ -92,8 +91,8 @@ describe("src/workflows/add-episode + src/graph/edge-invalidation: edge invalida
     vectorize = new TenantVectorizeClient(mockIndex);
 
     await resetAllTables(testEnv.DB);
-    await ensureTenantExists(testEnv.DB, "tenant-a", "Tenant A");
-    await ensureTenantExists(testEnv.DB, "tenant-b", "Tenant B");
+    await seedTenant(testEnv.DB, { id: "tenant-a", name: "Tenant A" });
+    await seedTenant(testEnv.DB, { id: "tenant-b", name: "Tenant B" });
   });
 
   it("inserts edges with 0 decision calls when zero candidates exist and upserts fact vector", async () => {

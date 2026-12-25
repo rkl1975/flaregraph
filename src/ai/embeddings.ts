@@ -1,3 +1,4 @@
+import { chunkArray } from "../lib/collections";
 import type { AppEnv } from "../types/env";
 import { VECTOR_DIMENSIONS } from "../vector/constants";
 import { AIProviderError, redactConfiguredSecretValues } from "./errors";
@@ -89,12 +90,10 @@ export function validateEmbeddingVectors(
 }
 
 function chunkInputs(texts: string[]): string[][] {
-  const truncated = texts.map((text) => truncateEmbeddingInput(text));
-  const batches: string[][] = [];
-  for (let i = 0; i < truncated.length; i += MAX_EMBEDDING_BATCH_SIZE) {
-    batches.push(truncated.slice(i, i + MAX_EMBEDDING_BATCH_SIZE));
-  }
-  return batches;
+  return chunkArray(
+    texts.map((text) => truncateEmbeddingInput(text)),
+    MAX_EMBEDDING_BATCH_SIZE,
+  );
 }
 
 async function runInBatches(

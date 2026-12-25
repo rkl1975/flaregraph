@@ -4,7 +4,7 @@ import {
   type CallToolResult,
   type ToolAnnotations,
 } from "@modelcontextprotocol/sdk/types.js";
-import type { AuthContext } from "../auth/scopes";
+import type { AuthContext } from "../auth/types";
 import type { StructuredLogger } from "../observability/logger";
 import {
   AddMemorySchema,

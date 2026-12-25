@@ -8,7 +8,7 @@ import { AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
 import { D1_MAX_IN_PARAMS, runD1Batches } from "../db/batch";
 import { getTenantById } from "../db/tenants";
 import type { TenantRecord } from "../db/types";
-import { chunkArray } from "../lib/collections";
+import { chunkArray, compareLex, parseJsonStringArray } from "../lib/collections";
 import { sha256Hex } from "../lib/crypto";
 import { createLogger } from "../observability/logger";
 import type { AppEnv } from "../types/env";
@@ -85,10 +85,6 @@ const CommunitySummarySchema = z.object({
 
 const COMMUNITY_SUMMARY_SYSTEM_PROMPT =
   "You summarize knowledge-graph communities. Return a concise, descriptive community name and a factual summary grounded strictly in the provided entities and active facts.";
-
-function compareLex(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
 
 export function clusterEntitiesWithLabelPropagation(
   entityUuids: readonly string[],
@@ -182,21 +178,7 @@ export function clusterEntitiesWithLabelPropagation(
 }
 
 function parseMemberEntityUuids(raw: string): string[] {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    const out: string[] = [];
-    for (const item of parsed) {
-      if (typeof item === "string" && item.length > 0 && !out.includes(item)) {
-        out.push(item);
-      }
-    }
-    return out;
-  } catch {
-    return [];
-  }
+  return Array.from(new Set(parseJsonStringArray(raw)));
 }
 
 function buildCommunityPrompt(

@@ -19,7 +19,7 @@ export type HonoAppEnv = {
   Variables: HonoVariables;
 };
 
-export async function verifyBootstrapAdminToken(env: AppEnv, token: string): Promise<boolean> {
+async function verifyBootstrapAdminToken(env: AppEnv, token: string): Promise<boolean> {
   const expected = env.BOOTSTRAP_ADMIN_TOKEN;
   if (!expected) {
     throw new AuthError(503, "server_misconfigured", "BOOTSTRAP_ADMIN_TOKEN is not configured");
@@ -34,7 +34,7 @@ export async function verifyBootstrapAdminToken(env: AppEnv, token: string): Pro
   return timingSafeEqualBytes(providedDigest, expectedDigest);
 }
 
-export function extractBearerToken(authorizationHeader: string | undefined): string | null {
+function extractBearerToken(authorizationHeader: string | undefined): string | null {
   if (!authorizationHeader) {
     return null;
   }
@@ -42,7 +42,7 @@ export function extractBearerToken(authorizationHeader: string | undefined): str
   return match?.[1] ?? null;
 }
 
-export function readCloudflareAccessEnabled(raw: string | undefined): boolean {
+function readCloudflareAccessEnabled(raw: string | undefined): boolean {
   const normalized = raw?.trim().toLowerCase();
   if (normalized === "true") {
     return true;

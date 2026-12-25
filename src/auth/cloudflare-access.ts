@@ -45,7 +45,7 @@ export function createJwksCache(): JwksCache {
   };
 }
 
-export function normalizeTeamDomain(rawDomain: string | undefined): string {
+function normalizeTeamDomain(rawDomain: string | undefined): string {
   if (!rawDomain) {
     return "";
   }
@@ -55,7 +55,7 @@ export function normalizeTeamDomain(rawDomain: string | undefined): string {
     .replace(/\/+$/, "");
 }
 
-export function decodeBase64UrlJson(segment: string): Record<string, unknown> | null {
+function decodeBase64UrlJson(segment: string): Record<string, unknown> | null {
   try {
     const bytes = base64UrlToBytes(segment);
     const parsed: unknown = JSON.parse(textDecoder.decode(bytes));
@@ -68,7 +68,7 @@ export function decodeBase64UrlJson(segment: string): Record<string, unknown> | 
   }
 }
 
-export async function fetchJwksForDomain(
+async function fetchJwksForDomain(
   domain: string,
   fetchImpl: typeof fetch,
   nowMs: number,
@@ -137,7 +137,7 @@ export async function fetchJwksForDomain(
   return keys;
 }
 
-export function audienceMatches(claimAud: unknown, expectedAud: string): boolean {
+function audienceMatches(claimAud: unknown, expectedAud: string): boolean {
   if (typeof claimAud === "string") {
     return claimAud === expectedAud;
   }

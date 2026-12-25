@@ -1,7 +1,5 @@
 import { type AuthContext, AuthError, isScope, MAX_IDENTIFIER_BYTES, type Scope } from "./types";
 
-export { type AuthContext, AuthError, type Scope };
-
 const textEncoder = new TextEncoder();
 
 export function assertUtf8MaxBytes(

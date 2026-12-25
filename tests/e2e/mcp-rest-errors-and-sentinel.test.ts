@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { AIProviderError } from "../../src/ai/provider";
-import { AuthError } from "../../src/auth/scopes";
+import { AuthError } from "../../src/auth/types";
 import { createApp } from "../../src/index";
 import { GRAPHITI_MCP_TOOL_NAMES, type GraphitiMcpToolName } from "../../src/mcp/tools";
 import { redactText } from "../../src/observability/redact";

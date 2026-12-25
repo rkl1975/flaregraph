@@ -3,7 +3,7 @@ import {
   resolveAIProviders,
   type TenantAIProviderConfig,
 } from "../ai/provider";
-import { type AuthContext, AuthError } from "../auth/scopes";
+import { type AuthContext, AuthError } from "../auth/types";
 import { resolveTargetTenantId } from "../db/tenants";
 import type { TenantRecord } from "../db/types";
 import { createLogger, type StructuredLogger } from "../observability/logger";

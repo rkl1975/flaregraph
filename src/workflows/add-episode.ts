@@ -16,6 +16,7 @@ import {
   EpisodeExtractionSchema,
   resolveEntityBatch,
 } from "../graph/entity-resolution";
+import { chunkArray, parseJsonStringArray } from "../lib/collections";
 import { sha256Hex } from "../lib/crypto";
 import { createLogger } from "../observability/logger";
 import { ServiceError } from "../services/errors";
@@ -45,14 +46,6 @@ export interface AddEpisodeResult {
   episodeUuid: string;
   entityNameToUuid: Record<string, string>;
   extractedFactsCount: number;
-}
-
-function chunkItems<T>(items: readonly T[], chunkSize: number): T[][] {
-  const batches: T[][] = [];
-  for (let i = 0; i < items.length; i += chunkSize) {
-    batches.push(items.slice(i, i + chunkSize));
-  }
-  return batches;
 }
 
 function validateAddEpisodeParams(params: AddEpisodeParams): void {
@@ -106,21 +99,7 @@ function buildExtractionUserPrompt(params: AddEpisodeParams): string {
 }
 
 function parseEpisodeUuidsJson(raw: string): string[] {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    const out: string[] = [];
-    for (const item of parsed) {
-      if (typeof item === "string" && item.length > 0 && !out.includes(item)) {
-        out.push(item);
-      }
-    }
-    return out;
-  } catch {
-    return [];
-  }
+  return Array.from(new Set(parseJsonStringArray(raw)));
 }
 
 async function upsertSagaEpisode(input: {
@@ -406,7 +385,7 @@ export async function runAddEpisodePipeline(
 
     // Step 3b: Chunked entity resolution (<= 10 entities per step)
     const entityNameToUuid: Record<string, string> = {};
-    const entityBatches = chunkItems(extraction.entities, ENTITY_RESOLUTION_BATCH_SIZE);
+    const entityBatches = chunkArray(extraction.entities, ENTITY_RESOLUTION_BATCH_SIZE);
 
     for (let idx = 0; idx < entityBatches.length; idx++) {
       const batch = entityBatches[idx];
@@ -442,7 +421,7 @@ export async function runAddEpisodePipeline(
 
     // Step 4: Chunked edge resolution & bi-temporal invalidation (<= 10 facts per step)
     if (extraction.facts.length > 0) {
-      const factBatches = chunkItems(extraction.facts, EDGE_RESOLUTION_BATCH_SIZE);
+      const factBatches = chunkArray(extraction.facts, EDGE_RESOLUTION_BATCH_SIZE);
       for (let idx = 0; idx < factBatches.length; idx++) {
         const batch = factBatches[idx];
         if (!batch || batch.length === 0) {

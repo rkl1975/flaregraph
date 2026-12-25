@@ -3,7 +3,7 @@ import type { DecisionProvider } from "../ai/decisions";
 import type { EmbeddingProvider } from "../ai/embeddings";
 import { assertUtf8MaxBytes } from "../auth/scopes";
 import { type AuthContext, AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
-import { chunkArray } from "../lib/collections";
+import { chunkArray, parseJsonStringArray } from "../lib/collections";
 import { sha256Hex } from "../lib/crypto";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
 
@@ -120,17 +120,8 @@ function mergeLabelArrays(existing: readonly string[], incoming: readonly string
   return merged.length > 0 ? merged : ["Entity"];
 }
 
-function parseJsonStringArray(raw: string): string[] {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return ["Entity"];
-    }
-    const labels = parsed.filter((item): item is string => typeof item === "string");
-    return cleanLabels(labels);
-  } catch {
-    return ["Entity"];
-  }
+function parseEntityLabelsJson(raw: string): string[] {
+  return cleanLabels(parseJsonStringArray(raw));
 }
 
 function parseAttributesJson(raw: string | null): Record<string, JsonScalar> | null {
@@ -447,7 +438,7 @@ export async function resolveEntityBatch(
               },
               existing: {
                 name: matchedRow.name,
-                labels: parseJsonStringArray(matchedRow.labels),
+                labels: parseEntityLabelsJson(matchedRow.labels),
                 summary: matchedRow.summary,
               },
               similarityScore: Number(topBackedMatch.score.toFixed(4)),
@@ -468,7 +459,7 @@ export async function resolveEntityBatch(
         nameToUuid[item.normalizedName] = mergeTarget.uuid;
         episodeEntityUuids.add(mergeTarget.uuid);
 
-        const existingLabels = parseJsonStringArray(mergeTarget.labels);
+        const existingLabels = parseEntityLabelsJson(mergeTarget.labels);
         const mergedLabels = mergeLabelArrays(existingLabels, item.labels);
         const existingAttrs = parseAttributesJson(mergeTarget.attributes);
         const mergedAttrs = mergeAttributes(existingAttrs, item.attributes);

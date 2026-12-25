@@ -4,6 +4,7 @@ import { type AuthContext, AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types
 import { resolveTargetTenantId } from "../db/tenants";
 import type { EdgeRecord, EntityRecord } from "../db/types";
 import { canonicalJson } from "../lib/canonical-json";
+import { parseJsonStringArray } from "../lib/collections";
 import { sha256Hex } from "../lib/crypto";
 import { ServiceError } from "../services/errors";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
@@ -155,18 +156,6 @@ function assertOptionalAttributes(
   return value as Record<string, unknown>;
 }
 
-function parseLabelsJson(raw: string): string[] {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    return parsed.filter((item): item is string => typeof item === "string" && item.length > 0);
-  } catch {
-    return [];
-  }
-}
-
 function attributesJsonEqual(a: string | null, b: string | null): boolean {
   if (a === b) {
     return true;
@@ -206,7 +195,7 @@ async function buildEntityDraft(
     inputLabels !== undefined
       ? inputLabels
       : existing
-        ? parseLabelsJson(existing.labels)
+        ? parseJsonStringArray(existing.labels)
         : ["Entity"];
   const labelsJson = JSON.stringify(labels);
   const summary =

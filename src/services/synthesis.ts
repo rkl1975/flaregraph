@@ -1,9 +1,5 @@
-import {
-  type AuthContext,
-  assertGroupAllowed,
-  requireScope,
-  resolveReadableGroupIds,
-} from "../auth/scopes";
+import { assertGroupAllowed, requireScope, resolveReadableGroupIds } from "../auth/scopes";
+import type { AuthContext } from "../auth/types";
 import { getTenantById } from "../db/tenants";
 import type { CommunityRecord } from "../db/types";
 import { type SummarizeSagaResult, summarizeSaga } from "../graph/sagas";

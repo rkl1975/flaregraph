@@ -3,10 +3,6 @@ import { type AuthContext, AuthError } from "../auth/types";
 import { resolveTargetTenantId } from "./tenants";
 import type { EdgeRecord, EpisodeRecord } from "./types";
 
-export function assertRecordGroupAccess(auth: AuthContext, rowGroupId: string): void {
-  assertGroupAllowed(auth, rowGroupId);
-}
-
 async function resolveScopedRecordTenantId(
   db: D1Database,
   auth: AuthContext,
@@ -49,7 +45,7 @@ export async function getEpisodeWithGroupCheck(
     return null;
   }
 
-  assertRecordGroupAccess(auth, row.group_id);
+  assertGroupAllowed(auth, row.group_id);
   return row;
 }
 
@@ -72,6 +68,6 @@ export async function getEdgeWithGroupCheck(
     return null;
   }
 
-  assertRecordGroupAccess(auth, row.group_id);
+  assertGroupAllowed(auth, row.group_id);
   return row;
 }

@@ -57,29 +57,6 @@ export async function getTenantById(
   return row ?? null;
 }
 
-export async function ensureTenantExists(
-  db: D1Database,
-  tenantId: string,
-  name?: string,
-): Promise<TenantRecord> {
-  assertUtf8MaxBytes(tenantId, "tenant_id", MAX_IDENTIFIER_BYTES);
-  const tenantName = name && name.trim().length > 0 ? name : tenantId;
-  const createdAt = new Date().toISOString();
-
-  await db
-    .prepare(
-      "INSERT INTO tenants (id, name, llm_provider, embedding_provider, decision_provider, created_at) VALUES (?, ?, NULL, NULL, NULL, ?) ON CONFLICT(id) DO NOTHING",
-    )
-    .bind(tenantId, tenantName, createdAt)
-    .run();
-
-  const tenant = await getTenantById(db, tenantId);
-  if (!tenant) {
-    throw new Error(`Failed to load ensured tenant: ${tenantId}`);
-  }
-  return tenant;
-}
-
 export async function resolveTargetTenantId(
   db: D1Database,
   auth: AuthContext,

@@ -1,7 +1,5 @@
 import { generateApiKey } from "../auth/keys";
 import {
-  type AuthContext,
-  AuthError,
   assertCanMintKey,
   assertGroupAllowed,
   assertUtf8MaxBytes,
@@ -9,7 +7,7 @@ import {
   requireScope,
   resolveReadableGroupIds,
 } from "../auth/scopes";
-import { MAX_IDENTIFIER_BYTES } from "../auth/types";
+import { type AuthContext, AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
 import { readVectorCapacityConfig } from "../config/env";
 import { getApiKeyById, insertApiKey, revokeApiKey } from "../db/api-keys";
 import {

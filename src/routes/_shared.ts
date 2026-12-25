@@ -1,7 +1,7 @@
 import type { Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
-import { type AuthContext, AuthError } from "../auth/scopes";
+import { type AuthContext, AuthError } from "../auth/types";
 import type { HonoAppEnv } from "../middleware/auth";
 import { createLogger, type StructuredLogger } from "../observability/logger";
 import { resolveConfirmTokenFromRequest } from "../security/confirm-token";

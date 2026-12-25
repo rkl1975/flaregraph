@@ -4,7 +4,7 @@ import { type AuthContext, AuthError } from "../auth/types";
 import { D1_MAX_IN_PARAMS } from "../db/batch";
 import { resolveTargetTenantId } from "../db/tenants";
 import type { SagaRecord } from "../db/types";
-import { chunkArray } from "../lib/collections";
+import { chunkArray, compareLex, parseJsonStringArray } from "../lib/collections";
 
 const SAGA_SUMMARY_SYSTEM_PROMPT =
   "You synthesize chronological episode sequences into a concise, accurate narrative summary. Preserve temporal progression and key facts without inventing details.";
@@ -39,10 +39,6 @@ interface SagaEpisodeRow {
   created_at: string;
 }
 
-function compareLex(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
 function compareDateTimeStrings(a: string, b: string): number {
   const aMs = Date.parse(a);
   const bMs = Date.parse(b);
@@ -62,21 +58,7 @@ function sortSagaEpisodesChronologically(episodes: SagaEpisodeRow[]): void {
 }
 
 function parseEpisodeUuids(raw: string): string[] {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    const out: string[] = [];
-    for (const item of parsed) {
-      if (typeof item === "string" && item.length > 0 && !out.includes(item)) {
-        out.push(item);
-      }
-    }
-    return out;
-  } catch {
-    return [];
-  }
+  return Array.from(new Set(parseJsonStringArray(raw)));
 }
 
 function buildSagaPrompt(sagaName: string, episodes: readonly SagaEpisodeRow[]): string {

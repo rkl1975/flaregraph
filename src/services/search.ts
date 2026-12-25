@@ -1,10 +1,5 @@
-import {
-  type AuthContext,
-  AuthError,
-  assertGroupAllowed,
-  requireScope,
-  requireScopes,
-} from "../auth/scopes";
+import { assertGroupAllowed, requireScope, requireScopes } from "../auth/scopes";
+import { type AuthContext, AuthError } from "../auth/types";
 import { isFeatureFlagEnabled } from "../config/env";
 import { getEdgeWithGroupCheck } from "../db/scoped-records";
 import { getTenantById } from "../db/tenants";

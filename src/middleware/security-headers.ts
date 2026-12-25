@@ -9,7 +9,7 @@ const SECURITY_HEADERS: ReadonlyArray<readonly [string, string]> = [
   ["Referrer-Policy", "no-referrer"],
 ];
 
-export function applySecurityHeaders(response: Response): Response {
+function applySecurityHeaders(response: Response): Response {
   try {
     for (const [key, value] of SECURITY_HEADERS) {
       response.headers.set(key, value);
