@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { isFeatureFlagEnabled } from "../../src/config/env";
 import type { StructuredLogger } from "../../src/observability/logger";
 import {
   MAX_RERANK_CANDIDATES,
@@ -8,15 +7,7 @@ import {
   rerankWithMmr,
 } from "../../src/search/rerank";
 
-describe("src/search/rerank: pure flag, cross-encoder & MMR helpers", () => {
-  it("evaluates feature flags strictly as true/false", () => {
-    expect(isFeatureFlagEnabled("true")).toBe(true);
-    expect(isFeatureFlagEnabled(" TRUE ")).toBe(true);
-    expect(isFeatureFlagEnabled("false")).toBe(false);
-    expect(isFeatureFlagEnabled(undefined)).toBe(false);
-    expect(isFeatureFlagEnabled("1")).toBe(false);
-  });
-
+describe("src/search/rerank: cross-encoder & MMR helpers", () => {
   it("re-orders candidates with cross-encoder scores and falls back gracefully on empty response", async () => {
     const items = [
       { uuid: "u1", score: 0.9, text: "Cloudflare Workers uses V8 isolates" },

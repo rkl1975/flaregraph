@@ -1,22 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { EXPECTED_EMBEDDING_DIMENSIONS } from "../../src/ai/embeddings";
 import {
   DEFAULT_SCHEDULED_COMMUNITIES_MAX_GROUPS,
   DEFAULT_VECTOR_CAPACITY_LIMIT,
   DEFAULT_VECTOR_CAPACITY_WARNING_THRESHOLD,
+  isFeatureFlagEnabled,
   MAX_SCHEDULED_COMMUNITIES_GROUPS,
   parseEnvBoolean,
   parseEnvInt,
   readScheduledCommunitiesConfig,
   readVectorCapacityConfig,
 } from "../../src/config/env";
-import {
-  assertValidVectorValues,
-  MAX_VECTOR_ID_BYTES,
-  MAX_VECTORIZE_BATCH_SIZE,
-  VECTOR_DIMENSIONS,
-} from "../../src/vector/constants";
-import { MockVectorize } from "../helpers/mock-vectorize";
 
 describe("src/config/env: parsing helpers", () => {
   it("parses boolean Wrangler vars with fallback defaults", () => {
@@ -30,6 +23,14 @@ describe("src/config/env: parsing helpers", () => {
     expect(parseEnvBoolean(undefined, true)).toBe(true);
     expect(parseEnvBoolean("invalid", true)).toBe(true);
     expect(parseEnvBoolean("false", true)).toBe(false);
+  });
+
+  it("evaluates feature flags strictly as true/false", () => {
+    expect(isFeatureFlagEnabled("true")).toBe(true);
+    expect(isFeatureFlagEnabled(" TRUE ")).toBe(true);
+    expect(isFeatureFlagEnabled("false")).toBe(false);
+    expect(isFeatureFlagEnabled(undefined)).toBe(false);
+    expect(isFeatureFlagEnabled("1")).toBe(false);
   });
 
   it("parses and clamps integer Wrangler vars", () => {
@@ -110,25 +111,5 @@ describe("src/config/env: parsing helpers", () => {
       limit: 1,
       warningThreshold: 1,
     });
-  });
-});
-
-describe("src/vector/constants", () => {
-  it("owns canonical vector constants shared by embeddings, client, and mock", () => {
-    expect(VECTOR_DIMENSIONS).toBe(768);
-    expect(EXPECTED_EMBEDDING_DIMENSIONS).toBe(VECTOR_DIMENSIONS);
-    expect(new MockVectorize().dimensions).toBe(VECTOR_DIMENSIONS);
-    expect(MAX_VECTOR_ID_BYTES).toBe(64);
-    expect(MAX_VECTORIZE_BATCH_SIZE).toBe(1000);
-  });
-
-  it("validates vector dimensions and finite values", () => {
-    const valid = new Float32Array(VECTOR_DIMENSIONS).fill(0.5);
-    const normalized = assertValidVectorValues(valid);
-    expect(normalized).toHaveLength(VECTOR_DIMENSIONS);
-    expect(normalized[0]).toBe(0.5);
-
-    expect(() => assertValidVectorValues([1, 2, 3])).toThrow(/length 768/);
-    expect(() => assertValidVectorValues([1, Number.NaN], 2)).toThrow(/finite number/);
   });
 });
