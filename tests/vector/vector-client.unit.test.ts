@@ -64,7 +64,7 @@ describe("src/vector/client: toVectorId", () => {
   });
 });
 
-describe("src/vector/mock: MockVectorize", () => {
+describe("tests/helpers/mock-vectorize: MockVectorize", () => {
   let mock: MockVectorize;
 
   beforeEach(() => {

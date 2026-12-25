@@ -992,8 +992,8 @@ describe("src/ai/decisions: DecisionProvider adapters (jev, workers-ai, gemini, 
   });
 });
 
-describe("src/ai/provider: resolveAIProviders precedence & mock helpers", () => {
-  it("resolves overrides > tenant config > env defaults and supports custom/test hooks", async () => {
+describe("src/ai/provider: resolveAIProviders precedence & customProviders", () => {
+  it("resolves overrides > tenant config > env defaults and supports customProviders", async () => {
     const envWithDefaults = makeTestEnv({
       DEFAULT_EMBEDDING_PROVIDER: "workers-ai",
       DEFAULT_EXTRACTION_PROVIDER: "gemini",
