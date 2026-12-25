@@ -24,9 +24,7 @@ import {
   validateAddEpisodeParams,
 } from "./add-episode-steps";
 
-export type { PersistEpisodeResult } from "./add-episode-steps";
-
-export const ADD_EPISODE_NOISE_CONFIDENCE_THRESHOLD = 0.85;
+const ADD_EPISODE_NOISE_CONFIDENCE_THRESHOLD = 0.85;
 
 export interface AddEpisodeDeps {
   db: D1Database;

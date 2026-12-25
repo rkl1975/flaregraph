@@ -41,14 +41,14 @@ interface CommunityMemberRow {
   member_entity_uuids: string;
 }
 
-export interface EntityDetailRow {
+interface EntityDetailRow {
   uuid: string;
   name: string;
   labels: string;
   summary: string;
 }
 
-export interface ActiveEdgeDetailRow {
+interface ActiveEdgeDetailRow {
   source_node_uuid: string;
   target_node_uuid: string;
   name: string;
@@ -67,7 +67,7 @@ function parseMemberEntityUuids(raw: string): string[] {
   return Array.from(new Set(parseJsonStringArray(raw)));
 }
 
-export function buildCommunityPrompt(
+function buildCommunityPrompt(
   members: readonly EntityDetailRow[],
   facts: readonly ActiveEdgeDetailRow[],
   entityNameByUuid: ReadonlyMap<string, string>,
@@ -97,7 +97,7 @@ export function buildCommunityPrompt(
   ].join("\n");
 }
 
-export async function generateCommunitySummary(
+async function generateCommunitySummary(
   extraction: ExtractionProvider,
   members: readonly EntityDetailRow[],
   facts: readonly ActiveEdgeDetailRow[],
@@ -113,7 +113,7 @@ export async function generateCommunitySummary(
   });
 }
 
-export async function loadEntitiesForUuids(
+async function loadEntitiesForUuids(
   db: D1Database,
   tenantId: string,
   groupId: string,
@@ -145,7 +145,7 @@ export async function loadEntitiesForUuids(
   return entityMap;
 }
 
-export async function loadActiveConnectingEdges(
+async function loadActiveConnectingEdges(
   db: D1Database,
   tenantId: string,
   groupId: string,

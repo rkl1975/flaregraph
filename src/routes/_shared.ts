@@ -153,7 +153,7 @@ export function parseBooleanQuery(raw: string | undefined, fieldName: string): b
   throw new AuthError(400, "invalid_input", `${fieldName} query parameter must be a boolean`);
 }
 
-export function parseDryRunQuery(raw: string | undefined): boolean | undefined {
+function parseDryRunQuery(raw: string | undefined): boolean | undefined {
   return parseBooleanQuery(raw, "dry_run");
 }
 

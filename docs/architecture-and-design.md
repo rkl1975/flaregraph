@@ -174,7 +174,7 @@ Output token caps are enforced by default (`4096` extraction, `1024` text summar
 | Directory | Responsibility |
 | :--- | :--- |
 | `src/index.ts` | Worker entrypoint (`fetch`, `queue`, `scheduled`, Workflow exports) |
-| `src/routes/` | Hono REST route handlers (`core.ts`, `synthesis.ts`, `admin.ts`) and shared route helpers (`_shared.ts`) |
+| `src/routes/` | Hono REST route handlers (`core.ts`, `synthesis.ts`, `admin.ts`) and shared route helpers (`_shared.ts`, including `createServiceRouter`) |
 | `src/mcp/` | Stateless Streamable HTTP MCP server (`server.ts`) and 15 tool bindings (`tools.ts`) |
 | `src/services/` | Acyclic shared domain services (`errors.ts`, `runtime.ts`, `groups.ts`, `status.ts`, `episodes.ts`, `episode-delete.ts`, `search.ts`, `edges.ts`, `synthesis.ts`, `admin.ts`, `dlq.ts`, `clear.ts`, `reembed.ts`, `import.ts`) and compact `export *` barrel (`graphiti.ts`) used by both REST and MCP |
 | `src/schemas/` | Shared domain-aligned Zod request/input validation schemas and payload/identifier bounds (`primitives.ts`, `core.ts`, `synthesis.ts`, `admin.ts`) |
@@ -182,7 +182,7 @@ Output token caps are enforced by default (`4096` extraction, `1024` text summar
 | `src/config/` | Typed runtime environment, feature-flag (`isFeatureFlagEnabled`), and numeric config parsers (`env.ts`) |
 | `src/observability/` | Structured JSON logger (`logger.ts`) and deterministic secret redaction (`redact.ts`) |
 | `src/workflows/` | Cloudflare Workflows (`add-episode.ts`, `add-episode-pipeline.ts`, `add-episode-steps.ts`, `build-communities.ts`, `build-communities-pipeline.ts`, `build-communities-steps.ts`, `reembed-graph.ts`, `reembed-graph-pipeline.ts`), queue consumer (`ingest-queue.ts`), cron scheduler (`scheduled-communities.ts`) |
-| `src/graph/` | Extraction schema & text helpers (`extraction-schema.ts`, `text.ts`), entity store & resolution (`entity-store.ts`, `entity-resolution.ts`), bi-temporal edge invalidation (`edge-store.ts`, `fallback-entities.ts`, `edge-candidates.ts`, `edge-invalidation.ts`), triplets (`triplet-validation.ts`, `triplet-store.ts`, `triplets.ts`), and sagas (`sagas.ts`) |
+| `src/graph/` | Extraction schema & text helpers (`extraction-schema.ts`, `text.ts`), entity store & resolution (`entity-store.ts`, `entity-resolution.ts`), bi-temporal edge invalidation (`edge-store.ts`, `fallback-entities.ts`, `edge-candidates.ts`, `edge-invalidation.ts`), triplets (`triplet-validation.ts`, `triplet-store.ts`, `triplets.ts`), community clustering (`communities.ts`), and sagas (`sagas.ts`) |
 | `src/search/` | Shared scope/filter/sort helpers (`common.ts`), D1 hydration & BM25 stripping (`hydrate.ts`), hybrid RRF search (`hybrid.ts`), FTS5 sanitizer (`fts.ts`), iterative level-wise BFS traversal (`traversal.ts`), BGE/MMR reranking (`rerank.ts`) |
 | `src/ai/` | 3-slot AI provider adapters (`errors.ts`, `structured-output.ts`, `extraction.ts` + `extraction/`, `embeddings.ts`, `decisions.ts` + `decisions/`, `provider.ts`, `ssrf.ts`) |
 | `src/auth/`, `src/middleware/`, `src/security/` | Auth types (`types.ts`), HMAC API key auth (`keys.ts`), transport-agnostic scope guards (`scopes.ts`), CF Access JWKS verification (`cloudflare-access.ts`), layered auth middleware (`auth.ts`), security headers (`security-headers.ts`), structured logging (`logging.ts`), `confirm_token` (`confirm-token.ts`), and ingest secret hygiene (`ingest-hygiene.ts`) |

@@ -8,7 +8,7 @@ import { chunkArray } from "../lib/collections";
  * Table selection is restricted to closed TypeScript string literal unions.
  */
 
-export const D1_IMPORT_IN_CHUNK_SIZE = 40;
+const D1_IMPORT_IN_CHUNK_SIZE = 40;
 
 export type ImportGroupLookupTable = "episodes" | "entities" | "edges";
 export type ImportHashLookupTable = "entities" | "edges";

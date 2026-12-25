@@ -12,8 +12,6 @@ import {
   type SummarizeCommunityBatchResult,
 } from "./build-communities-steps";
 
-export type { ClusterGraphResult, SummarizeCommunityBatchResult } from "./build-communities-steps";
-
 export const COMMUNITY_SUMMARIZE_BATCH_SIZE = 5;
 
 export type BuildCommunitiesResult = {
