@@ -213,19 +213,25 @@ class HeartbeatScriptTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
             self.assertIn("Heartbeat passed (3/3 checks).", res.stdout)
 
-    def test_missing_dlq_pending_defaults_to_zero_and_invalid_fails(self) -> None:
+    def test_missing_or_invalid_dlq_pending_fails(self) -> None:
         env = self._env()
-        stub_missing, _ = make_heartbeat_server(status_body_override={"status": "ok", "counts": {}})
-        with stub_missing:
-            res = subprocess.run(
-                ["bash", str(HEARTBEAT_SCRIPT), "--url", stub_missing.url],
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
-            self.assertIn("Heartbeat passed (3/3 checks).", res.stdout)
+        for label, override in (
+            ("missing_counts", {"status": "ok"}),
+            ("missing_dlq_pending", {"status": "ok", "counts": {}}),
+        ):
+            with self.subTest(case=label):
+                stub_missing, _ = make_heartbeat_server(status_body_override=override)
+                with stub_missing:
+                    res = subprocess.run(
+                        ["bash", str(HEARTBEAT_SCRIPT), "--url", stub_missing.url],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn("FAIL [2/3]", res.stderr)
+                    self.assertIn("cannot verify DLQ threshold", res.stderr)
 
         for label, override in (
             ("string_dlq", {"status": "ok", "counts": {"dlq_pending": "bad"}}),

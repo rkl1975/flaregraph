@@ -184,13 +184,18 @@ if status_code="$(curl -sS --max-time 15 -o "$status_body" -w "%{http_code}" -H 
     if [[ "$status_counts" =~ (^|[[:space:]])dlq_pending=([^[:space:]]+)$ ]]; then
       dlq_pending="${BASH_REMATCH[2]}"
     fi
-    if [[ "$dlq_pending" == "unknown" ]]; then
-      dlq_pending="0"
-    fi
-    if [[ "$dlq_pending" =~ ^[0-9]+$ ]] && [[ "$dlq_pending" -le "$MAX_DLQ" ]]; then
-      echo "PASS [2/${total_checks}]: GET /v1/status healthy (${status_counts})"
+    if [[ "$dlq_pending" =~ ^[0-9]+$ ]]; then
+      if [[ "$dlq_pending" -le "$MAX_DLQ" ]]; then
+        echo "PASS [2/${total_checks}]: GET /v1/status healthy (${status_counts})"
+      else
+        echo "FAIL [2/${total_checks}]: GET /v1/status DLQ threshold exceeded (${status_counts}, max=${MAX_DLQ})" >&2
+        failures=$((failures + 1))
+      fi
+    elif [[ "$dlq_pending" == "unknown" ]]; then
+      echo "FAIL [2/${total_checks}]: GET /v1/status reported dlq_pending=unknown (cannot verify DLQ threshold max=${MAX_DLQ}; ${status_counts})" >&2
+      failures=$((failures + 1))
     else
-      echo "FAIL [2/${total_checks}]: GET /v1/status DLQ threshold exceeded (${status_counts}, max=${MAX_DLQ})" >&2
+      echo "FAIL [2/${total_checks}]: GET /v1/status reported invalid dlq_pending (${status_counts}, max=${MAX_DLQ})" >&2
       failures=$((failures + 1))
     fi
   else
