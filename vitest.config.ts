@@ -9,7 +9,6 @@ import { defineConfig } from "vitest/config";
 // and excluded from the Miniflare `workers` project below so no test runs twice.
 const PURE_NODE_UNIT_TESTS = [
   "tests/**/*.unit.test.ts",
-  "tests/ai/ai-providers.test.ts",
   "tests/config/config-env.test.ts",
   "tests/db/db-batch.test.ts",
   "tests/security/ingest-hygiene.test.ts",

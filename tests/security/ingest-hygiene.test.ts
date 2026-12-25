@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { resolveAIProviders } from "../../src/ai/provider";
 import { AddMemorySchema } from "../../src/schemas/core";
 import { GroupIdSchema } from "../../src/schemas/primitives";
 import {
@@ -7,7 +6,6 @@ import {
   detectSecretInText,
   normalizeEpisodeContent,
 } from "../../src/security/ingest-hygiene";
-import type { AppEnv } from "../../src/types/env";
 
 describe("src/security/ingest-hygiene: normalizers and secret guardrail", () => {
   it("canonicalizes group_id by trimming and lowercasing and rejects non-slug values", () => {
@@ -73,16 +71,6 @@ describe("src/security/ingest-hygiene: normalizers and secret guardrail", () => 
         "graphiti-cf uses Cloudflare Access service tokens and D1 SQLite for temporal memory.",
       ),
     ).toBeNull();
-  });
-
-  it("defaults embedding provider to gemini (gemini-embedding-001) when unset", () => {
-    const env = {
-      GEMINI_API_KEY: "test-key",
-    } as unknown as AppEnv;
-
-    const bundle = resolveAIProviders(env);
-    expect(bundle.embedding.providerName).toBe("gemini");
-    expect(bundle.embedding.model).toBe("gemini-embedding-001");
   });
 
   it("scans all episode string and type-hint fields via detectSecretInEpisodeFields", () => {
