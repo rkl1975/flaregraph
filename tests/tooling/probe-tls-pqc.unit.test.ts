@@ -1,14 +1,13 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
+import { isSupportedNodeVersion, parseNodeVersion } from "../../scripts/lib/node-version.mjs";
 import {
   DEFAULT_EXPECTED_TLS_GROUP,
   evaluateTlsHandshake,
-  isSupportedNodeVersion,
   type ProbeTlsConnectFn,
   parseCliArgs,
-  parseNodeVersion,
   probeTlsPqc,
-} from "../../scripts/probe-tls-pqc.mjs";
+} from "../../scripts/lib/tls-probe.mjs";
 
 function makeFakeConnect(behavior: {
   protocol?: string | null;
@@ -54,7 +53,7 @@ function makeFakeConnect(behavior: {
   return { connectImpl, destroyed: () => wasDestroyed };
 }
 
-describe("scripts/probe-tls-pqc.mjs", () => {
+describe("scripts/lib/tls-probe.mjs & node-version.mjs", () => {
   it("parses and enforces the Node >= 24.19.0 floor", () => {
     expect(parseNodeVersion("v24.19.0")).toEqual([24, 19, 0]);
     expect(parseNodeVersion("26.15.1-rc.1")).toEqual([26, 15, 1]);
