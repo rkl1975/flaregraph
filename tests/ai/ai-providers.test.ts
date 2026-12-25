@@ -7,14 +7,10 @@ import {
   MAX_EMBEDDING_TOKENS,
   truncateEmbeddingInput,
 } from "../../src/ai/embeddings";
-import {
-  AIProviderError,
-  createMockAIProviders,
-  resolveAIProviders,
-  setTestAIProvidersHook,
-} from "../../src/ai/provider";
+import { AIProviderError, resolveAIProviders } from "../../src/ai/provider";
 import { assertSafeExternalUrl, buildAllowedAiHosts, safeFetch } from "../../src/ai/ssrf";
 import type { AppEnv } from "../../src/types/env";
+import { createMockAIProviders } from "../helpers/ai";
 
 function makeTestEnv(overrides: Partial<AppEnv> = {}): AppEnv {
   return {
@@ -45,7 +41,6 @@ function makeMockAiBinding(
 }
 
 afterEach(() => {
-  setTestAIProvidersHook(null);
   vi.restoreAllMocks();
 });
 
@@ -1032,13 +1027,33 @@ describe("src/ai/provider: resolveAIProviders precedence & mock helpers", () => 
     expect(overrideBundle.extraction.providerName).toBe("workers-ai");
     expect(overrideBundle.decision.providerName).toBe("jev");
 
-    // Test hook and customProviders
+    // customProviders overrides all configured defaults and tenant config
     const mockBundle = createMockAIProviders();
-    setTestAIProvidersHook(mockBundle);
-    const hooked = resolveAIProviders(envWithDefaults);
-    expect(hooked.embedding.providerName).toBe("mock");
-    const vectors = await hooked.embedding.embed(["hello world"]);
+    const custom = resolveAIProviders(envWithDefaults, { customProviders: mockBundle });
+    expect(custom.embedding.providerName).toBe("mock");
+    const vectors = await custom.embedding.embed(["hello world"]);
     expect(vectors[0]).toHaveLength(768);
+
+    // Default mock extraction satisfies both EpisodeExtraction and CommunitySummary schemas
+    const extractionOut = await mockBundle.extraction.extractStructured({
+      system: "extract",
+      prompt: "Alice works at Acme",
+      schema: z.object({ entities: z.array(z.unknown()), facts: z.array(z.unknown()) }),
+      schemaName: "EpisodeExtraction",
+    });
+    expect(extractionOut).toEqual({ entities: [], facts: [] });
+
+    const communityOut = await mockBundle.extraction.extractStructured({
+      system: "summarize",
+      prompt: "Entities in community:\n- Alice",
+      schema: z.object({
+        name: z.string().trim().min(1).max(160),
+        summary: z.string().trim().min(1),
+      }),
+      schemaName: "community_summary",
+    });
+    expect(communityOut.name.length).toBeGreaterThan(0);
+    expect(communityOut.summary.length).toBeGreaterThan(0);
   });
 
   it("redacts secrets in AIProviderError messages", () => {

@@ -1,12 +1,11 @@
 import { env as workerEnv } from "cloudflare:workers";
 import type { Hono } from "hono";
 import type { AIProviderBundle } from "../../src/ai/provider";
-import { createMockAIProviders } from "../../src/ai/provider";
 import { createApp } from "../../src/index";
 import type { HonoAppEnv } from "../../src/middleware/auth";
 import type { AppEnv } from "../../src/types/env";
 import { TenantVectorizeClient } from "../../src/vector/client";
-import { createTestAIProviders, type TestAIProvidersOptions } from "./ai";
+import { createMockAIProviders, createTestAIProviders, type TestAIProvidersOptions } from "./ai";
 import { DEFAULT_TEST_NOW_MS } from "./constants";
 import { MockVectorize } from "./mock-vectorize";
 import { createStubWorkflowBindings, type StubWorkflowBindings } from "./workflows";

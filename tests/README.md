@@ -39,7 +39,7 @@ Safe to import from both the `unit` (Node) and `workers` (Miniflare) Vitest proj
 - `tests/helpers/constants.ts`: shared deterministic timestamps (`DEFAULT_TEST_NOW_MS`, `DEFAULT_TEST_NOW_ISO`).
 - `tests/helpers/vectors.ts`: deterministic 768-dim vector builders (`makeBasisVector`, `makeDeterministicVector`, `makeWeightedVector`, `normalizeUnitVector`, `VECTOR_DIMENSIONS`).
 - `tests/helpers/mock-vectorize.ts`: re-exports the offline `MockVectorize` binding and `resolveVectorizeBinding` helpers from `src/vector/mock.ts`.
-- `tests/helpers/ai.ts`: configurable offline mock providers (`createMockEmbeddingProvider`, `createMockExtractionProvider`, `createMockDecisionProvider`, `createTestAIProviders`).
+- `tests/helpers/ai.ts`: configurable offline mock providers (`createMockAIProviders`, `createMockEmbeddingProvider`, `createMockExtractionProvider`, `createMockDecisionProvider`, `createTestAIProviders`).
 - `tests/helpers/workflows.ts`: inline `WorkflowStepLike` recorder (`createRecordingStep`) and stub Workflow bindings (`createStubWorkflowBindings`).
 - `tests/helpers/auth-context.ts`: pure synthetic `AuthContext` builders (`makeApiKeyAuth`, `makeBootstrapAuth`, re-exported from `pure.ts` and `auth.ts`).
 

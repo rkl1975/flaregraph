@@ -3,12 +3,9 @@ import { expect } from "vitest";
 import type { DecisionProvider } from "../../src/ai/decisions";
 import { type EmbeddingProvider, EXPECTED_EMBEDDING_DIMENSIONS } from "../../src/ai/embeddings";
 import type { ExtractionProvider, ExtractStructuredParams } from "../../src/ai/extraction";
-import {
-  type AIProviderBundle,
-  AIProviderError,
-  createMockAIProviders,
-} from "../../src/ai/provider";
+import { type AIProviderBundle, AIProviderError } from "../../src/ai/provider";
 import type { AppEnv } from "../../src/types/env";
+import { createMockAIProviders } from "../helpers/ai";
 import {
   callMcpTool as callMcpToolHelper,
   type McpToolResponsePayload,
