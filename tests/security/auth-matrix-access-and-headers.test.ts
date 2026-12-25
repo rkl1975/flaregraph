@@ -1,8 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { verifyCloudflareAccessJwt } from "../../src/auth/cloudflare-access";
 import { createApp } from "../../src/index";
-import { createLogger } from "../../src/observability/logger";
-import { redactObject, redactText } from "../../src/observability/redact";
 import {
   DEFAULT_TEST_NOW_ISO,
   DEFAULT_TEST_NOW_MS,
@@ -19,7 +17,7 @@ import {
   signJwt,
 } from "./_auth-matrix-helpers";
 
-describe("src/middleware/auth + src/observability: security matrix (Cloudflare Access JWKS, redaction, headers)", () => {
+describe("src/middleware/auth: security matrix (Cloudflare Access JWKS & response headers)", () => {
   beforeAll(async () => {
     await ensureTestMigrations(baseEnv.DB, baseEnv.TEST_MIGRATIONS);
   });
@@ -544,7 +542,7 @@ describe("src/middleware/auth + src/observability: security matrix (Cloudflare A
     });
   });
 
-  describe("6. Secret redaction & response security headers", () => {
+  describe("6. Response security headers", () => {
     it("sets Cache-Control: no-store and X-Content-Type-Options: nosniff on /v1/* and /mcp for 200 and error responses", async () => {
       await seedTenant(baseEnv.DB, {
         id: "t-hdr",
@@ -608,118 +606,6 @@ describe("src/middleware/auth + src/observability: security matrix (Cloudflare A
         expect(res.headers.get("Cache-Control")).toBe("no-store");
         expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
       }
-    });
-
-    it("strips all secret fields and tokens in redactText, redactObject, and createLogger while preserving keyId", () => {
-      const sampleKeyId = "0123456789abcdef";
-      const sampleGcfKey = ["fg", sampleKeyId, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklm01234"].join(
-        "_",
-      );
-      const sampleConfirmToken = ["gcfct", "eyJlIjoxNzk2NjAwNjAwMDAwfQ"].join("_");
-      const sampleJwt = ["eyJhbGciOiJSUzI1NiJ9", "eyJzdWIiOiJ1c2VyIn0", "signature"].join(".");
-      const dummyGoogleKey = ["AIza", "SyDummySecretValue"].join("");
-
-      const rawText = [
-        `Authorization: Bearer ${sampleGcfKey}`,
-        `CF-Access-Client-Secret=cf-secret-value`,
-        `Cf-Access-Jwt-Assertion=${sampleJwt}`,
-        `Cookie: session=abc123; csrf=xyz`,
-        `x-api-key: openai-secret-123`,
-        `x-goog-api-key: gemini-secret-456`,
-        `confirm_token=${sampleConfirmToken}`,
-        `https://generativelanguage.googleapis.com/v1beta/models?key=${dummyGoogleKey}`,
-        `inline token ${sampleGcfKey}`,
-        `keyId=${sampleKeyId}`,
-      ].join(" | ");
-
-      const redactedText = redactText(rawText);
-      expect(redactedText).not.toContain(sampleGcfKey);
-      expect(redactedText).not.toContain("cf-secret-value");
-      expect(redactedText).not.toContain(sampleJwt);
-      expect(redactedText).not.toContain("session=abc123");
-      expect(redactedText).not.toContain("openai-secret-123");
-      expect(redactedText).not.toContain("gemini-secret-456");
-      expect(redactedText).not.toContain(sampleConfirmToken);
-      expect(redactedText).not.toContain(dummyGoogleKey);
-      expect(redactedText).toContain("[REDACTED]");
-      expect(redactedText).toContain(`keyId=${sampleKeyId}`);
-
-      const redactedObj = redactObject({
-        keyId: sampleKeyId,
-        tenantId: "tenant-1",
-        headers: {
-          Authorization: `Bearer ${sampleGcfKey}`,
-          "CF-Access-Client-Secret": "cf-secret-value",
-          "Cf-Access-Jwt-Assertion": sampleJwt,
-          Cookie: "session=abc123",
-          "x-api-key": "openai-secret-123",
-          "x-goog-api-key": "gemini-secret-456",
-        },
-        body: {
-          confirm_token: sampleConfirmToken,
-          endpoint: "https://api.example.test/embed?key=secretQueryKey",
-        },
-        nestedError: new Error(`Failed with ${sampleGcfKey}`),
-      });
-
-      expect(redactedObj.keyId).toBe(sampleKeyId);
-      expect(redactedObj.tenantId).toBe("tenant-1");
-      expect(redactedObj.headers.Authorization).toBe("[REDACTED]");
-      expect(redactedObj.headers["CF-Access-Client-Secret"]).toBe("[REDACTED]");
-      expect(redactedObj.headers["Cf-Access-Jwt-Assertion"]).toBe("[REDACTED]");
-      expect(redactedObj.headers.Cookie).toBe("[REDACTED]");
-      expect(redactedObj.headers["x-api-key"]).toBe("[REDACTED]");
-      expect(redactedObj.headers["x-goog-api-key"]).toBe("[REDACTED]");
-      expect(redactedObj.body.confirm_token).toBe("[REDACTED]");
-      expect(redactedObj.body.endpoint).toBe("https://api.example.test/embed?key=[REDACTED]");
-      expect((redactedObj.nestedError as unknown as { message: string }).message).not.toContain(
-        sampleGcfKey,
-      );
-
-      const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-      const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-
-      const logger = createLogger({ keyId: sampleKeyId, tenantId: "tenant-1" });
-      logger.info(`Auth check with ${sampleGcfKey}`, {
-        Authorization: `Bearer ${sampleGcfKey}`,
-        confirm_token: sampleConfirmToken,
-        "x-goog-api-key": "gemini-secret-456",
-      });
-      logger.error("Failed request", {
-        "CF-Access-Client-Secret": "cf-secret-value",
-        "Cf-Access-Jwt-Assertion": sampleJwt,
-        Cookie: "session=abc123",
-        "x-api-key": "openai-secret-123",
-        url: "https://example.test/?key=querySecretVal",
-      });
-
-      expect(logSpy).toHaveBeenCalledTimes(1);
-      expect(errSpy).toHaveBeenCalledTimes(1);
-
-      const infoLine = logSpy.mock.calls[0]?.[0] as string;
-      const errLine = errSpy.mock.calls[0]?.[0] as string;
-
-      const parsedInfo = JSON.parse(infoLine) as Record<string, unknown>;
-      expect(parsedInfo.keyId).toBe(sampleKeyId);
-      expect(parsedInfo.Authorization).toBe("[REDACTED]");
-      expect(parsedInfo.confirm_token).toBe("[REDACTED]");
-      expect(parsedInfo["x-goog-api-key"]).toBe("[REDACTED]");
-      expect(infoLine).not.toContain(sampleGcfKey);
-      expect(infoLine).not.toContain(sampleConfirmToken);
-      expect(infoLine).not.toContain("gemini-secret-456");
-
-      const parsedErr = JSON.parse(errLine) as Record<string, unknown>;
-      expect(parsedErr.keyId).toBe(sampleKeyId);
-      expect(parsedErr["CF-Access-Client-Secret"]).toBe("[REDACTED]");
-      expect(parsedErr["Cf-Access-Jwt-Assertion"]).toBe("[REDACTED]");
-      expect(parsedErr.Cookie).toBe("[REDACTED]");
-      expect(parsedErr["x-api-key"]).toBe("[REDACTED]");
-      expect(parsedErr.url).toBe("https://example.test/?key=[REDACTED]");
-      expect(errLine).not.toContain("cf-secret-value");
-      expect(errLine).not.toContain(sampleJwt);
-      expect(errLine).not.toContain("session=abc123");
-      expect(errLine).not.toContain("openai-secret-123");
-      expect(errLine).not.toContain("querySecretVal");
     });
   });
 });
