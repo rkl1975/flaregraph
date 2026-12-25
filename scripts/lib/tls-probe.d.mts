@@ -1,4 +1,3 @@
-export const MIN_NODE_VERSION: readonly [number, number, number];
 export const DEFAULT_EXPECTED_TLS_GROUP: "X25519MLKEM768";
 
 export interface ProbeTlsCliArgs {
@@ -48,8 +47,6 @@ export type ProbeTlsConnectFn = (
   secureConnectListener: () => void,
 ) => ProbeTlsSocketLike;
 
-export function parseNodeVersion(version: string): [number, number, number] | null;
-export function isSupportedNodeVersion(version: string): boolean;
 export function parseCliArgs(
   argv: string[],
   env?: Readonly<Record<string, string | undefined>>,

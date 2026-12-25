@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
-import { isSupportedNodeVersion } from "./probe-tls-pqc.mjs";
+import { runNpm } from "./lib/node-cli.mjs";
+import { isSupportedNodeVersion } from "./lib/node-version.mjs";
 
 if (!isSupportedNodeVersion(process.versions.node)) {
   process.stderr.write(
@@ -36,25 +36,11 @@ if (printPlan) {
   process.exit(0);
 }
 
-const npmExecPath = process.env.npm_execpath;
-const useNodeNpmCli =
-  typeof npmExecPath === "string" && npmExecPath.length > 0 && fs.existsSync(npmExecPath);
-const npmBin = process.platform === "win32" ? "npm.cmd" : "npm";
 const cwd = path.dirname(pkgPath);
 
 for (const script of plan) {
   process.stdout.write(`\n==> npm run ${script}\n`);
-  const res = useNodeNpmCli
-    ? spawnSync(process.execPath, [npmExecPath, "run", script], {
-        cwd,
-        stdio: "inherit",
-        shell: false,
-      })
-    : spawnSync(npmBin, ["run", script], {
-        cwd,
-        stdio: "inherit",
-        shell: false,
-      });
+  const res = runNpm(["run", script], cwd);
   if (res.error) {
     process.stderr.write(`Failed to execute npm run ${script}: ${res.error.message}\n`);
     process.exit(1);
