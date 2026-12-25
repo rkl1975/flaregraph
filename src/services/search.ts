@@ -11,7 +11,7 @@ import {
   GetEdgeSchema,
   SearchFactsSchema,
   SearchNodesSchema,
-} from "../schemas/graphiti";
+} from "../schemas/core";
 import {
   type HybridSearchDeps,
   type ScoredFact,

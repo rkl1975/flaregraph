@@ -5,7 +5,8 @@ import { insertApiKey } from "../../src/db/tenants";
 import { createApp } from "../../src/index";
 import { createJwksCache, verifyCloudflareAccessJwt } from "../../src/middleware/auth";
 import { redactText } from "../../src/observability/redact";
-import { AddMemorySchema, MAX_EPISODE_BODY_CHARS } from "../../src/schemas/graphiti";
+import { AddMemorySchema } from "../../src/schemas/core";
+import { MAX_EPISODE_BODY_CHARS } from "../../src/schemas/primitives";
 import {
   buildCommunitiesService,
   getStatusService,

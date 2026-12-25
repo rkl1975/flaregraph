@@ -1,7 +1,7 @@
 import { assertGroupAllowed, resolveReadableGroupIds } from "../auth/keys";
 import { type AuthContext, requireScope } from "../auth/scopes";
 import type { GroupRecord } from "../db/types";
-import { ListGroupsSchema, RegisterGroupSchema } from "../schemas/graphiti";
+import { ListGroupsSchema, RegisterGroupSchema } from "../schemas/core";
 import { parseInput, ServiceError } from "./errors";
 import { resolveServiceTenantId, type ServiceRuntimeDeps } from "./runtime";
 

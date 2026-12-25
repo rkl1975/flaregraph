@@ -1,4 +1,4 @@
-import { MAX_IDENTIFIER_UTF8_BYTES as MAX_IDENTIFIER_BYTES } from "../schemas/graphiti";
+import { MAX_IDENTIFIER_UTF8_BYTES as MAX_IDENTIFIER_BYTES } from "../schemas/primitives";
 
 export type Scope = "read" | "write" | "admin";
 

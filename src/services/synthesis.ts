@@ -7,7 +7,7 @@ import {
   BuildCommunitiesSchema,
   ListCommunitiesSchema,
   SummarizeSagaSchema,
-} from "../schemas/graphiti";
+} from "../schemas/synthesis";
 import type { IssueConfirmTokenResult } from "../security/confirm-token";
 import { parseInput } from "./errors";
 import {

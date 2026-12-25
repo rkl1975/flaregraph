@@ -1,7 +1,7 @@
 import { assertGroupAllowed, resolveReadableGroupIds } from "../auth/keys";
 import { type AuthContext, AuthError, requireScope } from "../auth/scopes";
 import { isFeatureFlagEnabled } from "../config/env";
-import { type ClearGraphInput, ClearGraphSchema, ReembedGraphSchema } from "../schemas/graphiti";
+import { type ClearGraphInput, ClearGraphSchema, ReembedGraphSchema } from "../schemas/synthesis";
 import type { IssueConfirmTokenResult } from "../security/confirm-token";
 import type { VectorDeleteRecord } from "../vector/client";
 import { parseInput } from "./errors";
