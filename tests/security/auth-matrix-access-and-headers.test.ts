@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { verifyCloudflareAccessJwt } from "../../src/auth/cloudflare-access";
 import { createApp } from "../../src/index";
-import { verifyCloudflareAccessJwt } from "../../src/middleware/auth";
 import { createLogger } from "../../src/observability/logger";
 import { redactObject, redactText } from "../../src/observability/redact";
 import {
