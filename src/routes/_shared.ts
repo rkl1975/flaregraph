@@ -153,10 +153,6 @@ export function parseBooleanQuery(raw: string | undefined, fieldName: string): b
   throw new AuthError(400, "invalid_input", `${fieldName} query parameter must be a boolean`);
 }
 
-function parseDryRunQuery(raw: string | undefined): boolean | undefined {
-  return parseBooleanQuery(raw, "dry_run");
-}
-
 export function parseOptionalIntQuery(raw: string | undefined): number | undefined {
   if (raw === undefined) {
     return undefined;
@@ -186,31 +182,20 @@ export async function extractDestructiveInput(
   options?: ExtractDestructiveInputOptions,
 ): Promise<Record<string, unknown>> {
   const body = await readOptionalJsonBody(c);
-  const queryDryRun = parseDryRunQuery(c.req.query("dry_run"));
+  const queryDryRun = parseBooleanQuery(c.req.query("dry_run"), "dry_run");
+  const queryTenantId = c.req.query("tenant_id");
   const bodyToken = typeof body.confirm_token === "string" ? body.confirm_token : undefined;
   const confirmToken = resolveConfirmTokenFromRequest(bodyToken, c.req.header("X-Confirm-Token"));
 
-  if (options?.queryOverridesBody) {
-    const bodyDryRun = typeof body.dry_run === "boolean" ? body.dry_run : undefined;
-    const tenantId =
-      c.req.query("tenant_id") ?? (typeof body.tenant_id === "string" ? body.tenant_id : undefined);
-
-    return {
-      ...extra,
-      ...(tenantId !== undefined ? { tenant_id: tenantId } : {}),
-      ...(queryDryRun !== undefined || bodyDryRun !== undefined
-        ? { dry_run: queryDryRun ?? bodyDryRun }
-        : {}),
-      ...(confirmToken !== undefined ? { confirm_token: confirmToken } : {}),
-    };
-  }
-
-  const queryTenantId = c.req.query("tenant_id");
   const input: Record<string, unknown> = {
     ...body,
     ...extra,
   };
-  if (queryTenantId !== undefined && input.tenant_id === undefined) {
+  if (options?.queryOverridesBody) {
+    if (queryTenantId !== undefined) {
+      input.tenant_id = queryTenantId;
+    }
+  } else if (queryTenantId !== undefined && input.tenant_id === undefined) {
     input.tenant_id = queryTenantId;
   }
   if (queryDryRun !== undefined) {

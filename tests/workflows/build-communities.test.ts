@@ -10,6 +10,7 @@ import {
   COMMUNITY_SUMMARIZE_BATCH_SIZE,
   runBuildCommunitiesPipeline,
 } from "../../src/workflows/build-communities-pipeline";
+import { executeSummarizeCommunityBatchStep } from "../../src/workflows/build-communities-steps";
 import {
   createMockAIProviders,
   createMockEmbeddingProvider,
@@ -617,5 +618,104 @@ describe("src/workflows/build-communities: BuildCommunitiesWorkflow & runBuildCo
       code: "malformed_structured_output",
       provider: "mock",
     });
+  });
+
+  it("upserts community vectors BEFORE updating D1 and rejects mismatched embedding vector counts without mutating D1", async () => {
+    await seedEntity({
+      tenantId: "tenant-m4-comm",
+      uuid: "ent-ord-1",
+      groupId: "g-order",
+      name: "Ordered Node",
+      summary: "Used to assert upsert-before-update ordering",
+    });
+    const commUuid = "55555555-5555-4555-8555-555555555555";
+    await testEnv.DB.prepare(
+      `INSERT INTO communities (
+        tenant_id, uuid, group_id, name, summary, member_entity_uuids, text_sha256, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(
+        "tenant-m4-comm",
+        commUuid,
+        "g-order",
+        "Initial Name",
+        "",
+        '["ent-ord-1","ent-ord-1","",null]',
+        "",
+        BASE_ISO,
+        BASE_ISO,
+      )
+      .run();
+
+    const mockVec = new MockVectorize();
+    const vectorize = new TenantVectorizeClient(mockVec);
+
+    // Mismatched vector count MUST throw before touching D1 or Vectorize
+    const badEmbedding = createMockEmbeddingProvider({
+      embed: () => [],
+    });
+    await expect(
+      executeSummarizeCommunityBatchStep(
+        {
+          db: testEnv.DB,
+          vectorize,
+          extraction: makeMockExtraction(),
+          embedding: badEmbedding,
+        },
+        { tenantId: "tenant-m4-comm", groupId: "g-order" },
+        [commUuid],
+        () => new Date("2026-12-06T12:00:00.000Z"),
+      ),
+    ).rejects.toThrow("Embedding provider returned 0 vectors for 1 communities");
+
+    const unchanged = await testEnv.DB.prepare(
+      "SELECT name, summary FROM communities WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind("tenant-m4-comm", commUuid)
+      .first<{ name: string; summary: string }>();
+    expect(unchanged).toEqual({ name: "Initial Name", summary: "" });
+
+    // Valid embedding: assert vectorize.upsertRecords executes BEFORE D1 UPDATE communities
+    const events: string[] = [];
+    const origUpsert = vectorize.upsertRecords.bind(vectorize);
+    vi.spyOn(vectorize, "upsertRecords").mockImplementation(async (tenantId, groupId, records) => {
+      events.push("vectorize.upsertRecords");
+      const current = await testEnv.DB.prepare(
+        "SELECT name FROM communities WHERE tenant_id = ? AND uuid = ?",
+      )
+        .bind(tenantId, commUuid)
+        .first<{ name: string }>();
+      expect(current?.name).toBe("Initial Name");
+      return origUpsert(tenantId, groupId, records);
+    });
+
+    const origBatch = testEnv.DB.batch.bind(testEnv.DB);
+    const dbProxy = new Proxy(testEnv.DB, {
+      get(target, prop, receiver) {
+        if (prop === "batch") {
+          return async (statements: D1PreparedStatement[]) => {
+            events.push("d1.update_communities");
+            return origBatch(statements);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+
+    const res = await executeSummarizeCommunityBatchStep(
+      {
+        db: dbProxy,
+        vectorize,
+        extraction: makeMockExtraction(),
+        embedding: makeMockEmbedding(),
+      },
+      { tenantId: "tenant-m4-comm", groupId: "g-order" },
+      [commUuid],
+      () => new Date("2026-12-06T12:00:00.000Z"),
+    );
+
+    expect(res).toEqual({ updatedCount: 1 });
+    expect(events).toEqual(["vectorize.upsertRecords", "d1.update_communities"]);
   });
 });

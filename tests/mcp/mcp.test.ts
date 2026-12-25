@@ -878,4 +878,44 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
     expect(errText).not.toContain("sk-secret-12345");
     expect(errText).not.toContain("fg_0123456789abcdef_");
   });
+
+  it("rejects clear_graph with empty group_ids: [] and handles depsFactory errors via createServiceRouter", async () => {
+    const emptyGroupIds = await callMcpTool<{ error: string }>(harness, adminKey, "clear_graph", {
+      group_ids: [],
+      dry_run: true,
+    });
+    expect(emptyGroupIds.raw.isError).toBe(true);
+    expect(emptyGroupIds.data.error).toBe("validation_error");
+
+    const failingApp = new Hono<HonoAppEnv>();
+    failingApp.use("/mcp", securityHeadersMiddleware());
+    failingApp.use("/mcp", authMiddleware({ nowMs: () => DEFAULT_TEST_NOW_MS }));
+    failingApp.route(
+      "/",
+      createMcpRoutes({
+        depsFactory: () => {
+          throw new Error("depsFactory exploded");
+        },
+      }),
+    );
+    const res = await failingApp.fetch(
+      new Request("https://graphiti.test/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${writeKey}`,
+          Accept: MCP_ACCEPT_HEADER,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 99,
+          method: "tools/list",
+        }),
+      }),
+      harness.env,
+    );
+    expect(res.status).toBe(500);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toBe("internal_error");
+  });
 });

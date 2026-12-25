@@ -9,7 +9,7 @@ import {
 export const ClearGraphSchema = z.object({
   tenant_id: TenantIdSchema.optional(),
   group_id: GroupIdSchema.optional(),
-  group_ids: z.array(GroupIdSchema).max(MAX_SEARCH_LIMIT).optional(),
+  group_ids: z.array(GroupIdSchema).min(1).max(MAX_SEARCH_LIMIT).optional(),
   dry_run: z.boolean().optional(),
   confirm_token: NonEmptyStringSchema.optional(),
 });

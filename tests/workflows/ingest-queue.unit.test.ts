@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { AuthError } from "../../src/auth/types";
 import type { AppEnv } from "../../src/types/env";
 import type { AddEpisodeParams } from "../../src/types/workflows";
+import * as ingestQueueModule from "../../src/workflows/ingest-queue";
 import {
   CLOUDFLARE_QUEUE_MESSAGE_MAX_BYTES,
   computeRetryDelaySeconds,
@@ -385,5 +386,66 @@ describe("src/workflows/ingest-queue (pure Node): queue math, partitioning, and 
       rejected: 0,
       retried: 1,
     });
+  });
+
+  it("acks messages missing tenantId or groupId without touching D1 or Workflows and keeps retry constants internal", async () => {
+    const exportedKeys = new Set(Object.keys(ingestQueueModule));
+    expect(exportedKeys.has("QUEUE_RETRY_BASE_DELAY_SECONDS")).toBe(false);
+    expect(exportedKeys.has("QUEUE_RETRY_MAX_DELAY_SECONDS")).toBe(false);
+    expect(exportedKeys.has("QUEUE_RETRY_JITTER_RATIO")).toBe(false);
+
+    let dbPrepareCalls = 0;
+    const addEpisode = createStubAddEpisodeWorkflow();
+    const consumerEnv = {
+      DB: {
+        prepare() {
+          dbPrepareCalls += 1;
+          throw new Error("DB.prepare must not be called for invalid messages");
+        },
+      } as unknown as D1Database,
+      ADD_EPISODE_WORKFLOW: addEpisode.workflow,
+    } as unknown as AppEnv;
+
+    const invalidCases = [
+      { id: "m-empty-tenant", body: makeQueueParams({ tenantId: "" }) },
+      { id: "m-ws-tenant", body: makeQueueParams({ tenantId: "   " }) },
+      { id: "m-empty-group", body: makeQueueParams({ groupId: "" }) },
+      { id: "m-ws-group", body: makeQueueParams({ groupId: "  " }) },
+      {
+        id: "m-missing-tenant",
+        body: makeQueueParams({ tenantId: undefined as unknown as string }),
+      },
+      {
+        id: "m-missing-group",
+        body: makeQueueParams({ groupId: undefined as unknown as string }),
+      },
+    ];
+    const acked: string[] = [];
+    const batch = {
+      queue: "flaregraph-ingest",
+      messages: invalidCases.map(({ id, body }) => ({
+        id,
+        attempts: 1,
+        body,
+        ack() {
+          acked.push(id);
+        },
+        retry() {
+          throw new Error(`Should not retry invalid message ${id}`);
+        },
+      })),
+    } as unknown as MessageBatch<AddEpisodeParams>;
+
+    const summary = await handleIngestQueueBatch(batch, consumerEnv);
+    expect(summary).toEqual({
+      total: invalidCases.length,
+      acked: invalidCases.length,
+      deduplicated: 0,
+      rejected: 0,
+      retried: 0,
+    });
+    expect(acked).toEqual(invalidCases.map((c) => c.id));
+    expect(dbPrepareCalls).toBe(0);
+    expect(addEpisode.calls).toHaveLength(0);
   });
 });

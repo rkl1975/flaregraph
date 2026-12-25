@@ -294,4 +294,68 @@ describe("src/workflows/reembed-graph: feature-flagged bulk re-embedding Workflo
     );
     expect(prepareSpy).not.toHaveBeenCalled();
   });
+
+  it("supports camelCase aliases and delegates CONFIRM_TOKEN_SECRET enforcement to runConfirmTokenGate", async () => {
+    await seedTenant(testEnv.DB, { id: "t-reembed", name: "Reembed Tenant" });
+    const wfCreate = vi.fn(async () => ({ id: "reembed-wf-camel" }));
+    const auth = makeApiKeyAuth({
+      tenantId: "t-reembed",
+      keyId: "k-admin",
+      scopes: ["read", "write", "admin"],
+      allowedGroupIds: null,
+    });
+
+    const missingSecretDeps = resolveServiceDeps(
+      {
+        ...testEnv,
+        CONFIRM_TOKEN_SECRET: "",
+        FEATURE_BULK_REEMBED: "true",
+        REEMBED_GRAPH_WORKFLOW: { create: wfCreate } as unknown as Workflow<ReembedGraphParams>,
+      },
+      {
+        db: testEnv.DB,
+        vectorize: new TenantVectorizeClient(new MockVectorize()),
+      },
+    );
+    await expect(
+      reembedGraphService(missingSecretDeps, auth, { groupId: "main", dryRun: true }),
+    ).rejects.toMatchObject({
+      status: 503,
+      code: "server_misconfigured",
+      message: "CONFIRM_TOKEN_SECRET is not configured",
+    });
+
+    const deps = resolveServiceDeps(
+      {
+        ...testEnv,
+        CONFIRM_TOKEN_SECRET: "test-confirm-secret",
+        FEATURE_BULK_REEMBED: "true",
+        REEMBED_GRAPH_WORKFLOW: { create: wfCreate } as unknown as Workflow<ReembedGraphParams>,
+      },
+      {
+        db: testEnv.DB,
+        vectorize: new TenantVectorizeClient(new MockVectorize()),
+      },
+    );
+    const dryRun = await reembedGraphService(deps, auth, {
+      tenantId: "t-reembed",
+      groupId: "main",
+      dryRun: true,
+    });
+    expect("confirm_token" in dryRun).toBe(true);
+    if (!("confirm_token" in dryRun)) throw new Error("Expected confirm_token");
+
+    const queued = await reembedGraphService(deps, auth, {
+      tenantId: "t-reembed",
+      groupId: "main",
+      confirmToken: dryRun.confirm_token,
+    });
+    expect(queued).toEqual({
+      workflow_id: "reembed-wf-camel",
+      tenant_id: "t-reembed",
+      group_id: "main",
+      status: "queued",
+    });
+    expect(wfCreate).toHaveBeenCalledTimes(1);
+  });
 });
