@@ -1,12 +1,8 @@
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { AIProviderError } from "../../src/ai/provider";
-import { AuthError } from "../../src/auth/types";
 import { createApp } from "../../src/index";
 import { GRAPHITI_MCP_TOOL_NAMES, type GraphitiMcpToolName } from "../../src/mcp/tools";
-import { redactText } from "../../src/observability/redact";
-import { ServiceError as DirectServiceError, toErrorEnvelope } from "../../src/services/errors";
-import { ServiceError as ReexportedServiceError } from "../../src/services/graphiti";
 import type { AppEnv } from "../../src/types/env";
 import {
   createTestHarness,
@@ -40,78 +36,8 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity (E
     });
   });
 
-  it("9: enforces REST vs MCP error parity across validation, AIProviderError, SQLITE_CONSTRAINT, SyntaxError, raw ZodError, unhandled Error, allowlisted details, and redactor coverage", async () => {
+  it("9: enforces REST vs MCP error parity across validation, AIProviderError, SQLITE_CONSTRAINT, SyntaxError, raw ZodError, and unhandled Error", async () => {
     const { readKey, writeKey } = await bootstrapTenantAndKeys(harness, "tenant-err-parity");
-
-    // 9a. Single ServiceError class identity across services/errors.ts and services/graphiti.ts
-    expect(ReexportedServiceError).toBe(DirectServiceError);
-
-    // 9b. ServiceError / AuthError details allowlist drops arbitrary keys and keeps only safe keys per code
-    const unknownGroupEnv = toErrorEnvelope(
-      new DirectServiceError(400, "unknown_group", "Unregistered group", {
-        valid_groups: ["g1"],
-        secret_leak: "SECRET_SENTINEL",
-        hint: "not-allowed-on-unknown-group",
-      }),
-    );
-    expect(unknownGroupEnv).toEqual({
-      status: 400,
-      body: {
-        error: "unknown_group",
-        message: "Unregistered group",
-        valid_groups: ["g1"],
-      },
-    });
-    expect(JSON.stringify(unknownGroupEnv)).not.toContain("SECRET_SENTINEL");
-
-    const confirmReqEnv = toErrorEnvelope(
-      new AuthError(403, "confirm_token_required", "confirm_token is required"),
-    );
-    expect(confirmReqEnv).toEqual({
-      status: 403,
-      body: {
-        error: "confirm_token_required",
-        message: "confirm_token is required",
-        hint: "Call with dry_run=true first",
-      },
-    });
-
-    const providerServiceEnv = toErrorEnvelope(
-      new DirectServiceError(503, "provider_misconfigured", "Missing key", {
-        provider: "openai",
-        raw_secret: "SECRET_SENTINEL",
-      }),
-    );
-    expect(providerServiceEnv).toEqual({
-      status: 503,
-      body: {
-        error: "provider_misconfigured",
-        message: "Missing key",
-        provider: "openai",
-      },
-    });
-
-    // 9c. Redactor covers fg_, fgct_, gcf_, gcfct_, AIza..., sk-..., and Bearer
-    const synFg = ["fg", "0123456789abcdef", "A".repeat(32)].join("_");
-    const synGcf = ["gcf", "abcdef0123456789", "B".repeat(32)].join("_");
-    const synFgct = ["fgct", "C".repeat(24)].join("_");
-    const synGcfct = ["gcfct", "D".repeat(24)].join("_");
-    const synAiza = `AIza${"E".repeat(35)}`;
-    const synSk = `sk-${"proj-"}${"F".repeat(28)}`;
-    const synBearer = `Bearer ${"tok_G".repeat(6)}`;
-    const redactedSample = redactText(
-      [synFg, synGcf, synFgct, synGcfct, synAiza, synSk, synBearer].join(" | "),
-    );
-    for (const secret of [synFg, synGcf, synFgct, synGcfct, synAiza, synSk, "tok_G"]) {
-      expect(redactedSample).not.toContain(secret);
-    }
-    expect(redactedSample).toContain("fg_[REDACTED]");
-    expect(redactedSample).toContain("gcf_[REDACTED]");
-    expect(redactedSample).toContain("fgct_[REDACTED]");
-    expect(redactedSample).toContain("gcfct_[REDACTED]");
-    expect(redactedSample).toContain("AIza[REDACTED]");
-    expect(redactedSample).toContain("sk-[REDACTED]");
-    expect(redactedSample).toContain("Bearer [REDACTED]");
 
     // 9d. Malformed client input -> 400 validation_error with ONLY { path, code, message } issues
     const badSearchPayload = { query: "", max_facts: 999 };

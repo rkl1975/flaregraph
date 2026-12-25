@@ -1,0 +1,160 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createLogger } from "../../src/observability/logger";
+import { redactObject, redactText } from "../../src/observability/redact";
+
+describe("src/observability: secret redaction & structured logger", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("redacts Google AIza and OpenAI sk- API keys in redactText()", () => {
+    const syntheticGoogle = ["AIza", "A".repeat(35)].join("");
+    const syntheticOpenAi = ["sk", "proj", "B".repeat(28)].join("-");
+    const redacted = redactText(`Upstream failed with ${syntheticGoogle} and ${syntheticOpenAi}`);
+    expect(redacted).not.toContain(syntheticGoogle);
+    expect(redacted).not.toContain(syntheticOpenAi);
+    expect(redacted).toContain("AIza[REDACTED]");
+    expect(redacted).toContain("sk-[REDACTED]");
+  });
+
+  it("redacts fg_, fgct_, gcf_, gcfct_, AIza, sk-, and Bearer tokens in redactText()", () => {
+    const synFg = ["fg", "0123456789abcdef", "A".repeat(32)].join("_");
+    const synGcf = ["gcf", "abcdef0123456789", "B".repeat(32)].join("_");
+    const synFgct = ["fgct", "C".repeat(24)].join("_");
+    const synGcfct = ["gcfct", "D".repeat(24)].join("_");
+    const synAiza = ["AIza", "E".repeat(35)].join("");
+    const synSk = ["sk", "proj", "F".repeat(28)].join("-");
+    const synTokFrag = ["tok", "G"].join("_");
+    const synBearer = `Bearer ${synTokFrag.repeat(6)}`;
+    const redactedSample = redactText(
+      [synFg, synGcf, synFgct, synGcfct, synAiza, synSk, synBearer].join(" | "),
+    );
+    for (const secret of [synFg, synGcf, synFgct, synGcfct, synAiza, synSk, synTokFrag]) {
+      expect(redactedSample).not.toContain(secret);
+    }
+    expect(redactedSample).toContain("fg_[REDACTED]");
+    expect(redactedSample).toContain("gcf_[REDACTED]");
+    expect(redactedSample).toContain("fgct_[REDACTED]");
+    expect(redactedSample).toContain("gcfct_[REDACTED]");
+    expect(redactedSample).toContain("AIza[REDACTED]");
+    expect(redactedSample).toContain("sk-[REDACTED]");
+    expect(redactedSample).toContain("Bearer [REDACTED]");
+  });
+
+  it("strips all secret fields and tokens in redactText, redactObject, and createLogger while preserving keyId", () => {
+    const sampleKeyId = "0123456789abcdef";
+    const sampleFgKey = ["fg", sampleKeyId, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklm01234"].join(
+      "_",
+    );
+    const sampleConfirmToken = ["gcfct", "eyJlIjoxNzk2NjAwNjAwMDAwfQ"].join("_");
+    const sampleJwt = ["eyJhbGciOiJSUzI1NiJ9", "eyJzdWIiOiJ1c2VyIn0", "signature"].join(".");
+    const dummyGoogleKey = ["AIza", "SyDummySecretValue"].join("");
+    const cfAccessVal = ["cf", "sec", "value"].join("-");
+    const cookieVal = ["sess", "abc123"].join("=");
+    const openaiVal = ["oai", "sec", "123"].join("-");
+    const geminiVal = ["gem", "sec", "456"].join("-");
+    const queryVal = ["qry", "sec", "val"].join("-");
+
+    const rawText = [
+      `Authorization: Bearer ${sampleFgKey}`,
+      `CF-Access-Client-Secret=${cfAccessVal}`,
+      `Cf-Access-Jwt-Assertion=${sampleJwt}`,
+      `Cookie: ${cookieVal}; csrf=xyz`,
+      `x-api-key: ${openaiVal}`,
+      `x-goog-api-key: ${geminiVal}`,
+      `confirm_token=${sampleConfirmToken}`,
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${dummyGoogleKey}`,
+      `inline token ${sampleFgKey}`,
+      `keyId=${sampleKeyId}`,
+    ].join(" | ");
+
+    const redactedText = redactText(rawText);
+    expect(redactedText).not.toContain(sampleFgKey);
+    expect(redactedText).not.toContain(cfAccessVal);
+    expect(redactedText).not.toContain(sampleJwt);
+    expect(redactedText).not.toContain(cookieVal);
+    expect(redactedText).not.toContain(openaiVal);
+    expect(redactedText).not.toContain(geminiVal);
+    expect(redactedText).not.toContain(sampleConfirmToken);
+    expect(redactedText).not.toContain(dummyGoogleKey);
+    expect(redactedText).toContain("[REDACTED]");
+    expect(redactedText).toContain(`keyId=${sampleKeyId}`);
+
+    const redactedObj = redactObject({
+      keyId: sampleKeyId,
+      tenantId: "tenant-1",
+      headers: {
+        Authorization: `Bearer ${sampleFgKey}`,
+        "CF-Access-Client-Secret": cfAccessVal,
+        "Cf-Access-Jwt-Assertion": sampleJwt,
+        Cookie: cookieVal,
+        "x-api-key": openaiVal,
+        "x-goog-api-key": geminiVal,
+      },
+      body: {
+        confirm_token: sampleConfirmToken,
+        endpoint: `https://api.example.test/embed?key=${queryVal}`,
+      },
+      nestedError: new Error(`Failed with ${sampleFgKey}`),
+    });
+
+    expect(redactedObj.keyId).toBe(sampleKeyId);
+    expect(redactedObj.tenantId).toBe("tenant-1");
+    expect(redactedObj.headers.Authorization).toBe("[REDACTED]");
+    expect(redactedObj.headers["CF-Access-Client-Secret"]).toBe("[REDACTED]");
+    expect(redactedObj.headers["Cf-Access-Jwt-Assertion"]).toBe("[REDACTED]");
+    expect(redactedObj.headers.Cookie).toBe("[REDACTED]");
+    expect(redactedObj.headers["x-api-key"]).toBe("[REDACTED]");
+    expect(redactedObj.headers["x-goog-api-key"]).toBe("[REDACTED]");
+    expect(redactedObj.body.confirm_token).toBe("[REDACTED]");
+    expect(redactedObj.body.endpoint).toBe("https://api.example.test/embed?key=[REDACTED]");
+    expect((redactedObj.nestedError as unknown as { message: string }).message).not.toContain(
+      sampleFgKey,
+    );
+
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const logger = createLogger({ keyId: sampleKeyId, tenantId: "tenant-1" });
+    logger.info(`Auth check with ${sampleFgKey}`, {
+      Authorization: `Bearer ${sampleFgKey}`,
+      confirm_token: sampleConfirmToken,
+      "x-goog-api-key": geminiVal,
+    });
+    logger.error("Failed request", {
+      "CF-Access-Client-Secret": cfAccessVal,
+      "Cf-Access-Jwt-Assertion": sampleJwt,
+      Cookie: cookieVal,
+      "x-api-key": openaiVal,
+      url: `https://example.test/?key=${queryVal}`,
+    });
+
+    expect(logSpy).toHaveBeenCalledTimes(1);
+    expect(errSpy).toHaveBeenCalledTimes(1);
+
+    const infoLine = logSpy.mock.calls[0]?.[0] as string;
+    const errLine = errSpy.mock.calls[0]?.[0] as string;
+
+    const parsedInfo = JSON.parse(infoLine) as Record<string, unknown>;
+    expect(parsedInfo.keyId).toBe(sampleKeyId);
+    expect(parsedInfo.Authorization).toBe("[REDACTED]");
+    expect(parsedInfo.confirm_token).toBe("[REDACTED]");
+    expect(parsedInfo["x-goog-api-key"]).toBe("[REDACTED]");
+    expect(infoLine).not.toContain(sampleFgKey);
+    expect(infoLine).not.toContain(sampleConfirmToken);
+    expect(infoLine).not.toContain(geminiVal);
+
+    const parsedErr = JSON.parse(errLine) as Record<string, unknown>;
+    expect(parsedErr.keyId).toBe(sampleKeyId);
+    expect(parsedErr["CF-Access-Client-Secret"]).toBe("[REDACTED]");
+    expect(parsedErr["Cf-Access-Jwt-Assertion"]).toBe("[REDACTED]");
+    expect(parsedErr.Cookie).toBe("[REDACTED]");
+    expect(parsedErr["x-api-key"]).toBe("[REDACTED]");
+    expect(parsedErr.url).toBe("https://example.test/?key=[REDACTED]");
+    expect(errLine).not.toContain(cfAccessVal);
+    expect(errLine).not.toContain(sampleJwt);
+    expect(errLine).not.toContain(cookieVal);
+    expect(errLine).not.toContain(openaiVal);
+    expect(errLine).not.toContain(queryVal);
+  });
+});
