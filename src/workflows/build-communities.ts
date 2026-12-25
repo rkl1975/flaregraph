@@ -3,14 +3,13 @@ import { z } from "zod";
 import type { EmbeddingProvider } from "../ai/embeddings";
 import type { ExtractionProvider } from "../ai/extraction";
 import { type AIProviderBundle, resolveAIProviders } from "../ai/provider";
-import { assertUtf8MaxBytes, MAX_IDENTIFIER_BYTES, sha256Hex } from "../auth/keys";
+import { AuthError, assertUtf8MaxBytes, MAX_IDENTIFIER_BYTES, sha256Hex } from "../auth/keys";
 import { chunkArray, D1_MAX_IN_PARAMS, runD1Batches } from "../db/batch";
 import { getTenantById, type TenantRecord } from "../db/tenants";
 import { createLogger } from "../observability/logger";
 import type { AppEnv } from "../types/env";
 import type { BuildCommunitiesParams, WorkflowStepLike } from "../types/workflows";
 import { TenantVectorizeClient } from "../vector/client";
-import { getSharedMockVectorize, resolveVectorizeBinding } from "../vector/mock";
 
 export const COMMUNITY_SUMMARIZE_BATCH_SIZE = 5;
 export const LABEL_PROPAGATION_MAX_ITERATIONS = 20;
@@ -599,17 +598,16 @@ export class BuildCommunitiesWorkflow extends WorkflowEntrypoint<AppEnv, BuildCo
     });
     logger.info("build_communities_workflow_started", {});
 
-    if (!this.env.VECTORIZE && !this.env.TEST_MIGRATIONS) {
-      throw new Error("VECTORIZE binding is not configured");
+    if (!this.env.DB) {
+      throw new AuthError(503, "server_misconfigured", "DB binding is not configured");
+    }
+    if (!this.env.VECTORIZE) {
+      throw new AuthError(503, "server_misconfigured", "VECTORIZE binding is not configured");
     }
 
     const tenant = await getTenantById(this.env.DB, params.tenantId);
     const providers = this.resolveProviders(tenant);
-    const vectorizeBinding = resolveVectorizeBinding({
-      binding: this.env.VECTORIZE,
-      fallbackMock: getSharedMockVectorize(),
-    });
-    const vectorize = new TenantVectorizeClient(vectorizeBinding);
+    const vectorize = new TenantVectorizeClient(this.env.VECTORIZE);
 
     const result = await runBuildCommunitiesPipeline(
       {

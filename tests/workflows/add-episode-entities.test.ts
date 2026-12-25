@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { AuthError } from "../../src/auth/keys";
 import { listIngestionDlq } from "../../src/db/dlq";
 import { ensureTenantExists, revokeApiKey } from "../../src/db/tenants";
 import {
@@ -11,7 +12,7 @@ import {
 import type { AppEnv } from "../../src/types/env";
 import type { AddEpisodeParams } from "../../src/types/workflows";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
-import { runAddEpisodePipeline } from "../../src/workflows/add-episode";
+import { AddEpisodeWorkflow, runAddEpisodePipeline } from "../../src/workflows/add-episode";
 import { mintTestKey } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables } from "../helpers/db";
 import { MockVectorize } from "../helpers/mock-vectorize";
@@ -1066,5 +1067,65 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
 
     // Terminal auth rejections MUST NOT pollute ingestion_dlq
     expect(await listIngestionDlq(testEnv.DB, "tenant-a")).toHaveLength(0);
+  });
+
+  it("fails closed with AuthError(503, server_misconfigured) when DB or VECTORIZE is missing even with TEST_MIGRATIONS", async () => {
+    const { step } = createRecordingStep();
+    const payload: AddEpisodeParams = {
+      tenantId: "tenant-a",
+      groupId: "main",
+      episodeUuid: "dddd0000-0000-4000-8000-000000000001",
+      name: "Missing binding test",
+      source: "text",
+      content: "Should fail closed.",
+      referenceTime: WORKFLOW_TEST_NOW_ISO,
+    };
+    const event = {
+      payload,
+      timestamp: new Date(WORKFLOW_TEST_NOW_ISO),
+      instanceId: "add-ep-missing-binding",
+      workflowName: "add-episode-workflow",
+    };
+
+    expect(testEnv.TEST_MIGRATIONS).toBeDefined();
+
+    const missingDbWorkflow = Object.assign(
+      Object.create(AddEpisodeWorkflow.prototype) as AddEpisodeWorkflow,
+      {
+        env: {
+          ...testEnv,
+          DB: undefined as unknown as D1Database,
+          VECTORIZE: new MockVectorize(),
+        } as unknown as AppEnv,
+      },
+    );
+    await expect(
+      missingDbWorkflow.run(event, step as unknown as import("cloudflare:workers").WorkflowStep),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof AuthError &&
+        error.status === 503 &&
+        error.code === "server_misconfigured" &&
+        error.message === "DB binding is not configured",
+    );
+
+    const missingVecWorkflow = Object.assign(
+      Object.create(AddEpisodeWorkflow.prototype) as AddEpisodeWorkflow,
+      {
+        env: {
+          ...testEnv,
+          VECTORIZE: undefined as unknown as VectorizeIndex,
+        } as unknown as AppEnv,
+      },
+    );
+    await expect(
+      missingVecWorkflow.run(event, step as unknown as import("cloudflare:workers").WorkflowStep),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof AuthError &&
+        error.status === 503 &&
+        error.code === "server_misconfigured" &&
+        error.message === "VECTORIZE binding is not configured",
+    );
   });
 });

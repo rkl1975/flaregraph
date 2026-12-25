@@ -25,7 +25,6 @@ import { ServiceError } from "../services/errors";
 import type { AppEnv } from "../types/env";
 import type { AddEpisodeParams, WorkflowStepLike } from "../types/workflows";
 import { TenantVectorizeClient } from "../vector/client";
-import { getSharedMockVectorize, resolveVectorizeBinding } from "../vector/mock";
 
 export const ADD_EPISODE_NOISE_CONFIDENCE_THRESHOLD = 0.85;
 
@@ -190,20 +189,14 @@ export async function runAddEpisodePipeline(
 
   const db = deps?.db ?? env.DB;
   if (!db) {
-    throw new Error("DB binding is not configured");
+    throw new AuthError(503, "server_misconfigured", "DB binding is not configured");
   }
 
-  if (!deps?.vectorize && !env.VECTORIZE && !env.TEST_MIGRATIONS) {
-    throw new Error("VECTORIZE binding is not configured");
-  }
   const vectorize =
-    deps?.vectorize ??
-    new TenantVectorizeClient(
-      resolveVectorizeBinding({
-        binding: env.VECTORIZE,
-        fallbackMock: getSharedMockVectorize(),
-      }),
-    );
+    deps?.vectorize ?? (env.VECTORIZE ? new TenantVectorizeClient(env.VECTORIZE) : undefined);
+  if (!vectorize) {
+    throw new AuthError(503, "server_misconfigured", "VECTORIZE binding is not configured");
+  }
 
   const now = deps?.now ?? (() => new Date().toISOString());
   const workflowId =

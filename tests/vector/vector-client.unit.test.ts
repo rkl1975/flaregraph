@@ -2,12 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { AuthError } from "../../src/auth/keys";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
 import { VECTOR_DIMENSIONS } from "../../src/vector/constants";
-import {
-  MockVectorize,
-  makeApiKeyAuth,
-  makeBasisVector,
-  resolveVectorizeBinding,
-} from "../helpers/pure";
+import { MockVectorize, makeApiKeyAuth, makeBasisVector } from "../helpers/pure";
 
 describe("src/vector/client: toVectorId", () => {
   it("builds a deterministic 51-byte ASCII ID for canonical lowercase UUIDs", async () => {
@@ -616,18 +611,7 @@ describe("src/vector/client: TenantVectorizeClient", () => {
   });
 });
 
-describe("src/vector/mock: resolveVectorizeBinding (pure)", () => {
-  it("uses mock directly when useMock is true or binding is missing with fallbackMock", async () => {
-    const mock = new MockVectorize();
-    const resolved = resolveVectorizeBinding({ useMock: true, fallbackMock: mock });
-    expect(resolved).toBe(mock);
-
-    const noBinding = resolveVectorizeBinding({ fallbackMock: mock });
-    expect(noBinding).toBe(mock);
-
-    expect(() => resolveVectorizeBinding({})).toThrow(/not configured/);
-  });
-
+describe("src/vector/client: v2 mutationId responses", () => {
   it("handles Vectorize v2 { mutationId } responses without mutation.ids on upsert and delete", async () => {
     const v2Stub = {
       async upsert() {

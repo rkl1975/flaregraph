@@ -16,7 +16,7 @@ Ensure you have:
 - **OpenSSL** (`openssl rand`) for generating cryptographically random secrets
 - A **Cloudflare Workers Paid ($5/month)** account authenticated with Wrangler (`npx wrangler login`)
 
-Install dependencies and run the offline verification suite before touching cloud resources:
+Install dependencies and run the offline verification suite (`npm run verify` or `npm test`) before touching cloud resources:
 
 ```bash
 npm ci
@@ -42,7 +42,7 @@ Paste **all** environment-specific values exclusively into `wrangler.local.jsonc
 - Custom domain `"routes"` entries (`custom_domain: true`)
 - Cloudflare Access `"CF_ACCESS_ENABLED"`, `"CF_ACCESS_TEAM_DOMAIN"`, and `"CF_ACCESS_AUD"`
 
-Every provisioning, migration, secret, local dev, and deploy command below targets `-c wrangler.local.jsonc` (or the `npm run dev:local` / `npm run deploy:local` convenience scripts).
+Every provisioning, migration, secret, and deploy command below targets `-c wrangler.local.jsonc` (or `npm run deploy:local`). For offline verification, use `npm run verify` / `npm test`; see Pass 2 step 1.5 before using `npm run dev:local`.
 
 ### 3. Generate Required Platform Secrets
 
@@ -148,14 +148,15 @@ npx wrangler secret put GEMINI_API_KEY -c wrangler.local.jsonc
 
 Because `wrangler.local.jsonc` defines `env.staging` alongside the top-level production configuration, pass `--env=""` to explicitly target the top-level production environment and suppress Wrangler's multi-environment warning (the `dev:local` and `deploy:local` scripts include this flag automatically).
 
-Run locally against `wrangler.local.jsonc`:
+> **Safety warning for `wrangler dev`:** Offline verification uses `npm run verify` / `npm test`. Because `npm run dev:local` passes `--env=""` (targeting production `flaregraph-vec`), interactive remote `wrangler dev` MUST target `--env staging` (`flaregraph-vec-staging`) or a dedicated dev index, never `--env=""` production `flaregraph-vec`.
+
+Run interactive remote dev against staging:
 
 ```bash
-npm run dev:local
-# Equivalent: npx wrangler dev -c wrangler.local.jsonc --env=""
+npx wrangler dev -c wrangler.local.jsonc --env staging
 ```
 
-Deploy production:
+Deploy production (`--env=""` explicitly targets top-level production):
 
 ```bash
 npm run deploy:local
