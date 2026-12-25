@@ -1,0 +1,210 @@
+import { AuthError } from "../auth/types";
+import type { EdgeRecord, EntityRecord } from "../db/types";
+import { canonicalJson } from "../lib/canonical-json";
+import { computeEntityTextSha256, normalizeEntityName, parseLabelsJson } from "./text";
+
+export interface TripletEntityInput {
+  uuid?: string;
+  name: string;
+  labels?: string[];
+  summary?: string;
+  attributes?: Record<string, unknown> | null;
+}
+
+export interface TripletEdgeInput {
+  uuid?: string;
+  name: string;
+  fact: string;
+  valid_at?: string | null;
+  invalid_at?: string | null;
+  expired_at?: string | null;
+  attributes?: Record<string, unknown> | null;
+}
+
+export interface AddTripletInput {
+  tenantId?: string;
+  groupId?: string;
+  sourceEntity: TripletEntityInput;
+  targetEntity: TripletEntityInput;
+  edge: TripletEdgeInput;
+}
+
+export interface ResolvedEntityDraft {
+  uuid: string;
+  name: string;
+  normalizedName: string;
+  labels: string[];
+  labelsJson: string;
+  summary: string;
+  text: string;
+  textSha256: string;
+  attributesJson: string | null;
+  createdAt: string;
+  updatedAt: string;
+  created: boolean;
+  needsEmbed: boolean;
+  existing: EntityRecord | null;
+}
+
+export function assertNonEmptyTrimmedString(value: unknown, field: string): string {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new AuthError(400, "invalid_input", `${field} must be a non-empty string`);
+  }
+  return value.trim();
+}
+
+export function assertOptionalId(value: unknown, field: string): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new AuthError(400, "invalid_input", `${field} must be a non-empty string when provided`);
+  }
+  return value.trim();
+}
+
+export function assertOptionalNullableTimestamp(
+  value: unknown,
+  field: string,
+): string | null | undefined {
+  if (value === undefined || value === null) {
+    return value;
+  }
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new AuthError(400, "invalid_input", `${field} must be a non-empty string or null`);
+  }
+  return value.trim();
+}
+
+export function assertOptionalLabels(value: unknown, field: string): string[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    throw new AuthError(400, "invalid_input", `${field} must be an array of strings`);
+  }
+  const normalized: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string" || item.trim().length === 0) {
+      throw new AuthError(400, "invalid_input", `${field} entries must be non-empty strings`);
+    }
+    const trimmed = item.trim();
+    if (!normalized.includes(trimmed)) {
+      normalized.push(trimmed);
+    }
+  }
+  return normalized;
+}
+
+export function assertOptionalAttributes(
+  value: unknown,
+  field: string,
+): Record<string, unknown> | null | undefined {
+  if (value === undefined || value === null) {
+    return value;
+  }
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new AuthError(400, "invalid_input", `${field} must be a plain object or null`);
+  }
+  return value as Record<string, unknown>;
+}
+
+export function attributesJsonEqual(a: string | null, b: string | null): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a === null || b === null) {
+    return false;
+  }
+  try {
+    return canonicalJson(JSON.parse(a)) === canonicalJson(JSON.parse(b));
+  } catch {
+    return false;
+  }
+}
+
+export async function buildEntityDraft(
+  entityInput: TripletEntityInput,
+  fieldPrefix: string,
+  existing: EntityRecord | null,
+  explicitUuid: string | undefined,
+  matchedByNormalizedName: boolean,
+  nowIso: string,
+): Promise<ResolvedEntityDraft> {
+  const inputName = assertNonEmptyTrimmedString(entityInput.name, `${fieldPrefix}.name`);
+  const name = matchedByNormalizedName && existing ? existing.name : inputName;
+  const normalizedName = normalizeEntityName(name);
+  const inputLabels = assertOptionalLabels(entityInput.labels, `${fieldPrefix}.labels`);
+  if (entityInput.summary !== undefined && typeof entityInput.summary !== "string") {
+    throw new AuthError(400, "invalid_input", `${fieldPrefix}.summary must be a string`);
+  }
+  const inputAttributes = assertOptionalAttributes(
+    entityInput.attributes,
+    `${fieldPrefix}.attributes`,
+  );
+
+  const uuid = existing ? existing.uuid : (explicitUuid ?? crypto.randomUUID());
+  const labels =
+    inputLabels !== undefined
+      ? inputLabels
+      : existing
+        ? parseLabelsJson(existing.labels)
+        : ["Entity"];
+  const labelsJson = JSON.stringify(labels);
+  const summary =
+    entityInput.summary !== undefined ? entityInput.summary : existing ? existing.summary : "";
+  const attributesJson =
+    inputAttributes !== undefined
+      ? inputAttributes === null
+        ? null
+        : JSON.stringify(inputAttributes)
+      : existing
+        ? existing.attributes
+        : null;
+
+  const text = `${name}\n${summary}`;
+  const textSha256 = await computeEntityTextSha256(name, summary);
+  const needsEmbed = existing === null || existing.text_sha256 !== textSha256;
+
+  return {
+    uuid,
+    name,
+    normalizedName,
+    labels,
+    labelsJson,
+    summary,
+    text,
+    textSha256,
+    attributesJson,
+    createdAt: existing ? existing.created_at : nowIso,
+    updatedAt: nowIso,
+    created: existing === null,
+    needsEmbed,
+    existing,
+  };
+}
+
+export function edgeMatchesExisting(
+  existingEdge: EdgeRecord,
+  candidate: {
+    sourceNodeUuid: string;
+    targetNodeUuid: string;
+    name: string;
+    fact: string;
+    validAt: string | null;
+    invalidAt: string | null;
+    expiredAt: string | null;
+    attributesJson: string | null;
+  },
+): boolean {
+  return (
+    candidate.sourceNodeUuid === existingEdge.source_node_uuid &&
+    candidate.targetNodeUuid === existingEdge.target_node_uuid &&
+    candidate.name === existingEdge.name &&
+    candidate.fact === existingEdge.fact &&
+    candidate.validAt === existingEdge.valid_at &&
+    candidate.invalidAt === existingEdge.invalid_at &&
+    candidate.expiredAt === existingEdge.expired_at &&
+    attributesJsonEqual(candidate.attributesJson, existingEdge.attributes)
+  );
+}

@@ -2,38 +2,29 @@ import type { EmbeddingProvider } from "../ai/embeddings";
 import { assertGroupAllowed, assertUtf8MaxBytes } from "../auth/scopes";
 import { type AuthContext, AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
 import { resolveTargetTenantId } from "../db/tenants";
-import type { EdgeRecord, EntityRecord } from "../db/types";
-import { canonicalJson } from "../lib/canonical-json";
-import { parseJsonStringArray } from "../lib/collections";
 import { ServiceError } from "../services/errors";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
-import { computeEdgeTextSha256, computeEntityTextSha256, normalizeEntityName } from "./text";
+import { computeEdgeTextSha256, normalizeEntityName } from "./text";
+import {
+  createTripletEdgeInsertStatement,
+  createTripletEntityUpsertStatement,
+  lookupEdgeInD1,
+  lookupEntityInD1,
+} from "./triplet-store";
+import {
+  type AddTripletInput,
+  assertNonEmptyTrimmedString,
+  assertOptionalAttributes,
+  assertOptionalId,
+  assertOptionalNullableTimestamp,
+  buildEntityDraft,
+  edgeMatchesExisting,
+  type ResolvedEntityDraft,
+  type TripletEdgeInput,
+  type TripletEntityInput,
+} from "./triplet-validation";
 
-export interface TripletEntityInput {
-  uuid?: string;
-  name: string;
-  labels?: string[];
-  summary?: string;
-  attributes?: Record<string, unknown> | null;
-}
-
-export interface TripletEdgeInput {
-  uuid?: string;
-  name: string;
-  fact: string;
-  valid_at?: string | null;
-  invalid_at?: string | null;
-  expired_at?: string | null;
-  attributes?: Record<string, unknown> | null;
-}
-
-export interface AddTripletInput {
-  tenantId?: string;
-  groupId?: string;
-  sourceEntity: TripletEntityInput;
-  targetEntity: TripletEntityInput;
-  edge: TripletEdgeInput;
-}
+export type { AddTripletInput, TripletEdgeInput, TripletEntityInput };
 
 export interface AddTripletEntityResult {
   uuid: string;
@@ -74,238 +65,6 @@ export interface AddTripletDeps {
   db: D1Database;
   vectorize: TenantVectorizeClient;
   embedding: EmbeddingProvider;
-}
-
-interface ResolvedEntityDraft {
-  uuid: string;
-  name: string;
-  normalizedName: string;
-  labels: string[];
-  labelsJson: string;
-  summary: string;
-  text: string;
-  textSha256: string;
-  attributesJson: string | null;
-  createdAt: string;
-  updatedAt: string;
-  created: boolean;
-  needsEmbed: boolean;
-  existing: EntityRecord | null;
-}
-
-function assertNonEmptyTrimmedString(value: unknown, field: string): string {
-  if (typeof value !== "string" || value.trim().length === 0) {
-    throw new AuthError(400, "invalid_input", `${field} must be a non-empty string`);
-  }
-  return value.trim();
-}
-
-function assertOptionalId(value: unknown, field: string): string | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  if (typeof value !== "string" || value.trim().length === 0) {
-    throw new AuthError(400, "invalid_input", `${field} must be a non-empty string when provided`);
-  }
-  return value.trim();
-}
-
-function assertOptionalNullableTimestamp(value: unknown, field: string): string | null | undefined {
-  if (value === undefined || value === null) {
-    return value;
-  }
-  if (typeof value !== "string" || value.trim().length === 0) {
-    throw new AuthError(400, "invalid_input", `${field} must be a non-empty string or null`);
-  }
-  return value.trim();
-}
-
-function assertOptionalLabels(value: unknown, field: string): string[] | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  if (!Array.isArray(value)) {
-    throw new AuthError(400, "invalid_input", `${field} must be an array of strings`);
-  }
-  const normalized: string[] = [];
-  for (const item of value) {
-    if (typeof item !== "string" || item.trim().length === 0) {
-      throw new AuthError(400, "invalid_input", `${field} entries must be non-empty strings`);
-    }
-    const trimmed = item.trim();
-    if (!normalized.includes(trimmed)) {
-      normalized.push(trimmed);
-    }
-  }
-  return normalized;
-}
-
-function assertOptionalAttributes(
-  value: unknown,
-  field: string,
-): Record<string, unknown> | null | undefined {
-  if (value === undefined || value === null) {
-    return value;
-  }
-  if (typeof value !== "object" || Array.isArray(value)) {
-    throw new AuthError(400, "invalid_input", `${field} must be a plain object or null`);
-  }
-  return value as Record<string, unknown>;
-}
-
-function attributesJsonEqual(a: string | null, b: string | null): boolean {
-  if (a === b) {
-    return true;
-  }
-  if (a === null || b === null) {
-    return false;
-  }
-  try {
-    return canonicalJson(JSON.parse(a)) === canonicalJson(JSON.parse(b));
-  } catch {
-    return false;
-  }
-}
-
-async function buildEntityDraft(
-  entityInput: TripletEntityInput,
-  fieldPrefix: string,
-  existing: EntityRecord | null,
-  explicitUuid: string | undefined,
-  matchedByNormalizedName: boolean,
-  nowIso: string,
-): Promise<ResolvedEntityDraft> {
-  const inputName = assertNonEmptyTrimmedString(entityInput.name, `${fieldPrefix}.name`);
-  const name = matchedByNormalizedName && existing ? existing.name : inputName;
-  const normalizedName = normalizeEntityName(name);
-  const inputLabels = assertOptionalLabels(entityInput.labels, `${fieldPrefix}.labels`);
-  if (entityInput.summary !== undefined && typeof entityInput.summary !== "string") {
-    throw new AuthError(400, "invalid_input", `${fieldPrefix}.summary must be a string`);
-  }
-  const inputAttributes = assertOptionalAttributes(
-    entityInput.attributes,
-    `${fieldPrefix}.attributes`,
-  );
-
-  const uuid = existing ? existing.uuid : (explicitUuid ?? crypto.randomUUID());
-  const labels =
-    inputLabels !== undefined
-      ? inputLabels
-      : existing
-        ? parseJsonStringArray(existing.labels)
-        : ["Entity"];
-  const labelsJson = JSON.stringify(labels);
-  const summary =
-    entityInput.summary !== undefined ? entityInput.summary : existing ? existing.summary : "";
-  const attributesJson =
-    inputAttributes !== undefined
-      ? inputAttributes === null
-        ? null
-        : JSON.stringify(inputAttributes)
-      : existing
-        ? existing.attributes
-        : null;
-
-  const text = `${name}\n${summary}`;
-  const textSha256 = await computeEntityTextSha256(name, summary);
-  const needsEmbed = existing === null || existing.text_sha256 !== textSha256;
-
-  return {
-    uuid,
-    name,
-    normalizedName,
-    labels,
-    labelsJson,
-    summary,
-    text,
-    textSha256,
-    attributesJson,
-    createdAt: existing ? existing.created_at : nowIso,
-    updatedAt: nowIso,
-    created: existing === null,
-    needsEmbed,
-    existing,
-  };
-}
-
-async function lookupEntityInD1(
-  db: D1Database,
-  auth: AuthContext,
-  tenantId: string,
-  groupId: string,
-  uuid: string | undefined,
-  normalizedName: string,
-): Promise<EntityRecord | null> {
-  if (uuid !== undefined) {
-    const row = await db
-      .prepare(
-        `SELECT tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, attributes, created_at, updated_at
-         FROM entities
-         WHERE tenant_id = ? AND uuid = ?
-         LIMIT 1`,
-      )
-      .bind(tenantId, uuid)
-      .first<EntityRecord>();
-
-    if (!row) {
-      return null;
-    }
-
-    assertGroupAllowed(auth, row.group_id);
-    if (row.group_id !== groupId) {
-      throw new AuthError(
-        400,
-        "invalid_input",
-        `Entity '${uuid}' belongs to group '${row.group_id}', not '${groupId}'`,
-      );
-    }
-    return row;
-  }
-
-  const row = await db
-    .prepare(
-      `SELECT tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, attributes, created_at, updated_at
-       FROM entities
-       WHERE tenant_id = ? AND group_id = ? AND normalized_name = ?
-       ORDER BY created_at ASC, uuid ASC
-       LIMIT 1`,
-    )
-    .bind(tenantId, groupId, normalizedName)
-    .first<EntityRecord>();
-
-  return row ?? null;
-}
-
-async function lookupEdgeInD1(
-  db: D1Database,
-  auth: AuthContext,
-  tenantId: string,
-  groupId: string,
-  uuid: string,
-): Promise<EdgeRecord | null> {
-  const row = await db
-    .prepare(
-      `SELECT tenant_id, uuid, group_id, source_node_uuid, target_node_uuid, name, fact, text_sha256, episodes, created_at, valid_at, invalid_at, expired_at, attributes
-       FROM edges
-       WHERE tenant_id = ? AND uuid = ?
-       LIMIT 1`,
-    )
-    .bind(tenantId, uuid)
-    .first<EdgeRecord>();
-
-  if (!row) {
-    return null;
-  }
-
-  assertGroupAllowed(auth, row.group_id);
-  if (row.group_id !== groupId) {
-    throw new AuthError(
-      400,
-      "invalid_input",
-      `Edge '${uuid}' belongs to group '${row.group_id}', not '${groupId}'`,
-    );
-  }
-  return row;
 }
 
 export async function addTriplet(
@@ -450,23 +209,24 @@ export async function addTriplet(
   const episodesJson = existingEdge ? existingEdge.episodes : "[]";
   const edgeCreatedAt = existingEdge ? existingEdge.created_at : nowIso;
 
-  if (existingEdge !== null) {
-    const edgeMatches =
-      finalSourceDraft.uuid === existingEdge.source_node_uuid &&
-      targetDraft.uuid === existingEdge.target_node_uuid &&
-      edgeName === existingEdge.name &&
-      edgeFact === existingEdge.fact &&
-      validAt === existingEdge.valid_at &&
-      invalidAt === existingEdge.invalid_at &&
-      expiredAt === existingEdge.expired_at &&
-      attributesJsonEqual(edgeAttributesJson, existingEdge.attributes);
-    if (!edgeMatches) {
-      throw new ServiceError(
-        409,
-        "edge_conflict",
-        `Edge '${edgeUuid}' already exists with different endpoints, fact, temporal state, or attributes. Use delete_entity_edge before recreating it.`,
-      );
-    }
+  if (
+    existingEdge !== null &&
+    !edgeMatchesExisting(existingEdge, {
+      sourceNodeUuid: finalSourceDraft.uuid,
+      targetNodeUuid: targetDraft.uuid,
+      name: edgeName,
+      fact: edgeFact,
+      validAt,
+      invalidAt,
+      expiredAt,
+      attributesJson: edgeAttributesJson,
+    })
+  ) {
+    throw new ServiceError(
+      409,
+      "edge_conflict",
+      `Edge '${edgeUuid}' already exists with different endpoints, fact, temporal state, or attributes. Use delete_entity_edge before recreating it.`,
+    );
   }
 
   const embedItems: Array<{ kind: "e" | "f"; uuid: string; text: string }> = [];
@@ -513,83 +273,32 @@ export async function addTriplet(
     });
   }
 
-  const entityUpsertSql = `
-    INSERT INTO entities (
-      tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, attributes, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(tenant_id, uuid) DO UPDATE SET
-      name = excluded.name,
-      normalized_name = excluded.normalized_name,
-      labels = excluded.labels,
-      summary = excluded.summary,
-      text_sha256 = excluded.text_sha256,
-      attributes = excluded.attributes,
-      updated_at = excluded.updated_at
-  `;
-
   const statements: D1PreparedStatement[] = [
-    deps.db
-      .prepare(entityUpsertSql)
-      .bind(
-        tenantId,
-        finalSourceDraft.uuid,
-        groupId,
-        finalSourceDraft.name,
-        finalSourceDraft.normalizedName,
-        finalSourceDraft.labelsJson,
-        finalSourceDraft.summary,
-        finalSourceDraft.textSha256,
-        finalSourceDraft.attributesJson,
-        finalSourceDraft.createdAt,
-        finalSourceDraft.updatedAt,
-      ),
+    createTripletEntityUpsertStatement(deps.db, tenantId, groupId, finalSourceDraft),
   ];
 
   if (!isSameAsSource) {
-    statements.push(
-      deps.db
-        .prepare(entityUpsertSql)
-        .bind(
-          tenantId,
-          targetDraft.uuid,
-          groupId,
-          targetDraft.name,
-          targetDraft.normalizedName,
-          targetDraft.labelsJson,
-          targetDraft.summary,
-          targetDraft.textSha256,
-          targetDraft.attributesJson,
-          targetDraft.createdAt,
-          targetDraft.updatedAt,
-        ),
-    );
+    statements.push(createTripletEntityUpsertStatement(deps.db, tenantId, groupId, targetDraft));
   }
 
   if (existingEdge === null) {
     statements.push(
-      deps.db
-        .prepare(
-          `INSERT INTO edges (
-            tenant_id, uuid, group_id, source_node_uuid, target_node_uuid, name, fact, text_sha256, episodes, created_at, valid_at, invalid_at, expired_at, attributes
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(tenant_id, uuid) DO NOTHING`,
-        )
-        .bind(
-          tenantId,
-          edgeUuid,
-          groupId,
-          finalSourceDraft.uuid,
-          targetDraft.uuid,
-          edgeName,
-          edgeFact,
-          edgeTextSha256,
-          episodesJson,
-          edgeCreatedAt,
-          validAt,
-          invalidAt,
-          expiredAt,
-          edgeAttributesJson,
-        ),
+      createTripletEdgeInsertStatement(deps.db, {
+        tenantId,
+        uuid: edgeUuid,
+        groupId,
+        sourceNodeUuid: finalSourceDraft.uuid,
+        targetNodeUuid: targetDraft.uuid,
+        name: edgeName,
+        fact: edgeFact,
+        textSha256: edgeTextSha256,
+        episodesJson,
+        createdAt: edgeCreatedAt,
+        validAt,
+        invalidAt,
+        expiredAt,
+        attributesJson: edgeAttributesJson,
+      }),
     );
   }
 
