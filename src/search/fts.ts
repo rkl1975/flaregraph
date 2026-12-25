@@ -1,7 +1,11 @@
-import { resolveReadableGroupIds } from "../auth/scopes";
-import { type AuthContext, AuthError } from "../auth/types";
-import { resolveTargetTenantId } from "../db/tenants";
+import type { AuthContext } from "../auth/types";
 import type { EdgeRecord, EntityRecord } from "../db/types";
+import {
+  clampBoundedInt,
+  normalizeIsoTimestampForComparison,
+  resolveSearchScope,
+  validateAndDeduplicateEdgeTypes,
+} from "./common";
 
 export type { EntityRecord } from "../db/types";
 
@@ -12,14 +16,6 @@ export const MAX_FTS_LIMIT = 100;
 const FTS5_OPERATOR_KEYWORDS = new Set(["AND", "OR", "NOT", "NEAR"]);
 const TOKEN_PATTERN = /[\p{L}\p{N}_]+/gu;
 const PURE_UNDERSCORE_PATTERN = /^_+$/;
-
-export function normalizeIsoTimestampForComparison(value: string): string {
-  const parsedMs = Date.parse(value);
-  if (!Number.isFinite(parsedMs)) {
-    throw new AuthError(400, "invalid_input", "Temporal filter must be a valid ISO-8601 timestamp");
-  }
-  return new Date(parsedMs).toISOString();
-}
 
 export interface EntityFtsHit extends EntityRecord {
   bm25_score: number;
@@ -59,9 +55,12 @@ export function sanitizeFtsQuery(raw: string, maxTokens = DEFAULT_FTS_MAX_TOKENS
   if (typeof raw !== "string") {
     return "";
   }
-  const effectiveMax = Number.isFinite(maxTokens)
-    ? Math.max(0, Math.min(DEFAULT_FTS_MAX_TOKENS, Math.floor(maxTokens)))
-    : DEFAULT_FTS_MAX_TOKENS;
+  const effectiveMax = clampBoundedInt(
+    maxTokens,
+    DEFAULT_FTS_MAX_TOKENS,
+    DEFAULT_FTS_MAX_TOKENS,
+    0,
+  );
   if (effectiveMax === 0) {
     return "";
   }
@@ -95,27 +94,6 @@ export function sanitizeFtsQuery(raw: string, maxTokens = DEFAULT_FTS_MAX_TOKENS
   return tokens.join(" OR ");
 }
 
-function clampLimit(limit?: number): number {
-  if (limit === undefined || !Number.isFinite(limit)) {
-    return DEFAULT_FTS_LIMIT;
-  }
-  return Math.min(Math.max(1, Math.floor(limit)), MAX_FTS_LIMIT);
-}
-
-async function resolveSearchScope(
-  db: D1Database,
-  auth: AuthContext,
-  requestedGroupIds?: string[],
-  requestedTenantId?: string,
-): Promise<{ tenantId: string; allowedGroups: string[] | null }> {
-  const allowedGroups = resolveReadableGroupIds(auth, requestedGroupIds);
-  const effectiveRequestedTenantId =
-    requestedTenantId ??
-    (auth.kind === "bootstrap" && auth.tenantId !== "__platform__" ? auth.tenantId : undefined);
-  const tenantId = await resolveTargetTenantId(db, auth, effectiveRequestedTenantId);
-  return { tenantId, allowedGroups };
-}
-
 export async function searchEntitiesFts(
   db: D1Database,
   auth: AuthContext,
@@ -133,7 +111,7 @@ export async function searchEntitiesFts(
     return [];
   }
 
-  const limit = clampLimit(params.limit);
+  const limit = clampBoundedInt(params.limit, DEFAULT_FTS_LIMIT, MAX_FTS_LIMIT);
   const conditions = ["entities_fts MATCH ?", "e.tenant_id = ?"];
   const bindings: unknown[] = [ftsQuery, tenantId];
 
@@ -184,20 +162,14 @@ export async function searchEdgesFts(
     params.tenantId,
   );
 
-  if (params.edgeTypes !== undefined) {
-    for (const edgeType of params.edgeTypes) {
-      if (typeof edgeType !== "string" || edgeType.length === 0) {
-        throw new AuthError(400, "invalid_input", "edgeTypes entries must be non-empty strings");
-      }
-    }
-  }
+  const normalizedEdgeTypes = validateAndDeduplicateEdgeTypes(params.edgeTypes);
 
   const ftsQuery = sanitizeFtsQuery(params.query);
   if (ftsQuery.length === 0) {
     return [];
   }
 
-  const limit = clampLimit(params.limit);
+  const limit = clampBoundedInt(params.limit, DEFAULT_FTS_LIMIT, MAX_FTS_LIMIT);
   const conditions = ["edges_fts MATCH ?", "ed.tenant_id = ?"];
   const bindings: unknown[] = [ftsQuery, tenantId];
 
@@ -206,10 +178,9 @@ export async function searchEdgesFts(
     bindings.push(JSON.stringify(allowedGroups));
   }
 
-  if (params.edgeTypes && params.edgeTypes.length > 0) {
-    const uniqueEdgeTypes = Array.from(new Set(params.edgeTypes));
+  if (normalizedEdgeTypes && normalizedEdgeTypes.length > 0) {
     conditions.push("ed.name IN (SELECT value FROM json_each(?))");
-    bindings.push(JSON.stringify(uniqueEdgeTypes));
+    bindings.push(JSON.stringify(normalizedEdgeTypes));
   }
 
   if (params.onlyActive === true) {
