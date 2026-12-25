@@ -34,8 +34,9 @@ import {
 } from "../../src/security/confirm-token";
 import type { AppEnv } from "../../src/types/env";
 import { DEFAULT_TEST_NOW_ISO, DEFAULT_TEST_NOW_MS } from "../helpers/db";
+import type { TestAppEnv } from "../helpers/env";
 
-export const baseEnv = env as unknown as AppEnv;
+export const baseEnv = env as unknown as TestAppEnv;
 
 export interface HarnessOptions {
   envOverrides?: Partial<AppEnv>;

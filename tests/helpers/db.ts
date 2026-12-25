@@ -1,7 +1,7 @@
 import { applyD1Migrations } from "cloudflare:test";
 import { createTenant, type TenantRecord } from "../../src/db/tenants";
-import type { TestD1Migration } from "../../src/types/env";
 import { DEFAULT_TEST_NOW_ISO, DEFAULT_TEST_NOW_MS } from "./constants";
+import type { TestD1Migration } from "./env";
 
 export { DEFAULT_TEST_NOW_ISO, DEFAULT_TEST_NOW_MS };
 

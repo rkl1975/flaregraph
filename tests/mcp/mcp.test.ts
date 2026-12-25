@@ -27,6 +27,7 @@ import {
   resetAllTables,
   seedTenant,
 } from "../helpers/db";
+import type { TestAppEnv } from "../helpers/env";
 import {
   createStubWorkflowBindings,
   createTestAIProviders,
@@ -34,7 +35,7 @@ import {
   type StubWorkflowBindings,
 } from "../helpers/pure";
 
-const baseEnv = env as unknown as AppEnv;
+const baseEnv = env as unknown as TestAppEnv;
 
 interface McpTestHarness {
   app: Hono<HonoAppEnv>;

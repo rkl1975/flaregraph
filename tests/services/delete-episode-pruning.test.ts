@@ -1,7 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { deleteEpisodeService, resolveServiceDeps } from "../../src/services/graphiti";
-import type { AppEnv } from "../../src/types/env";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
 import { createTestAIProviders } from "../helpers/ai";
 import { makeApiKeyAuth } from "../helpers/auth";
@@ -12,10 +11,11 @@ import {
   resetAllTables,
   seedTenant,
 } from "../helpers/db";
+import type { TestAppEnv } from "../helpers/env";
 import { MockVectorize } from "../helpers/mock-vectorize";
 import { makeBasisVector } from "../helpers/vectors";
 
-const testEnv = env as unknown as AppEnv;
+const testEnv = env as unknown as TestAppEnv;
 const tenantId = "t-delete-pruning";
 
 function insertEpisode(uuid: string, name: string): D1PreparedStatement {

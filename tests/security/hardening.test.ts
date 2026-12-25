@@ -12,14 +12,14 @@ import {
   resolveServiceDeps,
   revokeKeyService,
 } from "../../src/services/graphiti";
-import type { AppEnv } from "../../src/types/env";
 import { TenantVectorizeClient } from "../../src/vector/client";
 import { makeApiKeyAuth } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
+import type { TestAppEnv } from "../helpers/env";
 import { MockVectorize } from "../helpers/mock-vectorize";
 import { createStubWorkflowBindings } from "../helpers/pure";
 
-const testEnv = env as unknown as AppEnv;
+const testEnv = env as unknown as TestAppEnv;
 
 describe("src/security + src/middleware/auth: pre-deploy security hardening", () => {
   beforeAll(async () => {

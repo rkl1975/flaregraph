@@ -1,10 +1,10 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import type { AppEnv } from "../../src/types/env.js";
+import type { TestAppEnv } from "../helpers/env.js";
 
 describe("migrations/*: runtime D1 migration invariants", () => {
   it("loads D1 migrations cleanly without datetime('now'), INSERT OR REPLACE, or WITHOUT ROWID", () => {
-    const appEnv = env as unknown as AppEnv;
+    const appEnv = env as unknown as TestAppEnv;
     const migrations = appEnv.TEST_MIGRATIONS ?? [];
     expect(migrations.length).toBeGreaterThanOrEqual(4);
 

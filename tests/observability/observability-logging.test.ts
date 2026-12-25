@@ -1,10 +1,10 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../../src/index";
-import type { AppEnv } from "../../src/types/env";
 import { ensureTestMigrations } from "../helpers/db";
+import type { TestAppEnv } from "../helpers/env";
 
-const testEnv = env as unknown as AppEnv;
+const testEnv = env as unknown as TestAppEnv;
 
 describe("src/observability/logger + src/middleware/logging: HTTP request tracing", () => {
   beforeAll(async () => {
