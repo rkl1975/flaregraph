@@ -118,10 +118,7 @@ export async function resolveServiceTenantId(
   auth: AuthContext,
   requestedTenantId?: string,
 ): Promise<string> {
-  const effectiveRequestedTenantId =
-    requestedTenantId ??
-    (auth.kind === "bootstrap" && auth.tenantId !== "__platform__" ? auth.tenantId : undefined);
-  return resolveTargetTenantId(db, auth, effectiveRequestedTenantId);
+  return resolveTargetTenantId(db, auth, requestedTenantId);
 }
 
 export interface ConfirmTokenGateOptions {

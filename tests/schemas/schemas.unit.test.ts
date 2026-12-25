@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { CreateTenantSchema } from "../../src/schemas/admin";
 import { AddMemorySchema } from "../../src/schemas/core";
 import { GroupIdSchema, MAX_EPISODE_BODY_CHARS } from "../../src/schemas/primitives";
 
@@ -56,5 +57,14 @@ describe("src/schemas: payload and hint bounds", () => {
         entity_types: tooManyTypes,
       }).success,
     ).toBe(false);
+  });
+
+  it('rejects reserved sentinel tenant_id "__platform__" in CreateTenantSchema', () => {
+    expect(CreateTenantSchema.safeParse({ id: "__platform__", name: "Reserved" }).success).toBe(
+      false,
+    );
+    expect(CreateTenantSchema.safeParse({ id: "tenant-ok", name: "Valid Tenant" }).success).toBe(
+      true,
+    );
   });
 });

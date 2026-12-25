@@ -12,7 +12,7 @@ export interface AuthContext {
   allowedGroupIds: string[] | null; // null = all; [] = deny all
 }
 
-export type AuthErrorStatus = 400 | 401 | 403 | 404 | 503;
+export type AuthErrorStatus = 400 | 401 | 403 | 404 | 409 | 503;
 
 export class AuthError extends Error {
   readonly status: AuthErrorStatus;

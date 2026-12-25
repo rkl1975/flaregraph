@@ -1,3 +1,4 @@
+import { compareLex } from "../lib/collections";
 import { createLogger, type StructuredLogger } from "../observability/logger";
 import { compareByScoreDescUuidAsc } from "./common";
 
@@ -78,6 +79,23 @@ function parseRerankerResponse(raw: unknown): RerankerScoreEntry[] {
   return entries;
 }
 
+function rescaleToBoundedRange<T extends { score: number }>(
+  reordered: T[],
+  bounded: readonly T[],
+): T[] {
+  const maxScore = Math.max(...bounded.map((x) => x.score));
+  const minScore = Math.min(...bounded.map((x) => x.score));
+  const denom = reordered.length - 1;
+  const flatStep = Math.max(Math.abs(minScore), 1) * 1e-6;
+  return reordered.map((item, idx) => ({
+    ...item,
+    score:
+      maxScore > minScore
+        ? maxScore - (idx / denom) * (maxScore - minScore)
+        : minScore + (denom - idx) * flatStep,
+  }));
+}
+
 /**
  * Re-scores up to MAX_RERANK_CANDIDATES items using Cloudflare Workers AI
  * cross-encoder reranker (default: @cf/baai/bge-reranker-base).
@@ -142,6 +160,9 @@ export async function rerankWithCrossEncoder<T extends { score: number; uuid: st
       scored.push({ ...item, score: ceScore });
     }
     scored.sort(compareByScoreDescUuidAsc);
+    if (tail.length > 0) {
+      return [...rescaleToBoundedRange(scored, bounded), ...tail];
+    }
     return [...scored, ...tail];
   }
 
@@ -162,21 +183,11 @@ export async function rerankWithCrossEncoder<T extends { score: number; uuid: st
     if (b.ceScore !== a.ceScore) {
       return b.ceScore - a.ceScore;
     }
-    return a.item.uuid < b.item.uuid ? -1 : a.item.uuid > b.item.uuid ? 1 : 0;
+    return compareLex(a.item.uuid, b.item.uuid);
   });
 
   const reordered = [...scoredEntries.map((entry) => entry.item), ...unscoredItems];
-  const maxScore = Math.max(...bounded.map((x) => x.score));
-  const minScore = Math.min(...bounded.map((x) => x.score));
-  const denom = reordered.length - 1;
-  const flatStep = Math.max(Math.abs(minScore), 1) * 1e-6;
-  const reassigned = reordered.map((item, idx) => ({
-    ...item,
-    score:
-      maxScore > minScore
-        ? maxScore - (idx / denom) * (maxScore - minScore)
-        : minScore + (denom - idx) * flatStep,
-  }));
+  const reassigned = rescaleToBoundedRange(reordered, bounded);
 
   return [...reassigned, ...tail];
 }
@@ -256,5 +267,11 @@ export function rerankWithMmr<T extends { score: number; uuid: string }>(
     remaining.delete(bestIdx);
   }
 
-  return selectedIndices.map((idx) => bounded[idx]).filter((item): item is T => item !== undefined);
+  const selected = selectedIndices
+    .map((idx) => bounded[idx])
+    .filter((item): item is T => item !== undefined);
+  if (maxResults > bounded.length) {
+    selected.push(...candidates.slice(MAX_RERANK_CANDIDATES, maxResults));
+  }
+  return selected;
 }

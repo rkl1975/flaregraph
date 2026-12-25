@@ -100,18 +100,8 @@ describe("src/ai/decisions: DecisionProvider adapters (jev, workers-ai, gemini, 
     });
   });
 
-  it("supports workers-ai decideYesNo, decideChoice, and rerank helper", async () => {
-    const aiBinding = makeMockAiBinding((model, input) => {
-      if (model === "@cf/baai/bge-reranker-base") {
-        expect(input.query).toBe("Alice");
-        return {
-          response: [
-            { id: 0, score: 0.25 },
-            { id: 1, score: 0.92 },
-          ],
-        };
-      }
-
+  it("supports workers-ai decideYesNo and decideChoice", async () => {
+    const aiBinding = makeMockAiBinding((_model, input) => {
       const userStr = String(
         (input.messages as Array<{ role: string; content: string }>)[1]?.content ?? "",
       );
@@ -150,12 +140,51 @@ describe("src/ai/decisions: DecisionProvider adapters (jev, workers-ai, gemini, 
       confidence: 0.77,
       probabilities: { keep: 0.77, invalidate: 0.23 },
     });
+  });
 
-    const reranked = await bundle.decision.rerank?.("Alice", ["Bob", "Alice Engineer"]);
-    expect(reranked).toEqual([
-      { index: 1, score: 0.92 },
-      { index: 0, score: 0.25 },
-    ]);
+  it("wraps Jev SDK errors uniformly with status and secret redaction", async () => {
+    const env = makeTestEnv({ TYPESAFE_API_KEY: "jev-test-secret-value-999" });
+    const failingFetch = vi.fn<typeof fetch>(async () => {
+      return new Response(
+        JSON.stringify({
+          error: { message: `bad key ${env.TYPESAFE_API_KEY}` },
+        }),
+        { status: 401, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    const bundle = resolveAIProviders(env, {
+      decisionProvider: "jev",
+      fetchImpl: failingFetch,
+    });
+
+    for (const [fn, expectedPrefix] of [
+      [() => bundle.decision.decideYesNo({ input: "a", instructions: "b" }), "Jev decision failed"],
+      [
+        () =>
+          bundle.decision.decideChoice({
+            input: "a",
+            instructions: "b",
+            options: { x: "X", y: "Y" },
+          }),
+        "Jev choice decision failed",
+      ],
+    ] as const) {
+      let caught: unknown;
+      try {
+        await fn();
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toMatchObject({
+        name: "AIProviderError",
+        code: "provider_request_failed",
+        provider: "jev",
+        status: 401,
+      });
+      const message = (caught as Error).message;
+      expect(message).toContain(expectedPrefix);
+      expect(message).not.toContain(env.TYPESAFE_API_KEY);
+    }
   });
 
   it("supports gemini /v1beta/decisions (x-goog-api-key, type noul & choice)", async () => {

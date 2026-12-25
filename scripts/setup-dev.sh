@@ -11,6 +11,14 @@ cd "$REPO_ROOT"
 
 GITLEAKS_VERSION="8.30.1"
 INSTALL_TOOLS=0
+GITLEAKS_TMP_DIR=""
+
+cleanup() {
+  if [[ -n "$GITLEAKS_TMP_DIR" ]]; then
+    rm -rf "$GITLEAKS_TMP_DIR"
+  fi
+}
+trap cleanup EXIT
 
 usage() {
   cat <<'EOF'
@@ -63,7 +71,7 @@ install_gitleaks() {
     return 0
   fi
 
-  local os arch asset expected_sha url tmp_dir archive actual_sha
+  local os arch asset expected_sha url archive actual_sha
   os="$(uname -s | tr '[:upper:]' '[:lower:]')"
   arch="$(uname -m)"
 
@@ -91,9 +99,8 @@ install_gitleaks() {
   esac
 
   url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${asset}"
-  tmp_dir="$(mktemp -d)"
-  trap 'rm -rf "$tmp_dir"' RETURN
-  archive="${tmp_dir}/${asset}"
+  GITLEAKS_TMP_DIR="$(mktemp -d)"
+  archive="${GITLEAKS_TMP_DIR}/${asset}"
 
   echo "Downloading pinned gitleaks v${GITLEAKS_VERSION} (${asset})..."
   curl -fsSL --proto '=https' --tlsv1.2 -o "$archive" "$url"
@@ -107,8 +114,10 @@ install_gitleaks() {
   fi
 
   mkdir -p "${REPO_ROOT}/.tools/bin"
-  tar -xzf "$archive" -C "$tmp_dir" gitleaks
-  install -m 755 "${tmp_dir}/gitleaks" "${REPO_ROOT}/.tools/bin/gitleaks"
+  tar -xzf "$archive" -C "$GITLEAKS_TMP_DIR" gitleaks
+  install -m 755 "${GITLEAKS_TMP_DIR}/gitleaks" "${REPO_ROOT}/.tools/bin/gitleaks"
+  rm -rf "$GITLEAKS_TMP_DIR"
+  GITLEAKS_TMP_DIR=""
   echo "Installed verified gitleaks v${GITLEAKS_VERSION} to .tools/bin/gitleaks"
 }
 

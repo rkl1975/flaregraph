@@ -600,6 +600,28 @@ describe("src/auth + src/middleware/auth: security matrix (cross-tenant isolatio
         ).status,
       ).toBe(401);
 
+      // Missing D1 binding fails closed (503) before checking pepper or key format
+      await expect(
+        verifyApiKey(undefined, undefined, "not-even-a-key", DEFAULT_TEST_NOW_MS),
+      ).rejects.toMatchObject({
+        status: 503,
+        code: "server_misconfigured",
+        message: "DB binding is not configured",
+      });
+
+      const noDbHarness = createSecurityHarness({
+        envOverrides: { DB: undefined as unknown as D1Database },
+        nowMs: () => DEFAULT_TEST_NOW_MS,
+      });
+      const noDbRes = await noDbHarness.request("/v1/status", {
+        headers: { Authorization: `Bearer ${allGroupKey.rawKey}` },
+      });
+      expect(noDbRes.status).toBe(503);
+      expect(await noDbRes.json()).toMatchObject({
+        error: "server_misconfigured",
+        message: "DB binding is not configured",
+      });
+
       // Unset/empty API_KEY_PEPPER fails closed (503)
       await expect(generateApiKey("")).rejects.toMatchObject({ status: 503 });
       await expect(

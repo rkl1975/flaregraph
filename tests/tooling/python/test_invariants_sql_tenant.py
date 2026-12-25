@@ -16,13 +16,17 @@ class SqlTenantInvariantTests(DiffBaseTestCase):
             root = Path(td)
             scaffold_minimal_repo(root)
 
-            # 1. Passing scoped queries, conditions builder, parenthesized OR + AND tenant_id, IN (${placeholders})
+            # 1. Passing scoped queries, conditions builder (including safe pushes & parenthesized OR), IN (${placeholders})
             (root / "src" / "good.ts").write_text(
                 "db.prepare(`SELECT uuid FROM episodes WHERE tenant_id = ? AND uuid IN (${placeholders})`);\n"
                 "db.prepare(`DELETE FROM entities WHERE ${scope.clause}`);\n"
                 "db.prepare('SELECT uuid FROM episodes WHERE (group_id = ? OR group_id IS NULL) AND tenant_id = ?');\n"
-                "const conditions = ['tenant_id = ?', 'group_id = ?'];\n"
+                "const conditions = ['tenant_id = ?', '(source = ? OR target = ?)'];\n"
+                "conditions.push(`group_id IN (${placeholders})`);\n"
+                "conditions.push('invalid_at IS NULL');\n"
                 "db.prepare(`SELECT uuid FROM episodes WHERE ${conditions.join(' AND ')}`);\n"
+                "const sqlOk = 'SELECT uuid FROM episodes WHERE tenant_id = ?';\n"
+                "env.DB!.prepare(sqlOk);\n"
                 "const rx = /abc/g; rx.exec(str);\n",
                 encoding="utf-8",
             )
@@ -60,6 +64,19 @@ class SqlTenantInvariantTests(DiffBaseTestCase):
                 "const okConds = ['tenant_id = ?']; const otherConds = ['uuid = ?']; db.prepare(`SELECT uuid FROM episodes WHERE ${okConds.join(' OR ')}`);",
                 "const ok2 = ['tenant_id = ?']; db.prepare(`WITH c AS (SELECT uuid FROM edges) SELECT uuid FROM episodes WHERE ${ok2.join(' AND ')}`);",
                 "const commentConds = ['/* tenant_id = ? */ uuid = ?']; db.prepare(`SELECT uuid FROM episodes WHERE ${commentConds.join(' AND ')}`);",
+                "env.DB!.prepare('SELECT uuid FROM episodes WHERE uuid = ?');",
+                "db?.prepare('SELECT uuid FROM episodes WHERE uuid = ?');",
+                "env.DB?.exec('DELETE FROM episodes WHERE uuid = ?');",
+                "const orElemConds = ['tenant_id = ?', 'group_id = ? OR uuid = ?']; db.prepare(`SELECT uuid FROM episodes WHERE ${orElemConds.join(' AND ')}`);",
+                "const dynElemConds = ['tenant_id = ?', extraClause]; db.prepare(`SELECT uuid FROM episodes WHERE ${dynElemConds.join(' AND ')}`);",
+                "const interpElemConds = ['tenant_id = ?', `group_id = ${rawG}`]; db.prepare(`SELECT uuid FROM episodes WHERE ${interpElemConds.join(' AND ')}`);",
+                "const pushOrConds = ['tenant_id = ?']; pushOrConds.push('a = ? OR b = ?'); db.prepare(`SELECT uuid FROM episodes WHERE ${pushOrConds.join(' AND ')}`);",
+                "const pushDynConds = ['tenant_id = ?']; pushDynConds.push(extraFilter); db.prepare(`SELECT uuid FROM episodes WHERE ${pushDynConds.join(' AND ')}`);",
+                "const pushMultiConds = ['tenant_id = ?']; pushMultiConds.push('a = ?', 'b = ? OR c = ?'); db.prepare(`SELECT uuid FROM episodes WHERE ${pushMultiConds.join(' AND ')}`);",
+                "const tautConds = ['tenant_id = ?', 'tenant_id = tenant_id']; db.prepare(`SELECT uuid FROM episodes WHERE ${tautConds.join(' AND ')}`);",
+                "const unbalConds = ['tenant_id = ?', ') OR (1 = 1']; db.prepare(`SELECT uuid FROM episodes WHERE ${unbalConds.join(' AND ')}`);",
+                "let mutableSql = 'SELECT uuid FROM episodes WHERE tenant_id = ?'; db.prepare(mutableSql);",
+                "db.prepare('DELETE FROM episodes WHERE uuid = ? RETURNING tenant_id = ?');",
             ]
             (root / "src" / "bad.ts").write_text("\n".join(bad_lines) + "\n", encoding="utf-8")
             errs = LINT.check_static_tenant_scoping(root)

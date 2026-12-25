@@ -1,7 +1,11 @@
 import type { AppEnv } from "../../types/env";
 import { AIProviderError, redactConfiguredSecretValues } from "../errors";
 import { buildAllowedAiHosts, safeFetch } from "../ssrf";
-import { parseStructuredOutput, toOpenAIJsonSchema } from "../structured-output";
+import {
+  isOpenAIStrictCompatibleSchema,
+  parseStructuredOutput,
+  toOpenAIJsonSchema,
+} from "../structured-output";
 import {
   DEFAULT_EXTRACTION_MAX_OUTPUT_TOKENS,
   DEFAULT_TEXT_MAX_OUTPUT_TOKENS,
@@ -94,6 +98,7 @@ function createOpenAICompatibleProvider(params: {
     providerName,
     model,
     async extractStructured<T>(input: ExtractStructuredParams<T>): Promise<T> {
+      const jsonSchema = toOpenAIJsonSchema(input.schema);
       const payload = await postChatCompletion({
         model,
         temperature: 0,
@@ -106,8 +111,8 @@ function createOpenAICompatibleProvider(params: {
           type: "json_schema",
           json_schema: {
             name: input.schemaName,
-            strict: true,
-            schema: toOpenAIJsonSchema(input.schema),
+            strict: isOpenAIStrictCompatibleSchema(jsonSchema),
+            schema: jsonSchema,
           },
         },
       });

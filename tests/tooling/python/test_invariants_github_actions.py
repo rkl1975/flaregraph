@@ -130,6 +130,30 @@ class GitHubActionsInvariantTests(DiffBaseTestCase):
             self.assertNotIn("jobs.deploy.if", errs6)
             self.assertIn("Missing jobs.second_job.if", errs6)
 
+            # Quoted permissions: 'write-all' / "write-all" and sibling unpinned uses: under `- name: |`
+            for quote in ("'", '"'):
+                with self.subTest(quote=quote):
+                    quoted_perm = (
+                        "name: CI\n"
+                        "on:\n"
+                        "  push:\n"
+                        f"permissions: {quote}write-all{quote}\n"
+                        "jobs:\n"
+                        "  test:\n"
+                        "    runs-on: ubuntu-latest\n"
+                        "    steps:\n"
+                        "      - name: |\n"
+                        "          multi-line step name\n"
+                        "        uses: actions/checkout@v4\n"
+                        "      - run: |\n"
+                        "          echo 'uses: fake/ignored@v1'\n"
+                    )
+                    (root / ".github" / "workflows" / "ci.yml").write_text(quoted_perm, encoding="utf-8")
+                    errs_ci = "\n".join(LINT.check_github_actions(root))
+                    self.assertIn("Forbidden 'permissions: write-all' in .github/workflows/ci.yml:4", errs_ci)
+                    self.assertIn("Unpinned 'uses:' reference in .github/workflows/ci.yml:11: actions/checkout@v4", errs_ci)
+                    self.assertNotIn("fake/ignored@v1", errs_ci)
+
 
 if __name__ == "__main__":
     unittest.main()

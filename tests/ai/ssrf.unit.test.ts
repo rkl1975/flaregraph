@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AIProviderError } from "../../src/ai/provider";
+import { AIProviderError } from "../../src/ai/errors";
 import { assertSafeExternalUrl, buildAllowedAiHosts, safeFetch } from "../../src/ai/ssrf";
 
 afterEach(() => {
@@ -28,6 +28,10 @@ describe("src/ai/ssrf: SSRF guard", () => {
     expect(assertSafeExternalUrl("https://api.openai.com:443/v1/embeddings", hosts).hostname).toBe(
       "api.openai.com",
     );
+    const publicIpv4CompatHosts = buildAllowedAiHosts({ ALLOWED_AI_HOSTS: "[::808:808]" });
+    expect(
+      assertSafeExternalUrl("https://[::8.8.8.8]/v1/embeddings", publicIpv4CompatHosts).hostname,
+    ).toBe("[::808:808]");
   });
 
   it("blocks http://, credentials, non-443 ports, local names, private/reserved IPv4, IPv6, and non-allowlisted hosts", () => {
@@ -35,7 +39,7 @@ describe("src/ai/ssrf: SSRF guard", () => {
     // Even if someone tried putting private hosts into ALLOWED_AI_HOSTS, local/private checks still block them
     const poisonedHosts = buildAllowedAiHosts({
       ALLOWED_AI_HOSTS:
-        "localhost,sub.localhost,svc.local,meta.internal,127.0.0.1,169.254.169.254,10.0.0.1,192.168.1.1,172.16.0.1,100.64.0.1,0.0.0.0,[::1],[::],[fe80::1],[fc00::1],[fd00::1],[::ffff:127.0.0.1],[::ffff:7f00:1]",
+        "localhost,sub.localhost,svc.local,meta.internal,127.0.0.1,169.254.169.254,10.0.0.1,192.168.1.1,172.16.0.1,100.64.0.1,0.0.0.0,[::1],[::],[fe80::1],[fc00::1],[fd00::1],[::ffff:127.0.0.1],[::ffff:7f00:1],[::127.0.0.1],[::10.0.0.1],[::169.254.169.254],[::192.168.1.1],[::172.16.0.1],[::0.0.0.5],[::224.0.0.1],[64:ff9b::127.0.0.1],[64:ff9b::8.8.8.8],[ff00::1],[ff02::1]",
     });
 
     const blockedUrls = [
@@ -60,6 +64,17 @@ describe("src/ai/ssrf: SSRF guard", () => {
       "https://[fd00::1]/v1/chat/completions",
       "https://[::ffff:127.0.0.1]/v1/chat/completions",
       "https://[::ffff:7f00:1]/v1/chat/completions",
+      "https://[::127.0.0.1]/v1/chat/completions",
+      "https://[::10.0.0.1]/v1/chat/completions",
+      "https://[::169.254.169.254]/v1/chat/completions",
+      "https://[::192.168.1.1]/v1/chat/completions",
+      "https://[::172.16.0.1]/v1/chat/completions",
+      "https://[::0.0.0.5]/v1/chat/completions",
+      "https://[::224.0.0.1]/v1/chat/completions",
+      "https://[64:ff9b::127.0.0.1]/v1/chat/completions",
+      "https://[64:ff9b::8.8.8.8]/v1/chat/completions",
+      "https://[ff00::1]/v1/chat/completions",
+      "https://[ff02::1]/v1/chat/completions",
       "https://evil.example.com/v1/chat/completions",
     ];
 
@@ -71,6 +86,16 @@ describe("src/ai/ssrf: SSRF guard", () => {
       } catch (err) {
         expect(err).toBeInstanceOf(AIProviderError);
         expect((err as AIProviderError).code).toBe("ssrf_blocked");
+        if (
+          badUrl.includes("[::127.") ||
+          badUrl.includes("[::10.") ||
+          badUrl.includes("[64:ff9b::") ||
+          badUrl.includes("[ff0")
+        ) {
+          expect((err as AIProviderError).message).toContain(
+            "Blocked private/reserved IPv6 address",
+          );
+        }
       }
     }
   });
@@ -95,5 +120,50 @@ describe("src/ai/ssrf: SSRF guard", () => {
       "https://api.openai.com/v1/embeddings",
       expect.objectContaining({ redirect: "manual" }),
     );
+  });
+
+  it("wraps fetch transport errors in redacted AIProviderError and rethrows AIProviderError as-is", async () => {
+    const hosts = buildAllowedAiHosts({});
+    const syntheticBearer = ["supersecret", "bearer", "value"].join("-");
+    const originalErr = new TypeError(`connect failed Bearer ${syntheticBearer}`);
+    const failingFetch = vi.fn<typeof fetch>(async () => {
+      throw originalErr;
+    });
+
+    let caught: unknown;
+    try {
+      await safeFetch(
+        "https://api.openai.com/v1/embeddings",
+        { method: "POST" },
+        hosts,
+        failingFetch,
+        "openai",
+      );
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(AIProviderError);
+    expect(caught).toMatchObject({
+      code: "provider_request_failed",
+      provider: "openai",
+    });
+    expect((caught as AIProviderError).cause).toBe(originalErr);
+    expect((caught as AIProviderError).message).not.toContain(syntheticBearer);
+    expect((caught as AIProviderError).message).toContain("[REDACTED]");
+
+    const providerErr = new AIProviderError("ssrf_blocked", "openai", "already classified");
+    const classifiedFetch = vi.fn<typeof fetch>(async () => {
+      throw providerErr;
+    });
+    await expect(
+      safeFetch(
+        "https://api.openai.com/v1/embeddings",
+        { method: "POST" },
+        hosts,
+        classifiedFetch,
+        "openai",
+      ),
+    ).rejects.toBe(providerErr);
   });
 });

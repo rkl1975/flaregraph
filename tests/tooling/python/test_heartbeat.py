@@ -33,6 +33,7 @@ def make_heartbeat_server(
     require_access: bool = False,
     mcp_mode: str = "json",
     status_body_override: dict[str, object] | str | None = None,
+    episode_body_override: dict[str, object] | list[object] | str | None = None,
 ) -> tuple[LocalHttpStubServer, list[str]]:
     deleted_uuids: list[str] = []
 
@@ -113,7 +114,14 @@ def make_heartbeat_server(
                     send_json(self, 200, payload)
                 return
             if self.path == "/v1/episodes":
-                send_json(self, 202, {"episode_uuid": EPISODE_UUID, "status": "queued"})
+                if isinstance(episode_body_override, str):
+                    send_raw(self, 202, "application/json", episode_body_override)
+                elif isinstance(episode_body_override, list):
+                    send_raw(self, 202, "application/json", json.dumps(episode_body_override))
+                elif episode_body_override is not None:
+                    send_json(self, 202, episode_body_override)
+                else:
+                    send_json(self, 202, {"episode_uuid": EPISODE_UUID, "status": "queued"})
                 return
             if self.path == "/v1/search/nodes":
                 send_json(self, 200, {"nodes": [{"uuid": "ent-0", "name": "Entity 0"}], "count": 1})
@@ -250,6 +258,56 @@ class HeartbeatScriptTests(unittest.TestCase):
                     )
                     self.assertNotEqual(res_bad.returncode, 0)
                     self.assertIn("FAIL [2/3]", res_bad.stderr)
+
+    def test_rejects_leading_zero_max_dlq_and_timeout(self) -> None:
+        env = self._env()
+        for bad_val in ("00", "08", "09", "010"):
+            with self.subTest(flag="--max-dlq", val=bad_val):
+                res = subprocess.run(
+                    ["bash", str(HEARTBEAT_SCRIPT), "--url", "http://127.0.0.1:9", "--max-dlq", bad_val],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 2, res.stderr)
+                self.assertIn("leading zeros", res.stderr)
+        for bad_val in ("0", "00", "08", "09", "010"):
+            with self.subTest(flag="--timeout", val=bad_val):
+                res = subprocess.run(
+                    ["bash", str(HEARTBEAT_SCRIPT), "--url", "http://127.0.0.1:9", "--timeout", bad_val],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 2, res.stderr)
+                self.assertIn("leading zeros", res.stderr)
+
+    def test_write_probe_invalid_episode_response_fails_cleanly_without_delete(self) -> None:
+        env = self._env()
+        for label, override in (
+            ("malformed_json", "{not-json"),
+            ("root_array", ["ep-1"]),
+            ("null_uuid", {"episode_uuid": None}),
+            ("int_uuid", {"episode_uuid": 123}),
+            ("empty_uuid", {"episode_uuid": ""}),
+            ("slash_uuid", {"episode_uuid": "bad/path"}),
+            ("query_uuid", {"episode_uuid": "bad?x=1"}),
+        ):
+            with self.subTest(case=label):
+                stub, deleted = make_heartbeat_server(episode_body_override=override)
+                with stub:
+                    res = subprocess.run(
+                        ["bash", str(HEARTBEAT_SCRIPT), "--url", stub.url, "--write-probe", "--timeout", "1"],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn("FAIL [4/4]: POST /v1/episodes did not return episode_uuid", res.stderr)
+                    self.assertEqual(deleted, [])
 
     def test_rejects_crlf_and_cleans_tmpdir(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

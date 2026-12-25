@@ -35,7 +35,7 @@ interface PreparedImportBatch {
 
 function collectBatchGroupMap(
   items: readonly { uuid: string; group_id: string }[],
-  kind: "episode" | "entity",
+  kind: "episode" | "entity" | "edge",
 ): Map<string, string> {
   const groups = new Map<string, string>();
   for (const item of items) {
@@ -100,6 +100,7 @@ async function validateImportReferences(
 ): Promise<void> {
   const incomingEpisodeGroups = collectBatchGroupMap(parsed.episodes, "episode");
   const incomingEntityGroups = collectBatchGroupMap(parsed.entities, "entity");
+  collectBatchGroupMap(parsed.edges, "edge");
 
   const neededEpisodeUuids = new Set<string>(parsed.episodes.map((ep) => ep.uuid));
   const neededEntityUuids = new Set<string>(parsed.entities.map((e) => e.uuid));

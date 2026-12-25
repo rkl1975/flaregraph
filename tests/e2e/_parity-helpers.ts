@@ -2,8 +2,9 @@ import { env } from "cloudflare:workers";
 import { expect } from "vitest";
 import type { DecisionProvider } from "../../src/ai/decisions";
 import { type EmbeddingProvider, EXPECTED_EMBEDDING_DIMENSIONS } from "../../src/ai/embeddings";
+import { AIProviderError } from "../../src/ai/errors";
 import type { ExtractionProvider, ExtractStructuredParams } from "../../src/ai/extraction";
-import { type AIProviderBundle, AIProviderError } from "../../src/ai/provider";
+import type { AIProviderBundle } from "../../src/ai/provider";
 import { createMockAIProviders } from "../helpers/ai";
 import {
   callMcpTool as callMcpToolHelper,

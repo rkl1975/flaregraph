@@ -58,10 +58,7 @@ export async function resolveSearchScope(
   requestedTenantId?: string,
 ): Promise<SearchScope> {
   const allowedGroups = resolveReadableGroupIds(auth, requestedGroupIds);
-  const effectiveRequestedTenantId =
-    requestedTenantId ??
-    (auth.kind === "bootstrap" && auth.tenantId !== "__platform__" ? auth.tenantId : undefined);
-  const tenantId = await resolveTargetTenantId(db, auth, effectiveRequestedTenantId);
+  const tenantId = await resolveTargetTenantId(db, auth, requestedTenantId);
   const scopedAuth: AuthContext = auth.tenantId === tenantId ? auth : { ...auth, tenantId };
   return { tenantId, allowedGroups, scopedAuth };
 }

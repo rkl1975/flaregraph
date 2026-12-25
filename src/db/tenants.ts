@@ -16,6 +16,9 @@ export async function createTenant(
   input: CreateTenantInput,
 ): Promise<TenantRecord> {
   assertUtf8MaxBytes(input.id, "tenant_id", MAX_IDENTIFIER_BYTES);
+  if (input.id === "__platform__") {
+    throw new AuthError(400, "invalid_input", 'tenant_id "__platform__" is reserved');
+  }
   if (typeof input.name !== "string" || input.name.trim().length === 0) {
     throw new AuthError(400, "invalid_input", "tenant name must be a non-empty string");
   }
@@ -72,16 +75,19 @@ export async function resolveTargetTenantId(
     return auth.tenantId;
   }
 
-  if (requestedTenantId === undefined || requestedTenantId.length === 0) {
+  const effectiveTenantId =
+    requestedTenantId ??
+    (auth.kind === "bootstrap" && auth.tenantId !== "__platform__" ? auth.tenantId : undefined);
+  if (effectiveTenantId === undefined || effectiveTenantId.length === 0) {
     throw new AuthError(
       400,
       "tenant_id_required",
       "tenant_id is required for platform admin operations",
     );
   }
-  assertUtf8MaxBytes(requestedTenantId, "tenant_id", MAX_IDENTIFIER_BYTES);
+  assertUtf8MaxBytes(effectiveTenantId, "tenant_id", MAX_IDENTIFIER_BYTES);
 
-  const tenant = await getTenantById(db, requestedTenantId);
+  const tenant = await getTenantById(db, effectiveTenantId);
   if (!tenant) {
     throw new AuthError(404, "tenant_not_found", "Target tenant does not exist");
   }

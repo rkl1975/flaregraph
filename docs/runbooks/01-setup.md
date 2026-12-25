@@ -162,6 +162,20 @@ Wrangler does not provide a local Vectorize implementation. Before running inter
 ]
 ```
 
+Apply migrations to the local staging D1 database and create gitignored `.dev.vars.staging` with your three required platform secrets (plus any external AI provider key you enable, such as `GEMINI_API_KEY`; Wrangler loads `.dev.vars.<env>` automatically for `--env staging`):
+
+```bash
+npx wrangler d1 migrations apply flaregraph-db-staging --env staging --local -c wrangler.local.jsonc
+
+cat <<'EOF' > .dev.vars.staging
+BOOTSTRAP_ADMIN_TOKEN=<your-staging-bootstrap-admin-token>
+API_KEY_PEPPER=<your-staging-api-key-pepper>
+CONFIRM_TOKEN_SECRET=<your-staging-confirm-token-secret>
+GEMINI_API_KEY=<your-gemini-api-key>
+EOF
+chmod 600 .dev.vars.staging
+```
+
 Then run interactive remote dev against staging:
 
 ```bash

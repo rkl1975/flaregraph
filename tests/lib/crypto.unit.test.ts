@@ -48,6 +48,13 @@ describe("src/lib/crypto", () => {
     expect(() => base64UrlToBytes("ab/c")).toThrow();
     expect(() => base64UrlToBytes("ab c")).toThrow();
     expect(() => base64UrlToBytes("ab\nc")).toThrow();
+    // Reject non-canonical trailing padding bits
+    expect(() => base64UrlToBytes("AB")).toThrow("Non-canonical base64url string");
+    expect(() => base64UrlToBytes("AR")).toThrow("Non-canonical base64url string");
+    expect(() => base64UrlToBytes("AAB")).toThrow("Non-canonical base64url string");
+    expect(Array.from(base64UrlToBytes("AA"))).toEqual([0]);
+    expect(Array.from(base64UrlToBytes("AQ"))).toEqual([1]);
+    expect(Array.from(base64UrlToBytes("AAA"))).toEqual([0, 0]);
   });
 
   it("returns Uint8Array<ArrayBuffer> usable with crypto.subtle.verify", async () => {

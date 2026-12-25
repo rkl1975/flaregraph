@@ -89,7 +89,7 @@ function assertValidConfirmScope(tenantId: string, keyId: string, action: string
 export function stripConfirmControlFields(
   params: Record<string, unknown>,
 ): Record<string, unknown> {
-  const stripped: Record<string, unknown> = {};
+  const stripped: Record<string, unknown> = Object.create(null);
   for (const [key, value] of Object.entries(params)) {
     if (key === "dry_run" || key === "confirm_token") {
       continue;

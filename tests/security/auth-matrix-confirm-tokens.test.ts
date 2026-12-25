@@ -3,8 +3,10 @@ import { getApiKeyById } from "../../src/db/api-keys";
 import { bytesToBase64Url } from "../../src/lib/crypto";
 import {
   CONFIRM_TOKEN_TTL_MS,
+  computeParamsHash,
   consumeConfirmToken,
   issueConfirmToken,
+  stripConfirmControlFields,
 } from "../../src/security/confirm-token";
 import {
   DEFAULT_TEST_NOW_ISO,
@@ -508,6 +510,32 @@ describe("src/security/confirm-token: security matrix (two-phase confirm_token)"
         status: 403,
         code: "confirm_token_invalid",
       });
+    });
+
+    it("preserves own __proto__ keys in stripConfirmControlFields and computeParamsHash", async () => {
+      const withProtoA = JSON.parse(
+        '{"group_id":"g1","dry_run":true,"confirm_token":"fgct_x","__proto__":{"role":"admin"}}',
+      ) as Record<string, unknown>;
+      const withProtoB = JSON.parse('{"group_id":"g1","__proto__":{"role":"user"}}') as Record<
+        string,
+        unknown
+      >;
+      const withoutProto = { group_id: "g1" };
+
+      const stripped = stripConfirmControlFields(withProtoA);
+      expect(Object.getPrototypeOf(stripped)).toBeNull();
+      expect(Object.hasOwn(stripped, "__proto__")).toBe(true);
+      expect(Object.hasOwn(stripped, "dry_run")).toBe(false);
+      expect(Object.hasOwn(stripped, "confirm_token")).toBe(false);
+      expect(Object.getOwnPropertyDescriptor(stripped, "__proto__")?.value).toEqual({
+        role: "admin",
+      });
+
+      const hashA = await computeParamsHash(withProtoA);
+      const hashB = await computeParamsHash(withProtoB);
+      const hashPlain = await computeParamsHash(withoutProto);
+      expect(hashA).not.toBe(hashPlain);
+      expect(hashA).not.toBe(hashB);
     });
   });
 });

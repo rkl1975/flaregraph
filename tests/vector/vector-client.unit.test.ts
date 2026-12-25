@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { AuthError } from "../../src/auth/types";
+import * as vectorClientModule from "../../src/vector/client";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
 import { VECTOR_DIMENSIONS } from "../../src/vector/constants";
 import { MockVectorize, makeApiKeyAuth, makeBasisVector } from "../helpers/pure";
@@ -505,5 +506,28 @@ describe("src/vector/client: v2 mutationId responses", () => {
     const deleted = await client.deleteByIds(upserted.ids);
     expect(deleted.count).toBe(1);
     expect(deleted.ids).toEqual(upserted.ids);
+  });
+});
+
+describe("src/vector/client: sentinel guard and removed dead export", () => {
+  it('rejects reserved "__platform__" tenantId in queryScoped and no longer exports labelToKind', async () => {
+    expect("labelToKind" in vectorClientModule).toBe(false);
+
+    const mock = new MockVectorize();
+    const client = new TenantVectorizeClient(mock);
+    const platformAuth = {
+      kind: "bootstrap" as const,
+      tenantId: "__platform__",
+      keyId: "bootstrap",
+      scopes: ["read", "write", "admin"] as ("read" | "write" | "admin")[],
+      allowedGroupIds: null,
+    };
+
+    await expect(
+      client.queryScoped(platformAuth, {
+        vector: makeBasisVector(0),
+        kind: "entity",
+      }),
+    ).rejects.toMatchObject({ status: 400, code: "invalid_input" });
   });
 });

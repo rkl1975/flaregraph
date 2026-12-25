@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { AIProviderError, resolveAIProviders } from "../../src/ai/provider";
+import { AIProviderError } from "../../src/ai/errors";
+import { resolveAIProviders } from "../../src/ai/provider";
+import {
+  isOpenAIStrictCompatibleSchema,
+  toGeminiResponseSchema,
+} from "../../src/ai/structured-output";
+import { EpisodeExtractionSchema } from "../../src/graph/extraction-schema";
 import { makeMockAiBinding, makeTestEnv } from "./_fixtures";
 
 afterEach(() => {
@@ -89,13 +95,39 @@ describe("src/ai/extraction: ExtractionProvider adapters (all 4 providers)", () 
     expect(text).toBe("Saga summary text");
   });
 
-  it("supports openai structured extraction and rejects malformed JSON / schema mismatch", async () => {
+  it("supports openai structured extraction (strict only when schema-compatible) and rejects malformed JSON / schema mismatch", async () => {
+    const StrictExtractionSchema = z.object({
+      entities: z.array(
+        z.object({
+          name: z.string(),
+          label: z.string(),
+        }),
+      ),
+    });
+
+    const strictFlags: boolean[] = [];
     const fetchMock = vi.fn<typeof fetch>(async (_url, init) => {
       const body = JSON.parse(String(init?.body)) as {
         response_format?: { type: string; json_schema: { strict: boolean; name: string } };
       };
       expect(body.response_format?.type).toBe("json_schema");
-      expect(body.response_format?.json_schema.strict).toBe(true);
+      strictFlags.push(Boolean(body.response_format?.json_schema.strict));
+
+      if (body.response_format?.json_schema.name === "episode_extraction") {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({ entities: [], facts: [] }),
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+
       expect(body.response_format?.json_schema.name).toBe("extract_entities");
 
       return new Response(
@@ -120,10 +152,19 @@ describe("src/ai/extraction: ExtractionProvider adapters (all 4 providers)", () 
     const extracted = await bundle.extraction.extractStructured({
       system: "Extract",
       prompt: "Bob",
-      schema: ExtractionSchema,
+      schema: StrictExtractionSchema,
       schemaName: "extract_entities",
     });
     expect(extracted.entities[0]?.name).toBe("Bob");
+
+    const episode = await bundle.extraction.extractStructured({
+      system: "Extract episode",
+      prompt: "Empty episode",
+      schema: EpisodeExtractionSchema,
+      schemaName: "episode_extraction",
+    });
+    expect(episode).toEqual({ entities: [], facts: [] });
+    expect(strictFlags).toEqual([true, false]);
 
     const syntheticBearer = ["supersecret", "token", "value"].join("-");
     const malformedFetch = vi.fn<typeof fetch>(
@@ -356,5 +397,144 @@ describe("src/ai/extraction: ExtractionProvider adapters (all 4 providers)", () 
     expect((thrown as Error).message).toContain(
       "Invalid API key [REDACTED]; authentication failed",
     );
+  });
+
+  it("checks OpenAI strict compatibility recursively across combinators, items, and defs", () => {
+    expect(
+      isOpenAIStrictCompatibleSchema({
+        type: "object",
+        properties: {
+          a: { type: "string" },
+          b: { $ref: "#/$defs/node" },
+        },
+        required: ["a", "b"],
+        additionalProperties: false,
+        $defs: {
+          node: {
+            anyOf: [
+              {
+                type: "object",
+                properties: {
+                  items: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      properties: { id: { type: "string" } },
+                      required: ["id"],
+                      additionalProperties: false,
+                    },
+                  },
+                },
+                required: ["items"],
+                additionalProperties: false,
+              },
+              { type: "null" },
+            ],
+          },
+        },
+      }),
+    ).toBe(true);
+
+    expect(
+      isOpenAIStrictCompatibleSchema({
+        type: "object",
+        properties: { a: { type: "string" } },
+        required: ["a"],
+      }),
+    ).toBe(false);
+
+    expect(
+      isOpenAIStrictCompatibleSchema({
+        type: "object",
+        propertyNames: { type: "string" },
+        additionalProperties: false,
+      }),
+    ).toBe(false);
+
+    expect(
+      isOpenAIStrictCompatibleSchema({
+        type: "object",
+        properties: { a: { type: "string" }, b: { type: "string" } },
+        required: ["a"],
+        additionalProperties: false,
+      }),
+    ).toBe(false);
+
+    expect(
+      isOpenAIStrictCompatibleSchema({
+        oneOf: [
+          {
+            type: "object",
+            properties: { ok: { type: "boolean" } },
+            required: ["ok"],
+            additionalProperties: false,
+          },
+          {
+            type: "object",
+            properties: { bad: { type: "string" } },
+            required: [],
+            additionalProperties: false,
+          },
+        ],
+      }),
+    ).toBe(false);
+
+    expect(
+      isOpenAIStrictCompatibleSchema({
+        definitions: {
+          loose: {
+            type: "object",
+            properties: { x: { type: "number" } },
+            required: ["x"],
+            additionalProperties: true,
+          },
+        },
+      }),
+    ).toBe(false);
+
+    expect(
+      isOpenAIStrictCompatibleSchema({
+        allOf: [
+          {
+            type: "array",
+            items: {
+              type: "object",
+              properties: { k: { type: "string" } },
+              required: ["k"],
+              additionalProperties: true,
+            },
+          },
+        ],
+      }),
+    ).toBe(false);
+  });
+
+  it("preserves user property names matching stripped JSON Schema keywords in toGeminiResponseSchema", () => {
+    const FieldNameCollisionSchema = z.object({
+      default: z.string().min(1).default("fallback"),
+      maxLength: z.number(),
+      minItems: z.array(z.string()).min(1).max(3),
+      additionalProperties: z.boolean(),
+      propertyNames: z.string(),
+    });
+
+    const geminiSchema = toGeminiResponseSchema(FieldNameCollisionSchema) as {
+      properties: Record<string, Record<string, unknown>>;
+      additionalProperties?: unknown;
+    };
+
+    expect(geminiSchema.additionalProperties).toBeUndefined();
+    expect(Object.keys(geminiSchema.properties).sort()).toEqual([
+      "additionalProperties",
+      "default",
+      "maxLength",
+      "minItems",
+      "propertyNames",
+    ]);
+    expect(geminiSchema.properties.default).toEqual({ type: "string" });
+    expect(geminiSchema.properties.minItems).toEqual({
+      type: "array",
+      items: { type: "string" },
+    });
   });
 });

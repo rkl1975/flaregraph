@@ -39,9 +39,9 @@ function freezeRule(rule: SecretPatternRule): SecretPatternRule {
 const FLAREGRAPH_API_KEY_RULE = freezeRule({
   id: "flaregraph_api_key",
   category: "flaregraph_api_key",
-  detectPattern: /\bfg_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}\b/,
+  detectPattern: /\bfg_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/,
   redactPattern: {
-    source: "\\bfg_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}\\b",
+    source: "\\bfg_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])",
     flags: "g",
   },
   replacement: "fg_[REDACTED]",
@@ -50,9 +50,9 @@ const FLAREGRAPH_API_KEY_RULE = freezeRule({
 const LEGACY_GRAPHITI_API_KEY_RULE = freezeRule({
   id: "legacy_graphiti_api_key",
   category: "legacy_graphiti_api_key",
-  detectPattern: /\bgcf_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}\b/,
+  detectPattern: /\bgcf_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/,
   redactPattern: {
-    source: "\\bgcf_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}\\b",
+    source: "\\bgcf_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])",
     flags: "g",
   },
   replacement: "gcf_[REDACTED]",
@@ -61,9 +61,9 @@ const LEGACY_GRAPHITI_API_KEY_RULE = freezeRule({
 const CONFIRM_TOKEN_RULE = freezeRule({
   id: "confirm_token",
   category: "confirm_token",
-  detectPattern: /\bfgct_[A-Za-z0-9_-]{10,}\b/,
+  detectPattern: /\bfgct_[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])/,
   redactPattern: {
-    source: "\\bfgct_[A-Za-z0-9_-]{10,}\\b",
+    source: "\\bfgct_[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])",
     flags: "g",
   },
   replacement: "fgct_[REDACTED]",
@@ -72,9 +72,9 @@ const CONFIRM_TOKEN_RULE = freezeRule({
 const LEGACY_CONFIRM_TOKEN_RULE = freezeRule({
   id: "legacy_confirm_token",
   category: "confirm_token",
-  detectPattern: /\bgcfct_[A-Za-z0-9_-]{10,}\b/,
+  detectPattern: /\bgcfct_[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])/,
   redactPattern: {
-    source: "\\bgcfct_[A-Za-z0-9_-]{10,}\\b",
+    source: "\\bgcfct_[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])",
     flags: "g",
   },
   replacement: "gcfct_[REDACTED]",
@@ -83,9 +83,9 @@ const LEGACY_CONFIRM_TOKEN_RULE = freezeRule({
 const GOOGLE_API_KEY_RULE = freezeRule({
   id: "google_api_key",
   category: "google_api_key",
-  detectPattern: /\bAIza[0-9A-Za-z_-]{33,}\b/,
+  detectPattern: /\bAIza[0-9A-Za-z_-]{33,}(?![A-Za-z0-9_-])/,
   redactPattern: {
-    source: "\\bAIza[0-9A-Za-z_-]{33,}\\b",
+    source: "\\bAIza[0-9A-Za-z_-]{33,}(?![A-Za-z0-9_-])",
     flags: "g",
   },
   replacement: "AIza[REDACTED]",
@@ -94,9 +94,9 @@ const GOOGLE_API_KEY_RULE = freezeRule({
 const OPENAI_API_KEY_RULE = freezeRule({
   id: "openai_api_key",
   category: "openai_api_key",
-  detectPattern: /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b/,
+  detectPattern: /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/,
   redactPattern: {
-    source: "\\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\\b",
+    source: "\\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])",
     flags: "g",
   },
   replacement: "sk-[REDACTED]",

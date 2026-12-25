@@ -5,6 +5,7 @@ import { ReembedGraphSchema } from "../schemas/synthesis";
 import type { IssueConfirmTokenResult } from "../security/confirm-token";
 import { parseInput } from "./errors";
 import {
+  normalizeCamelAliases,
   requireWorkflowBinding,
   resolveServiceTenantId,
   runConfirmTokenGate,
@@ -27,14 +28,17 @@ export async function reembedGraphService(
   if (!isFeatureFlagEnabled(deps.env.FEATURE_BULK_REEMBED)) {
     throw new AuthError(403, "feature_disabled", "Bulk re-embedding is disabled");
   }
-  const parsed = parseInput(ReembedGraphSchema, input);
+  const parsed = parseInput(
+    ReembedGraphSchema,
+    normalizeCamelAliases(input, {
+      tenantId: "tenant_id",
+      groupId: "group_id",
+      dryRun: "dry_run",
+      confirmToken: "confirm_token",
+    }),
+  );
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
   assertGroupAllowed(auth, parsed.group_id);
-
-  const confirmSecret = deps.env.CONFIRM_TOKEN_SECRET;
-  if (!confirmSecret || confirmSecret.trim().length === 0) {
-    throw new AuthError(503, "server_misconfigured", "CONFIRM_TOKEN_SECRET is not configured");
-  }
 
   const workflow = requireWorkflowBinding(
     deps.env.REEMBED_GRAPH_WORKFLOW,
@@ -50,7 +54,6 @@ export async function reembedGraphService(
     params: { tenant_id: tenantId, group_id: parsed.group_id },
     dryRun: parsed.dry_run,
     confirmToken: parsed.confirm_token,
-    secret: confirmSecret,
     nowMs: deps.nowMs?.(),
     getImpact: async () => {
       const [entRow, edgeRow, commRow] = await Promise.all([

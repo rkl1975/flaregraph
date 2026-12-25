@@ -5,9 +5,9 @@ import { createLogger, type StructuredLogger } from "../observability/logger";
 import type { AppEnv } from "../types/env";
 import type { AddEpisodeParams } from "../types/workflows";
 
-export const QUEUE_RETRY_BASE_DELAY_SECONDS = 10;
-export const QUEUE_RETRY_MAX_DELAY_SECONDS = 300;
-export const QUEUE_RETRY_JITTER_RATIO = 0.2;
+const QUEUE_RETRY_BASE_DELAY_SECONDS = 10;
+const QUEUE_RETRY_MAX_DELAY_SECONDS = 300;
+const QUEUE_RETRY_JITTER_RATIO = 0.2;
 export const CLOUDFLARE_QUEUE_MESSAGE_MAX_BYTES = 128_000;
 export const QUEUE_MESSAGE_METADATA_RESERVE_BYTES = 512;
 // Cloudflare Queues caps sendBatch() at 256 KB total; chunk conservatively at 200 KB.
@@ -121,7 +121,15 @@ export async function handleIngestQueueBatch(
 
   for (const msg of batch.messages) {
     const params = msg.body;
-    if (!params || typeof params.episodeUuid !== "string" || params.episodeUuid.length === 0) {
+    if (
+      !params ||
+      typeof params.episodeUuid !== "string" ||
+      params.episodeUuid.length === 0 ||
+      typeof params.tenantId !== "string" ||
+      params.tenantId.trim().length === 0 ||
+      typeof params.groupId !== "string" ||
+      params.groupId.trim().length === 0
+    ) {
       logger.error("ingest_queue_invalid_message", { messageId: msg.id });
       msg.ack();
       acked += 1;

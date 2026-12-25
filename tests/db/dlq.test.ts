@@ -120,4 +120,64 @@ describe("src/db/dlq: recordIngestionDlq, listIngestionDlq, and claimDlqEntryFor
     expect(await listIngestionDlq(testEnv.DB, "tenant-a", { groupIds: [] })).toEqual([]);
     expect(await listIngestionDlq(testEnv.DB, "tenant-b", { includeReplayed: true })).toEqual([]);
   });
+
+  it("rejects cross-tenant DLQ id collisions and returns persisted replayed_at on same-tenant upsert", async () => {
+    const initial = await recordIngestionDlq(testEnv.DB, {
+      id: "dlq-shared-id",
+      tenantId: "tenant-a",
+      groupId: "group-a",
+      workflowId: "wf-1",
+      stepName: "step-1",
+      error: new Error("first failure"),
+      payload: { attempt: 1 },
+      nowMs: 1700000001000,
+    });
+    expect(initial.replayed_at).toBeNull();
+
+    // Cross-tenant collision with the same id must fail with 409 dlq_id_conflict
+    await expect(
+      recordIngestionDlq(testEnv.DB, {
+        id: "dlq-shared-id",
+        tenantId: "tenant-b",
+        groupId: "group-b",
+        workflowId: "wf-2",
+        stepName: "step-2",
+        error: new Error("attacker overwrite"),
+        payload: { attempt: 2 },
+        nowMs: 1700000002000,
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "dlq_id_conflict" });
+
+    // Confirm tenant-a's row was untouched
+    const [afterConflict] = await listIngestionDlq(testEnv.DB, "tenant-a", {
+      includeReplayed: true,
+    });
+    expect(afterConflict?.tenant_id).toBe("tenant-a");
+    expect(afterConflict?.step_name).toBe("step-1");
+    expect(afterConflict?.error_message).toBe("first failure");
+
+    // Claim for replay, then upsert again for the same tenant: replayed_at must match D1
+    const claimed = await claimDlqEntryForReplay(
+      testEnv.DB,
+      "tenant-a",
+      "dlq-shared-id",
+      1700000003000,
+    );
+    expect(claimed?.replayed_at).toBe(1700000003000);
+
+    const updatedAfterReplay = await recordIngestionDlq(testEnv.DB, {
+      id: "dlq-shared-id",
+      tenantId: "tenant-a",
+      groupId: "group-a",
+      workflowId: "wf-1",
+      stepName: "step-1-retry",
+      error: new Error("second failure"),
+      payload: { attempt: 2 },
+      nowMs: 1700000004000,
+    });
+    expect(updatedAfterReplay.replayed_at).toBe(1700000003000);
+    expect(updatedAfterReplay.created_at).toBe(1700000001000);
+    expect(updatedAfterReplay.step_name).toBe("step-1-retry");
+    expect(updatedAfterReplay.error_message).toBe("second failure");
+  });
 });

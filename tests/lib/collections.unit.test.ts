@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { chunkArray, compareLex, parseJsonStringArray } from "../../src/lib/collections";
+import {
+  chunkArray,
+  compareLex,
+  parseDistinctJsonStringArray,
+  parseJsonStringArray,
+} from "../../src/lib/collections";
 
 describe("src/lib/collections", () => {
   it("chunks arrays evenly and rejects non-positive or non-integer chunk sizes", () => {
@@ -18,6 +23,17 @@ describe("src/lib/collections", () => {
     expect(parseJsonStringArray("{}")).toEqual([]);
     expect(parseJsonStringArray('"hello"')).toEqual([]);
     expect(parseJsonStringArray("{invalid")).toEqual([]);
+  });
+
+  it("deduplicates parsed JSON string arrays in first-seen order", () => {
+    expect(parseDistinctJsonStringArray('["b","a","","b",1,null,"c","a"]')).toEqual([
+      "b",
+      "a",
+      "c",
+    ]);
+    expect(parseDistinctJsonStringArray("[]")).toEqual([]);
+    expect(parseDistinctJsonStringArray("{}")).toEqual([]);
+    expect(parseDistinctJsonStringArray("{invalid")).toEqual([]);
   });
 
   it("compares strings in deterministic code-unit lexicographic order", () => {

@@ -44,6 +44,9 @@ export function base64UrlToBytes(b64url: string): Uint8Array<ArrayBuffer> {
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
+  if (bytesToBase64Url(bytes) !== b64url) {
+    throw new Error("Non-canonical base64url string");
+  }
   return bytes;
 }
 

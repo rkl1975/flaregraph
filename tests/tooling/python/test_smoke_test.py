@@ -298,35 +298,48 @@ class SmokeScriptTests(unittest.TestCase):
             self.assertIn("FAIL [3/6]", res.stderr)
             self.assertIn("exceeds --max-dlq 0", res.stderr)
 
-        # 4. Invalid --max-dlq value is rejected with exit code 2
-        res_bad = subprocess.run(
-            ["bash", str(SMOKE_SCRIPT), "--url", "http://127.0.0.1:9", "--max-dlq", "abc"],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(res_bad.returncode, 2)
+        # 4. Invalid --max-dlq values (non-numeric and leading-zero octal forms) are rejected with exit code 2
+        for bad_max_dlq in ("abc", "00", "08", "09", "010"):
+            with self.subTest(bad_max_dlq=bad_max_dlq):
+                res_bad = subprocess.run(
+                    ["bash", str(SMOKE_SCRIPT), "--url", "http://127.0.0.1:9", "--max-dlq", bad_max_dlq],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res_bad.returncode, 2, res_bad.stderr)
+                self.assertIn("leading zeros", res_bad.stderr)
 
     def test_status_malformed_or_unknown_dlq_fails_closed(self) -> None:
         env = clean_probe_env()
         env["API_KEY"] = TEST_SMOKE_KEY
 
-        # 1. Invalid JSON body on authenticated /v1/status fails check 3 (with and without --max-dlq)
-        stub_bad_json, _ = make_smoke_server(status_raw_body="{not-json")
-        with stub_bad_json:
-            for extra_args in ([], ["--max-dlq", "0"]):
-                with self.subTest(case="invalid_json", extra_args=extra_args):
-                    res = subprocess.run(
-                        ["bash", str(SMOKE_SCRIPT), "--url", stub_bad_json.url, *extra_args],
-                        env=env,
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
-                    self.assertNotEqual(res.returncode, 0)
-                    self.assertIn("FAIL [3/6]", res.stderr)
-                    self.assertIn("invalid JSON", res.stderr)
+        # 1. Invalid JSON and non-dict root/counts bodies on authenticated /v1/status fail check 3
+        for case_label, raw_body in (
+            ("invalid_json", "{not-json"),
+            ("root_array", "[]"),
+            ("root_null", "null"),
+            ("root_string", '"ok"'),
+            ("counts_null", '{"status":"ok","counts":null}'),
+            ("counts_array", '{"status":"ok","counts":[]}'),
+            ("counts_string", '{"status":"ok","counts":"bad"}'),
+            ("counts_int", '{"status":"ok","counts":5}'),
+        ):
+            stub_bad_json, _ = make_smoke_server(status_raw_body=raw_body)
+            with stub_bad_json:
+                for extra_args in ([], ["--max-dlq", "0"]):
+                    with self.subTest(case=case_label, extra_args=extra_args):
+                        res = subprocess.run(
+                            ["bash", str(SMOKE_SCRIPT), "--url", stub_bad_json.url, *extra_args],
+                            env=env,
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                        self.assertNotEqual(res.returncode, 0)
+                        self.assertIn("FAIL [3/6]", res.stderr)
+                        self.assertIn("invalid JSON", res.stderr)
 
         # 2. Non-integer counts.dlq_pending fails check 3 (with and without --max-dlq)
         stub_bad_dlq, _ = make_smoke_server(dlq_pending="bad")
@@ -612,11 +625,9 @@ class SmokeScriptTests(unittest.TestCase):
                 self.assertIn("FAIL [3/6]", res_gated.stderr)
                 self.assertIn("dlq_pending=unknown", res_gated.stderr)
 
-            # Fallback checkers still reject invalid health/MCP payloads without python3
+            # Fallback checkers still reject invalid health/MCP payloads (including empty tools arrays) without python3
             bad_health = Path(fake_bin) / "bad_health.json"
             bad_health.write_text('{"status":"degraded"}', encoding="utf-8")
-            bad_mcp = Path(fake_bin) / "bad_mcp.json"
-            bad_mcp.write_text('{"jsonrpc":"2.0","id":1,"result":{}}', encoding="utf-8")
             fallback_env = clean_probe_env()
             fallback_env.pop("BASH_ENV", None)
             fallback_env.pop("ENV", None)
@@ -636,21 +647,31 @@ class SmokeScriptTests(unittest.TestCase):
                 check=False,
             )
             self.assertNotEqual(res_health.returncode, 0)
-            res_mcp = subprocess.run(
-                [
-                    str(Path(fake_bin) / "bash"),
-                    "-c",
-                    'source "$1"; check_mcp_tools_json "$2"',
-                    "_",
-                    str(PROBE_COMMON_LIB),
-                    str(bad_mcp),
-                ],
-                env=fallback_env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertNotEqual(res_mcp.returncode, 0)
+            for label, mcp_body in (
+                ("missing_tools", '{"jsonrpc":"2.0","id":1,"result":{}}'),
+                ("empty_tools", '{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}'),
+                ("empty_tools_ws", '{"jsonrpc":"2.0","id":1,"result":{"tools": [ \n ] }}'),
+                ("tools_null", '{"jsonrpc":"2.0","id":1,"result":{"tools":null}}'),
+                ("tools_object", '{"jsonrpc":"2.0","id":1,"result":{"tools":{}}}'),
+            ):
+                with self.subTest(mcp_fallback_bad=label):
+                    bad_mcp = Path(fake_bin) / f"bad_mcp_{label}.json"
+                    bad_mcp.write_text(mcp_body, encoding="utf-8")
+                    res_mcp = subprocess.run(
+                        [
+                            str(Path(fake_bin) / "bash"),
+                            "-c",
+                            'source "$1"; check_mcp_tools_json "$2"',
+                            "_",
+                            str(PROBE_COMMON_LIB),
+                            str(bad_mcp),
+                        ],
+                        env=fallback_env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(res_mcp.returncode, 0, mcp_body)
 
 
 if __name__ == "__main__":

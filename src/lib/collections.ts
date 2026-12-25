@@ -21,6 +21,10 @@ export function parseJsonStringArray(raw: string): string[] {
   }
 }
 
+export function parseDistinctJsonStringArray(raw: string): string[] {
+  return Array.from(new Set(parseJsonStringArray(raw)));
+}
+
 export function compareLex(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }

@@ -7,11 +7,31 @@ import {
   parseInput,
   toErrorEnvelope,
 } from "../../src/services/errors";
+import * as graphitiBarrel from "../../src/services/graphiti";
 import { ServiceError as ReexportedServiceError } from "../../src/services/graphiti";
 
 describe("src/services/errors: ServiceError, parseInput, and toErrorEnvelope", () => {
   it("exports a single ServiceError class identity across services/errors.ts and services/graphiti.ts", () => {
     expect(ReexportedServiceError).toBe(DirectServiceError);
+  });
+
+  it("re-exports only public groups and runtime symbols from services/graphiti.ts", () => {
+    const exportedKeys = new Set(Object.keys(graphitiBarrel));
+    expect(exportedKeys.has("listGroupsService")).toBe(true);
+    expect(exportedKeys.has("registerGroupService")).toBe(true);
+    expect(exportedKeys.has("resolveServiceDeps")).toBe(true);
+    for (const internalName of [
+      "listTenantRegisteredGroupIds",
+      "assertGroupRegisteredIfStrict",
+      "resolveAiForTenant",
+      "resolveServiceTenantId",
+      "runConfirmTokenGate",
+      "deleteVectorsIfPresent",
+      "normalizeCamelAliases",
+      "requireWorkflowBinding",
+    ]) {
+      expect(exportedKeys.has(internalName), `${internalName} must not be re-exported`).toBe(false);
+    }
   });
 
   it("enforces per-code allowlists for ServiceError and AuthError details", () => {

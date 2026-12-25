@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { AIProviderError, resolveAIProviders } from "../../src/ai/provider";
+import { AIProviderError } from "../../src/ai/errors";
+import { resolveAIProviders } from "../../src/ai/provider";
 import type { AppEnv } from "../../src/types/env";
 import { createMockAIProviders } from "../helpers/ai";
 import { makeTestEnv } from "./_fixtures";

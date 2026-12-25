@@ -58,6 +58,30 @@ export function createJevDecisionProvider(
     });
   }
 
+  function throwJevProviderError(err: unknown, label: string): never {
+    const aiErr = unwrapAIProviderError(err);
+    if (aiErr) {
+      throw aiErr;
+    }
+    const status =
+      typeof err === "object" &&
+      err !== null &&
+      "status" in err &&
+      typeof (err as { status?: unknown }).status === "number"
+        ? (err as { status: number }).status
+        : undefined;
+    throw new AIProviderError(
+      "provider_request_failed",
+      providerName,
+      redactConfiguredSecretValues(
+        `${label}: ${err instanceof Error ? err.message : String(err)}`,
+        [env.TYPESAFE_API_KEY],
+      ),
+      status,
+      { cause: err },
+    );
+  }
+
   return {
     providerName,
     model,
@@ -81,27 +105,7 @@ export function createJevDecisionProvider(
         });
         return buildYesNoDecision(res.answers.q.noul, providerName);
       } catch (err) {
-        const aiErr = unwrapAIProviderError(err);
-        if (aiErr) {
-          throw aiErr;
-        }
-        const status =
-          typeof err === "object" &&
-          err !== null &&
-          "status" in err &&
-          typeof (err as { status?: unknown }).status === "number"
-            ? (err as { status: number }).status
-            : undefined;
-        throw new AIProviderError(
-          "provider_request_failed",
-          providerName,
-          redactConfiguredSecretValues(
-            `Jev decision failed: ${err instanceof Error ? err.message : String(err)}`,
-            [env.TYPESAFE_API_KEY],
-          ),
-          status,
-          { cause: err },
-        );
+        throwJevProviderError(err, "Jev decision failed");
       }
     },
     async decideChoice<K extends string>(
@@ -125,27 +129,7 @@ export function createJevDecisionProvider(
           providerName,
         );
       } catch (err) {
-        const aiErr = unwrapAIProviderError(err);
-        if (aiErr) {
-          throw aiErr;
-        }
-        const status =
-          typeof err === "object" &&
-          err !== null &&
-          "status" in err &&
-          typeof (err as { status?: unknown }).status === "number"
-            ? (err as { status: number }).status
-            : undefined;
-        throw new AIProviderError(
-          "provider_request_failed",
-          providerName,
-          redactConfiguredSecretValues(
-            `Jev choice decision failed: ${err instanceof Error ? err.message : String(err)}`,
-            [env.TYPESAFE_API_KEY],
-          ),
-          status,
-          { cause: err },
-        );
+        throwJevProviderError(err, "Jev choice decision failed");
       }
     },
   };

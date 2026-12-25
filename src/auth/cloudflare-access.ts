@@ -132,7 +132,10 @@ async function fetchJwksForDomain(
     );
   }
 
-  const keys = (body as { keys: AccessJwk[] }).keys;
+  const keys = (body as { keys: unknown[] }).keys.filter(
+    (entry): entry is AccessJwk =>
+      typeof entry === "object" && entry !== null && !Array.isArray(entry),
+  );
   jwksCache.set(domain, { keys, fetchedAtMs: nowMs });
   return keys;
 }

@@ -3,12 +3,12 @@ import type {
   DecideChoiceParams,
   DecideYesNoParams,
   DecisionProvider,
-  RerankResult,
   YesNoDecision,
 } from "../../src/ai/decisions";
 import type { EmbeddingProvider } from "../../src/ai/embeddings";
+import { AIProviderError } from "../../src/ai/errors";
 import type { ExtractionProvider, ExtractStructuredParams } from "../../src/ai/extraction";
-import { type AIProviderBundle, AIProviderError } from "../../src/ai/provider";
+import type { AIProviderBundle } from "../../src/ai/provider";
 import { makeDeterministicVector } from "./vectors";
 
 export function createMockAIProviders(overrides?: Partial<AIProviderBundle>): AIProviderBundle {
@@ -209,7 +209,6 @@ export interface MockDecisionProviderOptions {
   decideChoice?: <K extends string>(
     params: DecideChoiceParams<K>,
   ) => Promise<ChoiceDecision<K>> | ChoiceDecision<K>;
-  rerank?: (query: string, documents: string[]) => Promise<RerankResult[]> | RerankResult[];
 }
 
 export interface RecordedMockDecisionProvider extends DecisionProvider {
@@ -249,11 +248,6 @@ export function createMockDecisionProvider(
       return defaults.decideChoice(params);
     },
   };
-
-  if (options.rerank) {
-    const rerankFn = options.rerank;
-    provider.rerank = async (query: string, documents: string[]) => rerankFn(query, documents);
-  }
 
   return provider;
 }

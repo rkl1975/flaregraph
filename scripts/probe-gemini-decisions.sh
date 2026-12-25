@@ -15,6 +15,11 @@ if [[ -z "$GEMINI_API_KEY" ]]; then
   exit 2
 fi
 
+if [[ "$GEMINI_API_KEY" == *$'\r'* || "$GEMINI_API_KEY" == *$'\n'* ]]; then
+  echo "ERROR: GEMINI_API_KEY must not contain CR or LF characters." >&2
+  exit 2
+fi
+
 for cmd in curl python3; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     echo "ERROR: ${cmd} is required but was not found in PATH." >&2
@@ -70,7 +75,7 @@ import json, sys
 data = json.load(open(sys.argv[1], "r", encoding="utf-8"))
 ans = data.get("answers", {}).get("q", {})
 noul = ans.get("noul")
-if not isinstance(noul, (int, float)) or not (0.0 <= float(noul) <= 1.0):
+if isinstance(noul, bool) or not isinstance(noul, (int, float)) or not (0.0 <= float(noul) <= 1.0):
     print(f"FAIL [1/2]: Invalid noul answer payload: {ans}", file=sys.stderr)
     sys.exit(1)
 print(f"PASS [1/2]: Gemini Decisions noul probe returned HTTP 200 (noul={noul:.3f})")

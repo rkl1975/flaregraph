@@ -1,7 +1,7 @@
 import { assertIngestKeyAuthorized } from "../auth/keys";
 import { assertUtf8MaxBytes } from "../auth/scopes";
 import { AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
-import { parseJsonStringArray } from "../lib/collections";
+import { parseDistinctJsonStringArray } from "../lib/collections";
 import { sha256Hex } from "../lib/crypto";
 import { ServiceError } from "../services/errors";
 import type { AddEpisodeParams } from "../types/workflows";
@@ -234,7 +234,7 @@ export async function upsertSagaEpisode(input: {
     .first<{ uuid: string; episode_uuids: string }>();
 
   const savedUuids = saved
-    ? Array.from(new Set(parseJsonStringArray(saved.episode_uuids)))
+    ? parseDistinctJsonStringArray(saved.episode_uuids)
     : [input.episodeUuid];
   return {
     sagaUuid: saved?.uuid ?? newSagaUuid,
