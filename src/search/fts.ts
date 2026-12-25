@@ -7,8 +7,6 @@ import {
   validateAndDeduplicateEdgeTypes,
 } from "./common";
 
-export type { EntityRecord } from "../db/types";
-
 export const DEFAULT_FTS_MAX_TOKENS = 16;
 export const DEFAULT_FTS_LIMIT = 30;
 export const MAX_FTS_LIMIT = 100;

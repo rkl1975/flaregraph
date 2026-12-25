@@ -1383,9 +1383,7 @@ const d = import("./template-dyn");
     expect(vitestConfigSource).toBeTruthy();
 
     const configuredPureEntries = parsePureNodeUnitTestsFromVitestConfig(vitestConfigSource ?? "");
-    expect(configuredPureEntries).toContain("tests/**/*.unit.test.ts");
-    const standalonePureTests = configuredPureEntries.filter((p) => !p.includes("*"));
-    expect(standalonePureTests.length).toBeGreaterThan(0);
+    expect(configuredPureEntries).toEqual(["tests/**/*.unit.test.ts"]);
 
     const combinedModules = {
       ...RAW_SRC_MODULES,
@@ -1394,19 +1392,12 @@ const d = import("./template-dyn");
     };
     const allTestPaths = new Set(Object.keys(RAW_TEST_MODULES).map(normalizeModulePath));
     // Vite's import.meta.glob excludes the calling module itself to prevent self-import cycles.
-    const selfTestPath = "tests/tooling/architecture-layers.test.ts";
-    const missingStandalone = standalonePureTests.filter(
-      (p) => p !== selfTestPath && !allTestPaths.has(p),
-    );
-    expect(missingStandalone).toEqual([]);
-
+    const selfTestPath = "tests/tooling/architecture-layers.unit.test.ts";
     const unitTestEntries = Array.from(allTestPaths)
-      .filter((p) => p.endsWith(".unit.test.ts") || standalonePureTests.includes(p))
+      .filter((p) => p.endsWith(".unit.test.ts") && p !== selfTestPath)
       .sort();
 
-    expect(unitTestEntries.length).toBeGreaterThanOrEqual(
-      standalonePureTests.filter((p) => p !== selfTestPath).length,
-    );
+    expect(unitTestEntries.length).toBeGreaterThan(0);
 
     const pureHelperGraph = buildDependencyGraph(combinedModules);
     const pureDirectDeps = pureHelperGraph.get("tests/helpers/pure.ts") ?? [];

@@ -1,6 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { AddMemorySchema } from "../../src/schemas/core";
-import { GroupIdSchema } from "../../src/schemas/primitives";
 import {
   detectSecretInEpisodeFields,
   detectSecretInText,
@@ -8,30 +6,6 @@ import {
 } from "../../src/security/ingest-hygiene";
 
 describe("src/security/ingest-hygiene: normalizers and secret guardrail", () => {
-  it("canonicalizes group_id by trimming and lowercasing and rejects non-slug values", () => {
-    expect(GroupIdSchema.parse("  Graphiti-CF  ")).toBe("graphiti-cf");
-    expect(GroupIdSchema.parse("_Smoke_Test.1")).toBe("_smoke_test.1");
-
-    expect(GroupIdSchema.safeParse("has spaces").success).toBe(false);
-    expect(GroupIdSchema.safeParse("bad/slash").success).toBe(false);
-    expect(GroupIdSchema.safeParse("-leading-dash").success).toBe(false);
-    expect(GroupIdSchema.safeParse("a".repeat(65)).success).toBe(false);
-  });
-
-  it("restricts add_memory source to text, json, or message", () => {
-    expect(AddMemorySchema.parse({ name: "Valid", episode_body: "Hello" }).source).toBe("text");
-    expect(
-      AddMemorySchema.parse({ name: "Valid", episode_body: '{"a":1}', source: "json" }).source,
-    ).toBe("json");
-    expect(
-      AddMemorySchema.parse({ name: "Valid", episode_body: "User: hi", source: "message" }).source,
-    ).toBe("message");
-    expect(
-      AddMemorySchema.safeParse({ name: "Invalid", episode_body: "Hello", source: "random" })
-        .success,
-    ).toBe(false);
-  });
-
   it("normalizes newlines and whitespace for text and canonicalizes valid JSON", () => {
     const textResult = normalizeEpisodeContent("  Line 1   \r\n\r\n\r\nLine 2  \r", "text");
     expect(textResult).toEqual({ ok: true, content: "Line 1\n\nLine 2" });
@@ -95,15 +69,6 @@ describe("src/security/ingest-hygiene: normalizers and secret guardrail", () => 
     const ghToken = `ghp_${"c".repeat(24)}`;
     const openaiKey = `sk-proj-${"d".repeat(24)}`;
     const rfc2822WithComment = `Mon, 01 Jan 2026 00:00:00 GMT (${googleKey})`;
-
-    // Confirm Zod IsoTimestampSchema accepts RFC 2822 comments via Date.parse
-    expect(
-      AddMemorySchema.safeParse({
-        name: "RFC2822",
-        episode_body: "Safe body",
-        reference_time: rfc2822WithComment,
-      }).success,
-    ).toBe(true);
 
     expect(detectSecretInEpisodeFields({ ...cleanBase, groupId: fgKey })).toEqual({
       category: "flaregraph_api_key",

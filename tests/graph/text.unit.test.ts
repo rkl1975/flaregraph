@@ -7,6 +7,7 @@ import {
 
 describe("src/graph/text: normalization and deterministic SHA-256 helpers", () => {
   it("normalizes entity names by trimming, lowercasing, and collapsing whitespace", () => {
+    expect(normalizeEntityName("  Alice\t\nSmith  ")).toBe("alice smith");
     expect(normalizeEntityName("  Alice   Marie\t\nSmith  ")).toBe("alice marie smith");
     expect(normalizeEntityName("Graphiti-CF")).toBe("graphiti-cf");
     expect(normalizeEntityName("   ")).toBe("");
