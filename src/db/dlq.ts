@@ -1,7 +1,6 @@
 import { assertUtf8MaxBytes } from "../auth/scopes";
 import { AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
 import { redactObject, redactText } from "../observability/redact";
-import { ServiceError } from "../services/errors";
 import type { IngestionDlqRecord } from "./types";
 
 export type { IngestionDlqRecord } from "./types";
@@ -107,11 +106,7 @@ export async function recordIngestionDlq(
     .run();
 
   if ((result.meta.changes ?? 0) !== 1) {
-    throw new ServiceError(
-      409,
-      "dlq_id_conflict",
-      "DLQ entry id already exists for another tenant",
-    );
+    throw new AuthError(409, "dlq_id_conflict", "DLQ entry id already exists for another tenant");
   }
 
   const persisted = await getIngestionDlqById(db, id, input.tenantId);
