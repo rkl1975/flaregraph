@@ -216,19 +216,38 @@ auth_body="${TMP_DIR}/auth_status.body"
 auth_code=""
 if auth_code="$(curl -sS --max-time 15 -o "$auth_body" -w "%{http_code}" -H "Accept: application/json" -K "$ACCESS_CONFIG" -K "$AUTH_CONFIG" "${WORKER_URL}${STATUS_PATH}")"; then
   if [[ "$auth_code" == "200" ]]; then
-    status_counts="$(extract_status_counts "$auth_body" || true)"
-    dlq_pending=""
-    if [[ "$status_counts" =~ (^|[[:space:]])dlq_pending=([0-9]+)$ ]]; then
-      dlq_pending="${BASH_REMATCH[2]}"
-    fi
-    if [[ -n "$dlq_pending" ]] && [[ -n "$MAX_DLQ" ]] && [[ "$dlq_pending" -gt "$MAX_DLQ" ]]; then
-      echo "FAIL [3/${total_checks}]: Authenticated GET ${STATUS_PATH} reported dlq_pending=${dlq_pending} (exceeds --max-dlq ${MAX_DLQ})" >&2
-      failures=$((failures + 1))
-    else
-      echo "PASS [3/${total_checks}]: Authenticated GET ${STATUS_PATH} returned HTTP 200 (dlq_pending=${dlq_pending:-unknown})"
-      if [[ -n "$dlq_pending" ]] && [[ "$dlq_pending" -gt 0 ]]; then
-        echo "WARN [3/${total_checks}]: Authenticated GET ${STATUS_PATH} reported dlq_pending=${dlq_pending} (inspect /v1/admin/dlq)" >&2
+    if status_counts="$(extract_status_counts "$auth_body")"; then
+      dlq_pending=""
+      if [[ "$status_counts" =~ (^|[[:space:]])dlq_pending=([^[:space:]]+)$ ]]; then
+        dlq_pending="${BASH_REMATCH[2]}"
       fi
+      if [[ "$dlq_pending" == "invalid" ]] || [[ -z "$dlq_pending" ]]; then
+        echo "FAIL [3/${total_checks}]: Authenticated GET ${STATUS_PATH} reported invalid dlq_pending (${status_counts})" >&2
+        failures=$((failures + 1))
+      elif [[ "$dlq_pending" == "unknown" ]]; then
+        if [[ -n "$MAX_DLQ" ]]; then
+          echo "FAIL [3/${total_checks}]: Authenticated GET ${STATUS_PATH} reported dlq_pending=unknown (cannot verify --max-dlq ${MAX_DLQ})" >&2
+          failures=$((failures + 1))
+        else
+          echo "PASS [3/${total_checks}]: Authenticated GET ${STATUS_PATH} returned HTTP 200 (dlq_pending=unknown)"
+        fi
+      elif [[ "$dlq_pending" =~ ^[0-9]+$ ]]; then
+        if [[ -n "$MAX_DLQ" ]] && [[ "$dlq_pending" -gt "$MAX_DLQ" ]]; then
+          echo "FAIL [3/${total_checks}]: Authenticated GET ${STATUS_PATH} reported dlq_pending=${dlq_pending} (exceeds --max-dlq ${MAX_DLQ})" >&2
+          failures=$((failures + 1))
+        else
+          echo "PASS [3/${total_checks}]: Authenticated GET ${STATUS_PATH} returned HTTP 200 (dlq_pending=${dlq_pending})"
+          if [[ "$dlq_pending" -gt 0 ]]; then
+            echo "WARN [3/${total_checks}]: Authenticated GET ${STATUS_PATH} reported dlq_pending=${dlq_pending} (inspect /v1/admin/dlq)" >&2
+          fi
+        fi
+      else
+        echo "FAIL [3/${total_checks}]: Authenticated GET ${STATUS_PATH} reported unexpected dlq_pending=${dlq_pending}" >&2
+        failures=$((failures + 1))
+      fi
+    else
+      echo "FAIL [3/${total_checks}]: Authenticated GET ${STATUS_PATH} returned invalid JSON" >&2
+      failures=$((failures + 1))
     fi
   else
     echo "FAIL [3/${total_checks}]: Authenticated GET ${STATUS_PATH} expected HTTP 200, got HTTP ${auth_code}" >&2

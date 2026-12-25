@@ -31,6 +31,9 @@ INVALID_NON_FG_ARG = "not-" + "fg-" + "val"
 HALF_ACCESS_ID = "cid" + "-only"
 
 
+_OMIT = object()
+
+
 def make_smoke_server(
     *,
     require_access: bool = False,
@@ -38,7 +41,8 @@ def make_smoke_server(
     mcp_allow: str | None = "POST",
     mcp_tools: list[dict[str, str]] | None = None,
     mcp_mode: str = "json",
-    dlq_pending: int = 0,
+    dlq_pending: object = 0,
+    status_raw_body: str | None = None,
 ) -> tuple[LocalHttpStubServer, list[tuple[str, str, dict[str, str]]]]:
     requests_seen: list[tuple[str, str, dict[str, str]]] = []
     tools = [{"name": "get_status"}] if mcp_tools is None else mcp_tools
@@ -70,7 +74,13 @@ def make_smoke_server(
                 return
             if self.path.startswith("/v1/status"):
                 if hdrs.get("authorization") == f"Bearer {TEST_SMOKE_KEY}":
-                    send_json(self, 200, {"status": "ok", "counts": {"dlq_pending": dlq_pending}})
+                    if status_raw_body is not None:
+                        send_raw(self, 200, "application/json", status_raw_body)
+                    else:
+                        counts: dict[str, object] = {}
+                        if dlq_pending is not _OMIT:
+                            counts["dlq_pending"] = dlq_pending
+                        send_json(self, 200, {"status": "ok", "counts": counts})
                 else:
                     send_json(self, 401, {"error": "unauthorized"})
                 return
@@ -298,6 +308,67 @@ class SmokeScriptTests(unittest.TestCase):
         )
         self.assertEqual(res_bad.returncode, 2)
 
+    def test_status_malformed_or_unknown_dlq_fails_closed(self) -> None:
+        env = clean_probe_env()
+        env["API_KEY"] = TEST_SMOKE_KEY
+
+        # 1. Invalid JSON body on authenticated /v1/status fails check 3 (with and without --max-dlq)
+        stub_bad_json, _ = make_smoke_server(status_raw_body="{not-json")
+        with stub_bad_json:
+            for extra_args in ([], ["--max-dlq", "0"]):
+                with self.subTest(case="invalid_json", extra_args=extra_args):
+                    res = subprocess.run(
+                        ["bash", str(SMOKE_SCRIPT), "--url", stub_bad_json.url, *extra_args],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn("FAIL [3/6]", res.stderr)
+                    self.assertIn("invalid JSON", res.stderr)
+
+        # 2. Non-integer counts.dlq_pending fails check 3 (with and without --max-dlq)
+        stub_bad_dlq, _ = make_smoke_server(dlq_pending="bad")
+        with stub_bad_dlq:
+            for extra_args in ([], ["--max-dlq", "0"]):
+                with self.subTest(case="non_integer_dlq", extra_args=extra_args):
+                    res = subprocess.run(
+                        ["bash", str(SMOKE_SCRIPT), "--url", stub_bad_dlq.url, *extra_args],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn("FAIL [3/6]", res.stderr)
+                    self.assertIn("invalid dlq_pending", res.stderr)
+
+        # 3. Unknown dlq_pending passes without --max-dlq, but fails closed with --max-dlq 0
+        stub_unknown_dlq, _ = make_smoke_server(dlq_pending=_OMIT)
+        with stub_unknown_dlq:
+            res_unset = subprocess.run(
+                ["bash", str(SMOKE_SCRIPT), "--url", stub_unknown_dlq.url],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_unset.returncode, 0, f"stdout={res_unset.stdout}\nstderr={res_unset.stderr}")
+            self.assertIn("dlq_pending=unknown", res_unset.stdout)
+
+            res_gated = subprocess.run(
+                ["bash", str(SMOKE_SCRIPT), "--url", stub_unknown_dlq.url, "--max-dlq", "0"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(res_gated.returncode, 0)
+            self.assertIn("FAIL [3/6]", res_gated.stderr)
+            self.assertIn("dlq_pending=unknown", res_gated.stderr)
+            self.assertIn("--max-dlq 0", res_gated.stderr)
+
     def test_write_curl_header_rejects_crlf_before_writing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Path(tmp) / "headers.curl"
@@ -521,6 +592,25 @@ class SmokeScriptTests(unittest.TestCase):
                         self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
                         self.assertIn("6/6 checks", res.stdout)
                         self.assertIn("dlq_pending=unknown", res.stdout)
+
+            # Without python3, --max-dlq 0 must fail closed because dlq_pending is unknown
+            env_gated = clean_probe_env()
+            env_gated.pop("BASH_ENV", None)
+            env_gated.pop("ENV", None)
+            env_gated["API_KEY"] = TEST_SMOKE_KEY
+            env_gated["PATH"] = fake_bin
+            stub_gated, _ = make_smoke_server(dlq_pending=0)
+            with stub_gated:
+                res_gated = subprocess.run(
+                    [str(Path(fake_bin) / "bash"), str(SMOKE_SCRIPT), "--url", stub_gated.url, "--max-dlq", "0"],
+                    env=env_gated,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(res_gated.returncode, 0)
+                self.assertIn("FAIL [3/6]", res_gated.stderr)
+                self.assertIn("dlq_pending=unknown", res_gated.stderr)
 
             # Fallback checkers still reject invalid health/MCP payloads without python3
             bad_health = Path(fake_bin) / "bad_health.json"
