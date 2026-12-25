@@ -38,10 +38,10 @@ npm run deploy:local    # Deploy Worker using gitignored wrangler.local.jsonc
 - `src/graph/`: Entity resolution, bi-temporal edge invalidation, triplets, and sagas.
 - `src/search/`: Hybrid RRF search (`hybrid.ts`), FTS5 sanitizer (`fts.ts`), iterative level-wise BFS traversal with global deduplication (`traversal.ts`), and BGE/MMR reranking (`rerank.ts`).
 - `src/ai/`: 3-slot pluggable AI adapters (`errors.ts`, `provider.ts`, `extraction.ts`, `embeddings.ts`, `decisions.ts`, `ssrf.ts`; embeddings are strictly 768-dim).
-- `src/auth/`: Keyed `HMAC-SHA256` `fg_` API key hashing and verification (`keys.ts`) and transport-agnostic scope/auth guards (`scopes.ts`).
-- `src/middleware/`: Auth/Cloudflare Access JWKS verification (`auth.ts`) and structured request logging (`logging.ts`).
+- `src/auth/`: Core auth types (`types.ts`), keyed `HMAC-SHA256` `fg_` API key hashing and verification (`keys.ts`), transport-agnostic scope/auth guards (`scopes.ts`), and Cloudflare Access RS256 JWKS verification (`cloudflare-access.ts`).
+- `src/middleware/`: Layered auth middleware (`auth.ts`), security response headers (`security-headers.ts`), and structured request logging (`logging.ts`).
 - `src/security/`: Two-phase `confirm_token` (`fgct_`, `confirm-token.ts`) and ingest secret/group hygiene (`ingest-hygiene.ts`).
-- `src/db/`: Canonical D1 row interfaces (`types.ts`), D1 chunking/batch helpers (`batch.ts`), and D1 repositories for tenants (`tenants.ts`) and `ingestion_dlq` (`dlq.ts`).
+- `src/db/`: Canonical D1 row interfaces (`types.ts`), D1 chunking/batch helpers (`batch.ts`), and focused D1 repositories for tenants (`tenants.ts`), API keys (`api-keys.ts`), group-scoped episode/edge lookups (`scoped-records.ts`), and `ingestion_dlq` (`dlq.ts`).
 - `src/lib/`: Zero-dependency pure leaf utilities using only Web APIs and JS stdlib (`crypto.ts`, `canonical-json.ts`, `secret-patterns.ts`, `collections.ts`).
 - `src/vector/`: Shared 768-dim vector constants (`constants.ts`) and Vectorize client (`client.ts`).
 

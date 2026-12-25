@@ -791,12 +791,15 @@ function findLayerViolations(graph: DependencyGraph): LayerViolation[] {
         });
       }
 
-      // 3. src/db/**, src/auth/**, src/config/**, and src/vector/constants.ts never import
-      //    src/services/**, src/routes/**, src/mcp/**, or src/middleware/**
+      // 3. src/db/**, src/auth/**, src/config/**, src/security/**, src/observability/**,
+      //    and src/vector/constants.ts never import src/services/**, src/routes/**,
+      //    src/mcp/**, or src/middleware/**
       if (
         (from.startsWith("src/db/") ||
           from.startsWith("src/auth/") ||
           from.startsWith("src/config/") ||
+          from.startsWith("src/security/") ||
+          from.startsWith("src/observability/") ||
           from === "src/vector/constants.ts") &&
         (to.startsWith("src/services/") ||
           to.startsWith("src/routes/") ||
@@ -1222,6 +1225,8 @@ const d = import("./template-dyn");
       "/src/services/search.ts": `import { addMemoryService } from "./episodes"; export const z = addMemoryService;`,
       "/src/db/tenants.ts": `import { resolveServiceDeps } from "../services/runtime"; export const t = resolveServiceDeps;`,
       "/src/auth/scopes.ts": `import { authMiddleware } from "../middleware/auth"; export const s = authMiddleware;`,
+      "/src/security/confirm-token.ts": `import { authMiddleware } from "../middleware/auth"; export const c = authMiddleware;`,
+      "/src/observability/logger.ts": `import { resolveServiceDeps } from "../services/runtime"; export const l = resolveServiceDeps;`,
       "/src/routes/core.ts": `import app from "../index"; export const r = app;`,
       "/src/types/env.ts": `import type { AddEpisodeParams } from "../workflows/add-episode"; export type E = AddEpisodeParams;`,
       "/src/vector/client.ts": `import { MockVectorize } from "./mock"; export const v = MockVectorize;`,
@@ -1267,6 +1272,22 @@ const d = import("./template-dyn");
         (v) =>
           v.from === "src/auth/scopes.ts" &&
           v.to === "src/middleware/auth.ts" &&
+          v.rule === "foundation-no-upper-layers",
+      ),
+    ).toBe(true);
+    expect(
+      violations.some(
+        (v) =>
+          v.from === "src/security/confirm-token.ts" &&
+          v.to === "src/middleware/auth.ts" &&
+          v.rule === "foundation-no-upper-layers",
+      ),
+    ).toBe(true);
+    expect(
+      violations.some(
+        (v) =>
+          v.from === "src/observability/logger.ts" &&
+          v.to === "src/services/runtime.ts" &&
           v.rule === "foundation-no-upper-layers",
       ),
     ).toBe(true);

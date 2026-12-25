@@ -11,19 +11,14 @@ import {
 } from "../auth/scopes";
 import { MAX_IDENTIFIER_BYTES } from "../auth/types";
 import { readVectorCapacityConfig } from "../config/env";
+import { getApiKeyById, insertApiKey, revokeApiKey } from "../db/api-keys";
 import {
   claimDlqEntryForReplay,
   getIngestionDlqById,
   listIngestionDlq,
   releaseDlqEntryClaim,
 } from "../db/dlq";
-import {
-  createTenant,
-  getApiKeyById,
-  getTenantById,
-  insertApiKey,
-  revokeApiKey,
-} from "../db/tenants";
+import { createTenant, getTenantById } from "../db/tenants";
 import type { ApiKeyRecord, IngestionDlqRecord, TenantRecord } from "../db/types";
 import {
   CreateKeySchema,
