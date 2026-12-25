@@ -2,8 +2,8 @@ import { choice, type Fetch, noul, TypeSafeClient } from "@typesafe-ai/sdk";
 import { z } from "zod";
 import type { AppEnv } from "../types/env";
 import { AIProviderError, redactConfiguredSecretValues } from "./errors";
-import { parseStructuredOutput, toOpenAIJsonSchema } from "./extraction";
 import { buildAllowedAiHosts, safeFetch } from "./ssrf";
+import { parseStructuredOutput, toOpenAIJsonSchema } from "./structured-output";
 
 export const DEFAULT_DECISION_MAX_OUTPUT_TOKENS = 256;
 
