@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Unit tests for wrangler.jsonc / wrangler.local.jsonc and JSONC stripping invariants."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from _helpers import (
+    LINT,
+    PROD_UUID,
+    STAGING_UUID,
+    DiffBaseTestCase,
+    make_valid_wrangler,
+    scaffold_minimal_repo,
+)
+
+
+class WranglerInvariantTests(DiffBaseTestCase):
+    def test_wrangler_tracked_hygiene_and_staging_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            scaffold_minimal_repo(root)
+            cfg = make_valid_wrangler()
+            cfg["account_id"] = "abc123"
+            cfg["vars"]["CF_ACCESS_AUD"] = "aud-leak"
+            cfg["d1_databases"][0]["database_id"] = PROD_UUID
+            cfg["env"]["staging"]["d1_databases"][0]["database_name"] = "flaregraph-db"
+            cfg["env"]["staging"]["queues"]["consumers"][0]["max_retries"] = 99
+            cfg["env"]["staging"]["triggers"]["crons"] = ["0 4 * * *"]
+            (root / "wrangler.jsonc").write_text(json.dumps(cfg), encoding="utf-8")
+            errs = LINT.check_wrangler_config(root)
+            self.assertTrue(any("Forbidden key 'account_id'" in e for e in errs), errs)
+            self.assertTrue(any("CF_ACCESS_AUD must be empty" in e for e in errs), errs)
+            self.assertTrue(any("<REPLACE_WITH_*>" in e for e in errs), errs)
+            self.assertTrue(any("flaregraph-db-staging" in e for e in errs), errs)
+            self.assertTrue(any("max_retries" in e for e in errs), errs)
+            self.assertTrue(any("triggers.crons" in e for e in errs), errs)
+
+    def test_wrangler_local_parity_allowed_extras_and_zero_secret_leak(self) -> None:
+        aud_marker = "aud-" + "val-" + "999"
+        bad_json_marker = "broken-" + "tok-" + "xyz"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            scaffold_minimal_repo(root)
+
+            # Valid local config with allowed extra keys passes
+            local_cfg = make_valid_wrangler()
+            local_cfg["account_id"] = "acct-" + "123"
+            local_cfg["routes"] = [{"pattern": "mem.example.com", "custom_domain": True}]
+            local_cfg["preview_urls"] = False
+            local_cfg["d1_databases"][0]["database_id"] = PROD_UUID
+            local_cfg["env"]["staging"]["d1_databases"][0]["database_id"] = STAGING_UUID
+            local_cfg["vars"]["CF_ACCESS_ENABLED"] = "true"
+            local_cfg["vars"]["CF_ACCESS_AUD"] = aud_marker
+            local_cfg["vars"]["CF_ACCESS_TEAM_DOMAIN"] = "team.cloudflareaccess.com"
+            (root / "wrangler.local.jsonc").write_text(json.dumps(local_cfg), encoding="utf-8")
+            self.assertEqual(LINT.check_wrangler_config(root), [])
+
+            # Reusing prod UUID in staging + missing staging Access AUD fails WITHOUT printing sensitive values
+            bad_local = json.loads(json.dumps(local_cfg))
+            bad_local["env"]["staging"]["d1_databases"][0]["database_id"] = PROD_UUID
+            bad_local["env"]["staging"]["vars"]["CF_ACCESS_ENABLED"] = "true"
+            bad_local["env"]["staging"]["vars"]["CF_ACCESS_AUD"] = ""
+            bad_local["env"]["staging"]["workers_dev"] = True
+            (root / "wrangler.local.jsonc").write_text(json.dumps(bad_local), encoding="utf-8")
+            errs = LINT.check_wrangler_config(root)
+            joined = "\n".join(errs)
+            self.assertIn("must differ from top-level database_id", joined)
+            self.assertIn("CF_ACCESS_AUD must be non-empty", joined)
+            self.assertIn("workers_dev: false", joined)
+            self.assertNotIn(PROD_UUID, joined)
+            self.assertNotIn(aud_marker, joined)
+
+            # Malformed JSONC in wrangler.local.jsonc fails without leaking raw text
+            (root / "wrangler.local.jsonc").write_text("{ " + bad_json_marker, encoding="utf-8")
+            errs_bad_json = LINT.check_wrangler_config(root)
+            self.assertTrue(errs_bad_json)
+            self.assertNotIn(bad_json_marker, "\n".join(errs_bad_json))
+
+            # Staging workflows/queues/ai drift in wrangler.local.jsonc fails
+            bad_res = json.loads(json.dumps(local_cfg))
+            bad_res["env"]["staging"]["ai"]["binding"] = "WRONG_AI"
+            bad_res["env"]["staging"]["workflows"][0]["name"] = "add-episode-workflow"
+            bad_res["env"]["staging"]["queues"]["producers"][0]["queue"] = "flaregraph-ingest"
+            bad_res["env"]["staging"]["queues"]["consumers"][0]["dead_letter_queue"] = "flaregraph-ingest-dlq"
+            (root / "wrangler.local.jsonc").write_text(json.dumps(bad_res), encoding="utf-8")
+            errs_res = "\n".join(LINT.check_wrangler_config(root))
+            self.assertIn("env.staging.ai.binding", errs_res)
+            self.assertIn("env.staging.workflows[0].name", errs_res)
+            self.assertIn("env.staging.queues.producers[0].queue", errs_res)
+            self.assertIn("env.staging.queues.consumers[0].dead_letter_queue", errs_res)
+
+    def test_wrangler_access_lock_trims_whitespace(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            scaffold_minimal_repo(root)
+            local_cfg = make_valid_wrangler()
+            local_cfg["d1_databases"][0]["database_id"] = PROD_UUID
+            local_cfg["env"]["staging"]["d1_databases"][0]["database_id"] = STAGING_UUID
+            local_cfg["vars"]["CF_ACCESS_ENABLED"] = " true "
+            local_cfg["vars"]["CF_ACCESS_AUD"] = ""
+            local_cfg["vars"]["CF_ACCESS_TEAM_DOMAIN"] = ""
+            local_cfg["workers_dev"] = True
+            (root / "wrangler.local.jsonc").write_text(json.dumps(local_cfg), encoding="utf-8")
+            errs = "\n".join(LINT.check_wrangler_config(root))
+            self.assertIn("workers_dev: false", errs)
+            self.assertIn("CF_ACCESS_AUD must be non-empty", errs)
+            self.assertIn("CF_ACCESS_TEAM_DOMAIN must be non-empty", errs)
+
+    def test_workflow_export_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            scaffold_minimal_repo(root)
+            (root / "src" / "index.ts").write_text("export const x = 1;\n", encoding="utf-8")
+            errs = LINT.check_wrangler_config(root)
+            self.assertTrue(any("AddEpisodeWorkflow" in e for e in errs), errs)
+
+    def test_strip_jsonc_handles_comments_urls_and_trailing_commas(self) -> None:
+        raw = """
+        {
+          // single-line comment
+          "url": "https://example.com/a//b/*not-a-comment*/",
+          /* multi-line
+             block comment */
+          "items": [1, 2,],
+        }
+        """
+        parsed = json.loads(LINT.strip_jsonc(raw))
+        self.assertEqual(parsed["url"], "https://example.com/a//b/*not-a-comment*/")
+        self.assertEqual(parsed["items"], [1, 2])
+
+        # Unterminated block comment raises ValueError cleanly
+        unterminated = '{"a": 1 /* unterminated'
+        with self.assertRaises(ValueError):
+            LINT.strip_jsonc(unterminated)
+
+
+if __name__ == "__main__":
+    unittest.main()
