@@ -11,15 +11,9 @@ import {
   resolveReadableGroupIds,
 } from "../../src/auth/scopes";
 import { AuthError, type Scope } from "../../src/auth/types";
-import {
-  createTenant,
-  getApiKeyById,
-  getEdgeWithGroupCheck,
-  getEpisodeWithGroupCheck,
-  insertApiKey,
-  resolveTargetTenantId,
-  revokeApiKey,
-} from "../../src/db/tenants";
+import { getApiKeyById, insertApiKey, revokeApiKey } from "../../src/db/api-keys";
+import { getEdgeWithGroupCheck, getEpisodeWithGroupCheck } from "../../src/db/scoped-records";
+import { createTenant, resolveTargetTenantId } from "../../src/db/tenants";
 import { sha256Hex } from "../../src/lib/crypto";
 import { authMiddleware, type HonoAppEnv } from "../../src/middleware/auth";
 import { securityHeadersMiddleware } from "../../src/middleware/security-headers";

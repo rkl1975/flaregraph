@@ -1,8 +1,9 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthError } from "../../src/auth/types";
+import { revokeApiKey } from "../../src/db/api-keys";
 import { listIngestionDlq } from "../../src/db/dlq";
-import { ensureTenantExists, revokeApiKey } from "../../src/db/tenants";
+import { ensureTenantExists } from "../../src/db/tenants";
 import {
   computeEntityTextSha256,
   ENTITY_RESOLUTION_BATCH_SIZE,

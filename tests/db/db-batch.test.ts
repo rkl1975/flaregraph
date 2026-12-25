@@ -2,12 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import { D1_BATCH_STATEMENT_LIMIT, D1_MAX_IN_PARAMS, runD1Batches } from "../../src/db/batch";
 import type { IngestionDlqRecord as DlqRecordReexport } from "../../src/db/dlq";
 import type {
-  ApiKeyRecord as TenantsApiKeyRecord,
-  EdgeRecord as TenantsEdgeRecord,
-  EpisodeRecord as TenantsEpisodeRecord,
-  TenantRecord as TenantsTenantRecord,
-} from "../../src/db/tenants";
-import type {
   ApiKeyRecord,
   ApiKeyRow,
   CommunityRecord,
@@ -90,8 +84,7 @@ describe("src/db/types canonical row exports", () => {
       decision_provider: null,
       created_at: "2026-01-01T00:00:00.000Z",
     };
-    const reexportTenant: TenantsTenantRecord = sampleTenant;
-    expect(reexportTenant.id).toBe("t1");
+    expect(sampleTenant.id).toBe("t1");
 
     const sampleKeyRow: ApiKeyRow = {
       id: "k1",
@@ -113,8 +106,7 @@ describe("src/db/types canonical row exports", () => {
       expires_at: sampleKeyRow.expires_at,
       revoked_at: sampleKeyRow.revoked_at,
     };
-    const reexportKey: TenantsApiKeyRecord = sampleKey;
-    expect(reexportKey.id).toBe("k1");
+    expect(sampleKey.id).toBe("k1");
 
     const sampleEpisode: EpisodeRecord = {
       tenant_id: "t1",
@@ -132,8 +124,7 @@ describe("src/db/types canonical row exports", () => {
       saga_previous_episode_uuid: null,
       created_at: "2026-01-01T00:00:00.000Z",
     };
-    const reexportEpisode: TenantsEpisodeRecord = sampleEpisode;
-    expect(reexportEpisode.uuid).toBe("ep1");
+    expect(sampleEpisode.uuid).toBe("ep1");
 
     const sampleEntity: EntityRecord = {
       tenant_id: "t1",
@@ -176,8 +167,7 @@ describe("src/db/types canonical row exports", () => {
       expired_at: null,
       attributes: null,
     };
-    const reexportEdge: TenantsEdgeRecord = sampleEdge;
-    expect(reexportEdge.uuid).toBe("ed1");
+    expect(sampleEdge.uuid).toBe("ed1");
 
     const sampleCommunity: CommunityRecord = {
       tenant_id: "t1",

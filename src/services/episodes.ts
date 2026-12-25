@@ -8,7 +8,7 @@ import {
 } from "../auth/scopes";
 import { isFeatureFlagEnabled } from "../config/env";
 import { D1_MAX_IN_PARAMS, runD1Batches } from "../db/batch";
-import { getEpisodeWithGroupCheck } from "../db/tenants";
+import { getEpisodeWithGroupCheck } from "../db/scoped-records";
 import type { EntityRecord, EpisodeRecord } from "../db/types";
 import { chunkArray, parseJsonStringArray } from "../lib/collections";
 import { sha256Hex } from "../lib/crypto";

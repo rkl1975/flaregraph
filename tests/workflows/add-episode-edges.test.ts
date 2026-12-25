@@ -1,7 +1,8 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { claimDlqEntryForReplay, listIngestionDlq, recordIngestionDlq } from "../../src/db/dlq";
-import { type EdgeRecord, ensureTenantExists } from "../../src/db/tenants";
+import { ensureTenantExists } from "../../src/db/tenants";
+import type { EdgeRecord } from "../../src/db/types";
 import {
   computeEdgeTextSha256,
   EDGE_RESOLUTION_BATCH_SIZE,
