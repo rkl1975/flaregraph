@@ -16,17 +16,31 @@ export interface RecordingStepResult {
   steps: RecordedWorkflowStep[];
 }
 
+export interface RecordingStepOptions {
+  simulateRpcErrorBoundary?: boolean;
+}
+
 /**
  * Creates a `WorkflowStepLike` runner that executes every step callback inline
  * and records the ordered list of step names (`stepNames`) and `{ name, result }` pairs (`steps`).
  */
-export function createRecordingStep(): RecordingStepResult {
+export function createRecordingStep(options?: RecordingStepOptions): RecordingStepResult {
   const stepNames: string[] = [];
   const steps: RecordedWorkflowStep[] = [];
   const step: WorkflowStepLike = {
     async do<T extends Rpc.Serializable<T>>(name: string, callback: () => Promise<T>): Promise<T> {
       stepNames.push(name);
-      const result = await callback();
+      let result: T;
+      try {
+        result = await callback();
+      } catch (err) {
+        if (options?.simulateRpcErrorBoundary && err instanceof Error) {
+          const rpcErr = new Error(err.message);
+          rpcErr.name = err.name;
+          throw rpcErr;
+        }
+        throw err;
+      }
       steps.push({ name, result });
       return result;
     },
@@ -42,6 +56,7 @@ export interface RecordedWorkflowCall<TParams = unknown> {
 export interface StubWorkflowOptions<TParams> {
   idPrefix?: string;
   onCreate?: (options?: { id?: string; params?: TParams }) => Promise<void> | void;
+  getStatus?: (id: string) => Promise<{ status: string }> | { status: string };
 }
 
 export interface StubWorkflowBinding<TParams> {
@@ -72,7 +87,15 @@ function createStubWorkflow<TParams>(
       return { id } as WorkflowInstance;
     },
     async get(id: string): Promise<WorkflowInstance> {
-      return { id } as WorkflowInstance;
+      return {
+        id,
+        async status() {
+          if (options.getStatus) {
+            return options.getStatus(id);
+          }
+          return { status: "running" };
+        },
+      } as unknown as WorkflowInstance;
     },
   } as unknown as Workflow<TParams>;
 

@@ -56,8 +56,7 @@ export function createOpenAIDecisionProvider(
         },
         body: JSON.stringify({
           model,
-          temperature: 0,
-          max_tokens: DEFAULT_DECISION_MAX_OUTPUT_TOKENS,
+          max_completion_tokens: Math.max(DEFAULT_DECISION_MAX_OUTPUT_TOKENS, 1024),
           messages: [
             { role: "system", content: params.system },
             { role: "user", content: params.user },

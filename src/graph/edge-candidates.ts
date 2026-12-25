@@ -1,9 +1,49 @@
 import type { DecisionProvider } from "../ai/decisions";
 import type { EdgeRecord } from "../db/types";
+import { compareLex } from "../lib/collections";
 import { sha256Hex } from "../lib/crypto";
 import type { ScopedVectorMatch } from "../vector/client";
 import { cosineSimilarity } from "../vector/constants";
 import type { ExtractedFact } from "./extraction-schema";
+
+export const MAX_CONTRADICTION_CANDIDATES_PER_FACT = 15;
+
+const STRICT_ISO_TIMESTAMP_RE =
+  /^(\d{4})(?:-(\d{2})(?:-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?)?)?$/;
+
+export function normalizeExtractedTimestamp(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  const match = STRICT_ISO_TIMESTAMP_RE.exec(trimmed);
+  if (!match) {
+    return null;
+  }
+  const year = Number(match[1]);
+  const month = match[2] !== undefined ? Number(match[2]) : 1;
+  const day = match[3] !== undefined ? Number(match[3]) : 1;
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
+  // Reject overflow calendar dates like 2026-02-31
+  const calendarCheck = new Date(Date.UTC(year, month - 1, day));
+  if (
+    calendarCheck.getUTCFullYear() !== year ||
+    calendarCheck.getUTCMonth() !== month - 1 ||
+    calendarCheck.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  const parsedMs = Date.parse(trimmed);
+  if (!Number.isFinite(parsedMs)) {
+    return null;
+  }
+  return new Date(parsedMs).toISOString();
+}
 
 export interface PreparedFact {
   index: number;
@@ -76,7 +116,27 @@ export function collectContradictionCandidates(params: {
   } = params;
 
   // Gather deduplicated active candidates strictly scoped to (tenantId, groupId)
-  const candidatesByUuid = new Map<string, EdgeRecord>();
+  // and bound contradiction checks by similarity first, then recency.
+  const candidates = new Map<
+    string,
+    { edge: EdgeRecord; similarityScore: number | null; recencyMs: number }
+  >();
+
+  const addCandidate = (edge: EdgeRecord, similarityScore: number | null): void => {
+    const existing = candidates.get(edge.uuid);
+    if (existing) {
+      if (
+        similarityScore !== null &&
+        (existing.similarityScore === null || similarityScore > existing.similarityScore)
+      ) {
+        existing.similarityScore = similarityScore;
+      }
+      return;
+    }
+    const recencyStr = edge.valid_at ?? edge.created_at;
+    const recencyMs = parseIsoTimestampMs(recencyStr, edge.created_at, edge.created_at);
+    candidates.set(edge.uuid, { edge, similarityScore, recencyMs });
+  };
 
   for (const candidate of activeEdgesByUuid.values()) {
     if (candidate.uuid === item.newEdgeUuid || invalidatedInBatch.has(candidate.uuid)) {
@@ -88,7 +148,7 @@ export function collectContradictionCandidates(params: {
       (candidate.source_node_uuid === item.targetUuid &&
         candidate.target_node_uuid === item.sourceUuid);
     if (samePair) {
-      candidatesByUuid.set(candidate.uuid, candidate);
+      addCandidate(candidate, null);
     }
   }
 
@@ -101,18 +161,14 @@ export function collectContradictionCandidates(params: {
     }
     const hydrated = activeEdgesByUuid.get(match.uuid);
     if (hydrated) {
-      candidatesByUuid.set(hydrated.uuid, hydrated);
+      addCandidate(hydrated, match.score);
     }
   }
 
   // Check active edges inserted earlier in this same batch (not yet present in Vectorize)
   const batchVectorMatches: Array<{ uuid: string; score: number }> = [];
   for (const [batchEdgeUuid, batchVector] of activeBatchEdgeVectors.entries()) {
-    if (
-      batchEdgeUuid === item.newEdgeUuid ||
-      invalidatedInBatch.has(batchEdgeUuid) ||
-      candidatesByUuid.has(batchEdgeUuid)
-    ) {
+    if (batchEdgeUuid === item.newEdgeUuid || invalidatedInBatch.has(batchEdgeUuid)) {
       continue;
     }
     const score = cosineSimilarity(vector, batchVector);
@@ -124,10 +180,29 @@ export function collectContradictionCandidates(params: {
   for (const match of batchVectorMatches.slice(0, vectorTopK)) {
     const batchEdge = activeEdgesByUuid.get(match.uuid);
     if (batchEdge) {
-      candidatesByUuid.set(batchEdge.uuid, batchEdge);
+      addCandidate(batchEdge, match.score);
     }
   }
 
+  const ranked = Array.from(candidates.values()).sort((a, b) => {
+    const aHasSim = a.similarityScore !== null;
+    const bHasSim = b.similarityScore !== null;
+    if (aHasSim !== bHasSim) {
+      return aHasSim ? -1 : 1;
+    }
+    if (aHasSim && bHasSim && a.similarityScore !== b.similarityScore) {
+      return (b.similarityScore ?? 0) - (a.similarityScore ?? 0);
+    }
+    if (b.recencyMs !== a.recencyMs) {
+      return b.recencyMs - a.recencyMs;
+    }
+    return compareLex(a.edge.uuid, b.edge.uuid);
+  });
+
+  const candidatesByUuid = new Map<string, EdgeRecord>();
+  for (const entry of ranked.slice(0, MAX_CONTRADICTION_CANDIDATES_PER_FACT)) {
+    candidatesByUuid.set(entry.edge.uuid, entry.edge);
+  }
   return candidatesByUuid;
 }
 
@@ -184,7 +259,10 @@ export async function evaluateTemporalInvalidation(params: {
       continue;
     }
 
-    const existingValidAtStr = candidate.valid_at ?? candidate.created_at;
+    const existingValidAtStr =
+      normalizeExtractedTimestamp(candidate.valid_at) ??
+      normalizeExtractedTimestamp(candidate.created_at) ??
+      nowIso;
     const existingValidAtMs = parseIsoTimestampMs(existingValidAtStr, candidate.created_at, nowIso);
 
     if (newValidAtMs >= existingValidAtMs) {

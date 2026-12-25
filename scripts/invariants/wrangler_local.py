@@ -8,6 +8,7 @@ from typing import Any
 from .common import parse_wrangler_jsonc
 from .wrangler_common import (
     LOCAL_WRANGLER_ALLOWED_EXTRA_KEYS,
+    QUEUE_CONSUMER_TUNING_KEYS,
     UUID_RE,
     _check_access_lock_for_env,
     diff_key_sets,
@@ -37,6 +38,156 @@ def _check_local_vars_parity(
         errors.append(_format_local_error(f"{label}.vars missing keys: {', '.join(missing)}" if label.endswith("staging") else f"{label} vars missing keys: {', '.join(missing)}"))
     if extra:
         errors.append(_format_local_error(f"{label}.vars has extra keys: {', '.join(extra)}" if label.endswith("staging") else f"{label} vars has extra keys: {', '.join(extra)}"))
+    return errors
+
+
+def _check_local_env_parity(
+    base_env: dict[str, Any],
+    local_env: dict[str, Any],
+    label: str,
+    *,
+    is_staging: bool,
+) -> list[str]:
+    """Compare local resource names, workflow classes, queue consumers/tuning, and crons against tracked wrangler.jsonc."""
+    errors: list[str] = []
+
+    for section, name_key in (("d1_databases", "database_name"), ("vectorize", "index_name")):
+        base_map = extract_binding_map(base_env.get(section))
+        local_items = local_env.get(section) if isinstance(local_env.get(section), list) else []
+        local_map = extract_binding_map(local_items)
+        if sorted(base_map.keys()) != sorted(local_map.keys()):
+            errors.append(_format_local_error(f"{label} {section} bindings differ from wrangler.jsonc"))
+        else:
+            for binding, base_item in sorted(base_map.items()):
+                expected_name = str(base_item.get(name_key, ""))
+                actual_name = str(local_map[binding].get(name_key, ""))
+                if actual_name != expected_name:
+                    errors.append(
+                        _format_local_error(
+                            f"{label}.{section}[{binding}].{name_key} does not match wrangler.jsonc"
+                        )
+                    )
+        if is_staging:
+            for idx, item in enumerate(local_items):
+                if isinstance(item, dict) and not str(item.get(name_key, "")).endswith("-staging"):
+                    errors.append(
+                        _format_local_error(
+                            f"{label}.{section}[{idx}].{name_key} must end with '-staging'"
+                        )
+                    )
+
+    base_ai = base_env.get("ai", {}).get("binding") if isinstance(base_env.get("ai"), dict) else None
+    local_ai = local_env.get("ai", {}).get("binding") if isinstance(local_env.get("ai"), dict) else None
+    if base_ai != local_ai:
+        errors.append(_format_local_error(f"{label}.ai.binding differs from wrangler.jsonc"))
+
+    base_wf_map = extract_binding_map(base_env.get("workflows"))
+    local_wfs = local_env.get("workflows") if isinstance(local_env.get("workflows"), list) else []
+    local_wf_map = extract_binding_map(local_wfs)
+    if sorted(base_wf_map.keys()) != sorted(local_wf_map.keys()):
+        errors.append(_format_local_error(f"{label} workflows bindings differ from wrangler.jsonc"))
+    else:
+        for binding, base_wf in sorted(base_wf_map.items()):
+            local_wf = local_wf_map[binding]
+            if str(local_wf.get("name", "")) != str(base_wf.get("name", "")):
+                errors.append(
+                    _format_local_error(
+                        f"{label}.workflows[{binding}].name does not match wrangler.jsonc"
+                    )
+                )
+            if str(local_wf.get("class_name", "")) != str(base_wf.get("class_name", "")):
+                errors.append(
+                    _format_local_error(
+                        f"{label}.workflows[{binding}].class_name does not match wrangler.jsonc"
+                    )
+                )
+    if is_staging:
+        for idx, wf in enumerate(local_wfs):
+            if isinstance(wf, dict) and not str(wf.get("name", "")).endswith("-staging"):
+                errors.append(
+                    _format_local_error(
+                        f"{label}.workflows[{idx}].name must end with '-staging'"
+                    )
+                )
+
+    base_q = base_env.get("queues") if isinstance(base_env.get("queues"), dict) else {}
+    local_q = local_env.get("queues") if isinstance(local_env.get("queues"), dict) else {}
+    base_prod_map = extract_binding_map(base_q.get("producers"))
+    local_prods = local_q.get("producers") if isinstance(local_q.get("producers"), list) else []
+    local_prod_map = extract_binding_map(local_prods)
+    if sorted(base_prod_map.keys()) != sorted(local_prod_map.keys()):
+        errors.append(_format_local_error(f"{label} queues.producers bindings differ from wrangler.jsonc"))
+    else:
+        for binding, base_prod in sorted(base_prod_map.items()):
+            if str(local_prod_map[binding].get("queue", "")) != str(base_prod.get("queue", "")):
+                errors.append(
+                    _format_local_error(
+                        f"{label}.queues.producers[{binding}].queue does not match wrangler.jsonc"
+                    )
+                )
+    if is_staging:
+        for idx, prod in enumerate(local_prods):
+            if isinstance(prod, dict) and not str(prod.get("queue", "")).endswith("-staging"):
+                errors.append(
+                    _format_local_error(
+                        f"{label}.queues.producers[{idx}].queue must end with '-staging'"
+                    )
+                )
+
+    base_cons_list = base_q.get("consumers") if isinstance(base_q.get("consumers"), list) else []
+    local_cons_list = local_q.get("consumers") if isinstance(local_q.get("consumers"), list) else []
+    base_cons_map = {str(c.get("queue", "")): c for c in base_cons_list if isinstance(c, dict)}
+    local_cons_map = {str(c.get("queue", "")): c for c in local_cons_list if isinstance(c, dict)}
+    if sorted(base_cons_map.keys()) != sorted(local_cons_map.keys()):
+        errors.append(_format_local_error(f"{label}.queues.consumers queues differ from wrangler.jsonc"))
+    else:
+        for qname, base_c in sorted(base_cons_map.items()):
+            local_c = local_cons_map[qname]
+            if str(local_c.get("dead_letter_queue", "")) != str(base_c.get("dead_letter_queue", "")):
+                errors.append(
+                    _format_local_error(
+                        f"{label}.queues.consumers[{qname}].dead_letter_queue does not match wrangler.jsonc"
+                    )
+                )
+            for tune_key in QUEUE_CONSUMER_TUNING_KEYS:
+                if local_c.get(tune_key) != base_c.get(tune_key):
+                    errors.append(
+                        _format_local_error(
+                            f"{label}.queues.consumers[{qname}].{tune_key} does not match wrangler.jsonc"
+                        )
+                    )
+    if is_staging:
+        for idx, cons in enumerate(local_cons_list):
+            if isinstance(cons, dict):
+                if not str(cons.get("queue", "")).endswith("-staging"):
+                    errors.append(
+                        _format_local_error(
+                            f"{label}.queues.consumers[{idx}].queue must end with '-staging'"
+                        )
+                    )
+                dlq_name = str(cons.get("dead_letter_queue", ""))
+                if dlq_name and not dlq_name.endswith("-staging"):
+                    errors.append(
+                        _format_local_error(
+                            f"{label}.queues.consumers[{idx}].dead_letter_queue must end with '-staging'"
+                        )
+                    )
+
+    base_crons = (
+        base_env.get("triggers", {}).get("crons", [])
+        if isinstance(base_env.get("triggers"), dict)
+        else []
+    )
+    local_crons = (
+        local_env.get("triggers", {}).get("crons", [])
+        if isinstance(local_env.get("triggers"), dict)
+        else []
+    )
+    if not isinstance(local_env.get("triggers"), dict) and base_crons:
+        errors.append(_format_local_error(f"{label}.triggers missing from wrangler.local.jsonc"))
+    elif local_crons != base_crons:
+        errors.append(_format_local_error(f"{label}.triggers.crons differs from wrangler.jsonc"))
+
     return errors
 
 
@@ -105,87 +256,19 @@ def check_wrangler_local_parity(root: Path, base_cfg: dict[str, Any]) -> list[st
             _check_local_vars_parity(base_vars, local_staging, "wrangler.local.jsonc env.staging")
         )
 
-        # Binding names parity & D1 UUID distinctness (never print raw IDs)
-        for section, name_key in (("d1_databases", "database_name"), ("vectorize", "index_name")):
-            base_bindings = extract_binding_names(base_cfg.get(section))
-            local_bindings = extract_binding_names(local_cfg.get(section))
-            local_stg_items = local_staging.get(section) if isinstance(local_staging.get(section), list) else []
-            local_stg_bindings = extract_binding_names(local_stg_items)
-            if base_bindings != local_bindings:
-                errors.append(_format_local_error(f"wrangler.local.jsonc {section} bindings differ from wrangler.jsonc"))
-            if base_bindings != local_stg_bindings:
-                errors.append(_format_local_error(f"wrangler.local.jsonc env.staging.{section} bindings differ from wrangler.jsonc"))
-
-            for idx, item in enumerate(local_stg_items):
-                if isinstance(item, dict):
-                    rname = str(item.get(name_key, ""))
-                    if not rname.endswith("-staging"):
-                        errors.append(
-                            _format_local_error(
-                                f"wrangler.local.jsonc env.staging.{section}[{idx}].{name_key} must end with '-staging'"
-                            )
-                        )
-
-        # AI, workflows, and queues parity in wrangler.local.jsonc (key paths only, never raw values)
-        base_ai = base_cfg.get("ai", {}).get("binding") if isinstance(base_cfg.get("ai"), dict) else None
-        local_ai = local_cfg.get("ai", {}).get("binding") if isinstance(local_cfg.get("ai"), dict) else None
-        local_stg_ai = local_staging.get("ai", {}).get("binding") if isinstance(local_staging.get("ai"), dict) else None
-        if base_ai != local_ai:
-            errors.append(_format_local_error("wrangler.local.jsonc ai.binding differs from wrangler.jsonc"))
-        if base_ai != local_stg_ai:
-            errors.append(_format_local_error("wrangler.local.jsonc env.staging.ai.binding differs from wrangler.jsonc"))
-
-        base_wf_bindings = extract_binding_names(base_cfg.get("workflows"))
-        local_wf_bindings = extract_binding_names(local_cfg.get("workflows"))
-        local_stg_wfs = local_staging.get("workflows") if isinstance(local_staging.get("workflows"), list) else []
-        local_stg_wf_bindings = extract_binding_names(local_stg_wfs)
-        if base_wf_bindings != local_wf_bindings:
-            errors.append(_format_local_error("wrangler.local.jsonc workflows bindings differ from wrangler.jsonc"))
-        if base_wf_bindings != local_stg_wf_bindings:
-            errors.append(_format_local_error("wrangler.local.jsonc env.staging.workflows bindings differ from wrangler.jsonc"))
-        for idx, wf in enumerate(local_stg_wfs):
-            if isinstance(wf, dict) and not str(wf.get("name", "")).endswith("-staging"):
-                errors.append(
-                    _format_local_error(
-                        f"wrangler.local.jsonc env.staging.workflows[{idx}].name must end with '-staging'"
-                    )
+        # Full resource, workflow, queue consumer/tuning, and cron parity for top-level and env.staging
+        errors.extend(_check_local_env_parity(base_cfg, local_cfg, "wrangler.local.jsonc", is_staging=False))
+        if isinstance(base_staging, dict):
+            errors.extend(
+                _check_local_env_parity(
+                    base_staging,
+                    local_staging,
+                    "wrangler.local.jsonc env.staging",
+                    is_staging=True,
                 )
+            )
 
-        base_q = base_cfg.get("queues") if isinstance(base_cfg.get("queues"), dict) else {}
-        local_q = local_cfg.get("queues") if isinstance(local_cfg.get("queues"), dict) else {}
-        local_stg_q = local_staging.get("queues") if isinstance(local_staging.get("queues"), dict) else {}
-        base_prod_b = extract_binding_names(base_q.get("producers"))
-        local_prod_b = extract_binding_names(local_q.get("producers"))
-        local_stg_prods = local_stg_q.get("producers") if isinstance(local_stg_q.get("producers"), list) else []
-        local_stg_prod_b = extract_binding_names(local_stg_prods)
-        if base_prod_b != local_prod_b:
-            errors.append(_format_local_error("wrangler.local.jsonc queues.producers bindings differ from wrangler.jsonc"))
-        if base_prod_b != local_stg_prod_b:
-            errors.append(_format_local_error("wrangler.local.jsonc env.staging.queues.producers bindings differ from wrangler.jsonc"))
-        for idx, prod in enumerate(local_stg_prods):
-            if isinstance(prod, dict) and not str(prod.get("queue", "")).endswith("-staging"):
-                errors.append(
-                    _format_local_error(
-                        f"wrangler.local.jsonc env.staging.queues.producers[{idx}].queue must end with '-staging'"
-                    )
-                )
-        local_stg_cons = local_stg_q.get("consumers") if isinstance(local_stg_q.get("consumers"), list) else []
-        for idx, cons in enumerate(local_stg_cons):
-            if isinstance(cons, dict):
-                if not str(cons.get("queue", "")).endswith("-staging"):
-                    errors.append(
-                        _format_local_error(
-                            f"wrangler.local.jsonc env.staging.queues.consumers[{idx}].queue must end with '-staging'"
-                        )
-                    )
-                dlq_name = str(cons.get("dead_letter_queue", ""))
-                if dlq_name and not dlq_name.endswith("-staging"):
-                    errors.append(
-                        _format_local_error(
-                            f"wrangler.local.jsonc env.staging.queues.consumers[{idx}].dead_letter_queue must end with '-staging'"
-                        )
-                    )
-
+        # D1 UUID format and distinctness (never print raw IDs)
         top_d1_map = extract_binding_map(local_cfg.get("d1_databases"))
         stg_d1_map = extract_binding_map(local_staging.get("d1_databases"))
         for binding, top_item in sorted(top_d1_map.items()):

@@ -316,10 +316,10 @@ describe("src/routes + src/services: group isolation, admin import & key-scoping
       body: importEntity(updatedSummary),
     });
     const rowAfterFailure = await baseEnv.DB.prepare(
-      "SELECT summary FROM entities WHERE tenant_id = ? AND uuid = ?",
+      "SELECT summary, text_sha256 FROM entities WHERE tenant_id = ? AND uuid = ?",
     )
       .bind(tenantId, entityUuid)
-      .first<{ summary: string }>();
+      .first<{ summary: string; text_sha256: string }>();
 
     failVectorUpserts = false;
     const retry = await req<{ embedded_count: number; vector_count: number }>(
@@ -348,14 +348,14 @@ describe("src/routes + src/services: group isolation, admin import & key-scoping
 
     expect({
       failedStatus: failedUpdate.res.status,
-      summaryAfterFailure: rowAfterFailure?.summary,
+      textShaAfterFailure: rowAfterFailure?.text_sha256,
       retryStatus: retry.res.status,
       retryEmbeddedCount: retry.data.embedded_count,
       retryVectorCount: retry.data.vector_count,
       vectorMatchesUpdated,
     }).toEqual({
       failedStatus: 500,
-      summaryAfterFailure: originalSummary,
+      textShaAfterFailure: "",
       retryStatus: 200,
       retryEmbeddedCount: 1,
       retryVectorCount: 1,
@@ -645,5 +645,162 @@ describe("src/routes + src/services: group isolation, admin import & key-scoping
 
     expect(search.res.status).toBe(200);
     expect(search.data.nodes.map((node) => node.uuid)).toContain(secretUuid);
+  });
+
+  it("aborts concurrent cross-group import races with 409 before touching Vectorize, rejects same-group duplicate UUIDs, and recomputes hashes server-side", async () => {
+    const vectorize = new MockVectorize({
+      indexedMetadataKeys: ["tenant_id", "group_id", "kind"],
+    });
+    const raceUuid = "44444444-4444-4444-8444-000000000001";
+    const raceEpUuid = "44444444-4444-4444-8444-000000000002";
+    const g1Vector = makeBasisVector(7);
+    let activeTenantId = "";
+    let injectedRace = false;
+
+    const raceHarness = createRegressionHarness(vectorize);
+    raceHarness.setAiOverrides({
+      embedding: {
+        providerName: "mock",
+        model: "race-768",
+        embed: async (texts: string[]) => {
+          if (!injectedRace && texts.some((t) => t.startsWith("RaceWinner"))) {
+            injectedRace = true;
+            await baseEnv.DB.prepare(
+              `INSERT INTO entities (tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, created_at, updated_at)
+               VALUES (?, ?, 'g1', 'ExistingG1', 'existingg1', '["Entity"]', 'G1 summary', 'sha-g1', ?, ?)`,
+            )
+              .bind(activeTenantId, raceUuid, DEFAULT_TEST_NOW_ISO, DEFAULT_TEST_NOW_ISO)
+              .run();
+            await raceHarness.vectorClient.upsertRecords(activeTenantId, "g1", [
+              { kind: "e", uuid: raceUuid, values: g1Vector },
+            ]);
+          }
+          return texts.map((_, idx) => makeBasisVector((idx + 12) % 64));
+        },
+      },
+    });
+
+    const { tenantId, mint } = await setupTenant(raceHarness, "import-race-tenant");
+    activeTenantId = tenantId;
+    const adminKey = await mint(["read", "write", "admin"], null);
+
+    const raceRes = await req<{ error: string }>(raceHarness, "/v1/admin/import", {
+      method: "POST",
+      token: adminKey.rawKey,
+      body: {
+        episodes: [
+          {
+            uuid: raceEpUuid,
+            group_id: "g2",
+            name: "G2 Ep",
+            content: "G2 content",
+            reference_time: DEFAULT_TEST_NOW_ISO,
+          },
+        ],
+        entities: [
+          {
+            uuid: raceUuid,
+            group_id: "g2",
+            name: "RaceWinner",
+            summary: "Should fail",
+          },
+        ],
+        episode_entities: [{ group_id: "g2", episode_uuid: raceEpUuid, entity_uuid: raceUuid }],
+      },
+    });
+    expect(raceRes.res.status).toBe(409);
+    expect(raceRes.data.error).toBe("group_conflict");
+
+    // Verify g1 D1 row, g1 vector, and absence of g2 episode/link rows
+    const g1Row = await baseEnv.DB.prepare(
+      "SELECT group_id, name FROM entities WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind(tenantId, raceUuid)
+      .first<{ group_id: string; name: string }>();
+    expect(g1Row).toEqual({ group_id: "g1", name: "ExistingG1" });
+
+    const g2Ep = await baseEnv.DB.prepare(
+      "SELECT uuid FROM episodes WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind(tenantId, raceEpUuid)
+      .first();
+    expect(g2Ep).toBeNull();
+
+    const g1Matches = await vectorize.query(g1Vector, {
+      topK: 5,
+      filter: { tenant_id: tenantId, kind: "entity", group_id: "g1" },
+      returnMetadata: "all",
+    });
+    expect(g1Matches.matches.map((m) => m.metadata?.uuid)).toEqual([raceUuid]);
+
+    // Same-group duplicate UUID in one batch returns 400 invalid_input
+    const dupRes = await req<{ error: string }>(raceHarness, "/v1/admin/import", {
+      method: "POST",
+      token: adminKey.rawKey,
+      body: {
+        entities: [
+          { uuid: "dup-ent", group_id: "g1", name: "First", summary: "A" },
+          { uuid: "dup-ent", group_id: "g1", name: "Second", summary: "B" },
+        ],
+      },
+    });
+    expect(dupRes.res.status).toBe(400);
+    expect(dupRes.data.error).toBe("invalid_input");
+
+    // Stale caller-supplied text_sha256 / content_sha256 are ignored in favor of server-computed hashes
+    const hashEntUuid = "44444444-4444-4444-8444-000000000099";
+    const hashEpUuid = "44444444-4444-4444-8444-000000000098";
+    const firstHashRes = await req<{ embedded_count: number }>(raceHarness, "/v1/admin/import", {
+      method: "POST",
+      token: adminKey.rawKey,
+      body: {
+        episodes: [
+          {
+            uuid: hashEpUuid,
+            group_id: "g1",
+            name: "Ep",
+            content: "Original body",
+            content_sha256: "stale-caller-ep-hash",
+            reference_time: DEFAULT_TEST_NOW_ISO,
+          },
+        ],
+        entities: [
+          {
+            uuid: hashEntUuid,
+            group_id: "g1",
+            name: "HashNode",
+            summary: "Original summary",
+            text_sha256: "stale-caller-ent-hash",
+          },
+        ],
+      },
+    });
+    expect(firstHashRes.res.status).toBe(200);
+    expect(firstHashRes.data.embedded_count).toBe(1);
+
+    const epStored = await baseEnv.DB.prepare(
+      "SELECT content_sha256 FROM episodes WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind(tenantId, hashEpUuid)
+      .first<{ content_sha256: string }>();
+    expect(epStored?.content_sha256).not.toBe("stale-caller-ep-hash");
+
+    const secondHashRes = await req<{ embedded_count: number }>(raceHarness, "/v1/admin/import", {
+      method: "POST",
+      token: adminKey.rawKey,
+      body: {
+        entities: [
+          {
+            uuid: hashEntUuid,
+            group_id: "g1",
+            name: "HashNode",
+            summary: "Updated summary",
+            text_sha256: "stale-caller-ent-hash",
+          },
+        ],
+      },
+    });
+    expect(secondHashRes.res.status).toBe(200);
+    expect(secondHashRes.data.embedded_count).toBe(1);
   });
 });

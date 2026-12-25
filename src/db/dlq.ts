@@ -80,7 +80,7 @@ export async function recordIngestionDlq(
   const errorMessage = formatAndRedactError(input.error);
   const payload = serializeAndRedactPayload(input.payload);
 
-  const result = await db
+  const persisted = await db
     .prepare(
       `INSERT INTO ingestion_dlq (
         id, tenant_id, group_id, workflow_id, episode_uuid,
@@ -89,8 +89,12 @@ export async function recordIngestionDlq(
       ON CONFLICT(id) DO UPDATE SET
         step_name = excluded.step_name,
         error_message = excluded.error_message,
-        payload = excluded.payload
-      WHERE ingestion_dlq.tenant_id = excluded.tenant_id`,
+        payload = excluded.payload,
+        replayed_at = NULL
+      WHERE ingestion_dlq.tenant_id = excluded.tenant_id
+        AND ingestion_dlq.group_id = excluded.group_id
+      RETURNING id, tenant_id, group_id, workflow_id, episode_uuid,
+                step_name, error_message, payload, created_at, replayed_at`,
     )
     .bind(
       id,
@@ -103,15 +107,14 @@ export async function recordIngestionDlq(
       payload,
       createdAt,
     )
-    .run();
+    .first<IngestionDlqRecord>();
 
-  if ((result.meta.changes ?? 0) !== 1) {
-    throw new AuthError(409, "dlq_id_conflict", "DLQ entry id already exists for another tenant");
-  }
-
-  const persisted = await getIngestionDlqById(db, id, input.tenantId);
   if (!persisted) {
-    throw new Error("Persisted DLQ entry could not be reloaded");
+    throw new AuthError(
+      409,
+      "dlq_id_conflict",
+      "DLQ entry id already exists for another tenant or group",
+    );
   }
   return persisted;
 }

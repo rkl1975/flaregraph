@@ -1,6 +1,7 @@
 export const VECTOR_DIMENSIONS = 768;
 export const MAX_VECTOR_ID_BYTES = 64;
 export const MAX_VECTORIZE_BATCH_SIZE = 1000;
+export const MAX_VECTORIZE_FILTER_BYTES = 2048;
 
 export function assertValidVectorValues(
   values: VectorFloatArray | number[],

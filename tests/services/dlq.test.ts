@@ -69,4 +69,94 @@ describe("src/services/dlq: replay authorization hardening", () => {
     expect(addEpisode.calls[0]?.params?.createdByKeyId).toBe("original-revoked-key");
     expect(addEpisode.calls[0]?.params?.authorizedByKeyId).toBe(adminKey.keyId);
   });
+
+  it("hydrates authoritative episode content on replay when DLQ payload was redacted, and refuses replay if missing", async () => {
+    const adminKey = await mintTestKey(baseEnv, {
+      tenantId: "t-queue",
+      scopes: ["admin"],
+      allowedGroupIds: null,
+    });
+
+    const epUuid = "ep-dlq-hydrated";
+    const rawContent = "Set password: hunter2 in staging";
+    await baseEnv.DB.prepare(
+      `INSERT INTO episodes (
+        tenant_id, uuid, group_id, name, source, content, content_sha256, reference_time, created_at
+      ) VALUES ('t-queue', ?, 'personal', 'Hydrated Ep', 'text', ?, 'sha-hydrated', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+    )
+      .bind(epUuid, rawContent)
+      .run();
+
+    const dlqWithRow = await recordIngestionDlq(baseEnv.DB, {
+      tenantId: "t-queue",
+      groupId: "personal",
+      workflowId: "wf-redacted-1",
+      episodeUuid: epUuid,
+      stepName: "extract-entities-and-facts",
+      error: new Error("Transient extraction error"),
+      payload: {
+        tenantId: "t-queue",
+        groupId: "personal",
+        episodeUuid: epUuid,
+        name: "Hydrated Ep",
+        source: "text",
+        content: rawContent,
+        referenceTime: "2026-01-01T00:00:00.000Z",
+      },
+    });
+    expect(dlqWithRow.payload).toContain("[REDACTED]");
+
+    const addEpisode = createStubAddEpisodeWorkflow({ idPrefix: "wf-replay" });
+    const hydratedRes = await restRequest(
+      harness.app,
+      {
+        ...harness.env,
+        FEATURE_INGEST_QUEUE: "true",
+        ADD_EPISODE_WORKFLOW: addEpisode.workflow,
+      },
+      `/v1/admin/dlq/${dlqWithRow.id}/replay`,
+      { method: "POST", token: adminKey.rawKey },
+    );
+    expect(hydratedRes.res.status).toBe(202);
+    expect(addEpisode.calls[0]?.params?.content).toBe(rawContent);
+
+    // No episode row + redacted content -> 409 dlq_payload_redacted and row stays unclaimed
+    const dlqNoRow = await recordIngestionDlq(baseEnv.DB, {
+      tenantId: "t-queue",
+      groupId: "personal",
+      workflowId: "wf-redacted-2",
+      episodeUuid: "ep-missing-source",
+      stepName: "persist-episode",
+      error: new Error("Failed before persist"),
+      payload: {
+        tenantId: "t-queue",
+        groupId: "personal",
+        episodeUuid: "ep-missing-source",
+        name: "Missing Source Ep",
+        source: "text",
+        content: rawContent,
+        referenceTime: "2026-01-01T00:00:00.000Z",
+      },
+    });
+    const refusedRes = await restRequest<{ error: string }>(
+      harness.app,
+      {
+        ...harness.env,
+        FEATURE_INGEST_QUEUE: "true",
+        ADD_EPISODE_WORKFLOW: addEpisode.workflow,
+      },
+      `/v1/admin/dlq/${dlqNoRow.id}/replay`,
+      { method: "POST", token: adminKey.rawKey },
+    );
+    expect(refusedRes.res.status).toBe(409);
+    expect(refusedRes.data.error).toBe("dlq_payload_redacted");
+    expect(addEpisode.calls).toHaveLength(1);
+
+    const stillPending = await baseEnv.DB.prepare(
+      "SELECT replayed_at FROM ingestion_dlq WHERE tenant_id = 't-queue' AND id = ?",
+    )
+      .bind(dlqNoRow.id)
+      .first<{ replayed_at: number | null }>();
+    expect(stillPending?.replayed_at).toBeNull();
+  });
 });

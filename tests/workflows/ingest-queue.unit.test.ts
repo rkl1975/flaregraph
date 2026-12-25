@@ -135,8 +135,16 @@ describe("src/workflows/ingest-queue (pure Node): queue math, partitioning, and 
       },
     });
 
+    const mockDb = {
+      prepare: () => ({
+        bind: () => ({
+          first: async () => null,
+        }),
+      }),
+    } as unknown as D1Database;
+
     const consumerEnv = {
-      DB: {} as D1Database,
+      DB: mockDb,
       ADD_EPISODE_WORKFLOW: addEpisode.workflow,
     } as unknown as AppEnv;
 
@@ -189,8 +197,16 @@ describe("src/workflows/ingest-queue (pure Node): queue math, partitioning, and 
       },
     });
 
+    const mockDb = {
+      prepare: () => ({
+        bind: () => ({
+          first: async () => null,
+        }),
+      }),
+    } as unknown as D1Database;
+
     const consumerEnv = {
-      DB: {} as D1Database,
+      DB: mockDb,
       ADD_EPISODE_WORKFLOW: addEpisode.workflow,
     } as unknown as AppEnv;
 
@@ -225,8 +241,16 @@ describe("src/workflows/ingest-queue (pure Node): queue math, partitioning, and 
 
   it("acks invalid messages and retries when bindings are missing or D1 key lookup fails transiently", async () => {
     const addEpisode = createStubAddEpisodeWorkflow();
+    const mockDb = {
+      prepare: () => ({
+        bind: () => ({
+          first: async () => null,
+        }),
+      }),
+    } as unknown as D1Database;
+
     const consumerEnv = {
-      DB: {} as D1Database,
+      DB: mockDb,
       ADD_EPISODE_WORKFLOW: addEpisode.workflow,
     } as unknown as AppEnv;
 

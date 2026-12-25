@@ -332,8 +332,14 @@ describe("src/ai/decisions: DecisionProvider adapters (jev, workers-ai, gemini, 
     const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
       expect(String(url)).toBe("https://api.openai.com/v1/chat/completions");
       const body = JSON.parse(String(init?.body)) as {
+        temperature?: number;
+        max_tokens?: number;
+        max_completion_tokens?: number;
         response_format: { json_schema: { name: string; strict: boolean } };
       };
+      expect(body.max_completion_tokens).toBe(1024);
+      expect(body.max_tokens).toBeUndefined();
+      expect(body.temperature).toBeUndefined();
       expect(body.response_format.json_schema.strict).toBe(true);
 
       if (body.response_format.json_schema.name === "yes_no_decision") {

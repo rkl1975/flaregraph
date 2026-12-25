@@ -114,16 +114,7 @@ export function toGeminiResponseSchema(schema: z.ZodType): Record<string, unknow
   const raw = z.toJSONSchema(schema);
   return stripJsonSchemaKeys(
     raw,
-    new Set([
-      "$schema",
-      "additionalProperties",
-      "propertyNames",
-      "default",
-      "minLength",
-      "maxLength",
-      "minItems",
-      "maxItems",
-    ]),
+    new Set(["$schema", "propertyNames", "default", "minLength", "maxLength"]),
   ) as Record<string, unknown>;
 }
 

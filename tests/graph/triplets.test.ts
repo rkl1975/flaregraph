@@ -795,4 +795,89 @@ describe("src/graph/triplets: synchronous addTriplet", () => {
       attributes: JSON.stringify({ a: 1, b: 2 }),
     });
   });
+
+  it("treats rename-to-old-name target as the same entity and replays invalid_at idempotently when expired_at is omitted", async () => {
+    const auth = makeApiKeyAuth({ tenantId: "tenant-alpha" });
+    const created = await addTriplet(
+      { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+      auth,
+      {
+        groupId: "g1",
+        sourceEntity: { uuid: "ent-rename-1", name: "Old", summary: "Initial" },
+        targetEntity: { uuid: "ent-peer-1", name: "Peer", summary: "Peer" },
+        edge: {
+          uuid: "edge-invalid-replay",
+          name: "WAS_AT",
+          fact: "Old was at Peer",
+          valid_at: "2026-01-01T00:00:00.000Z",
+          invalid_at: "2026-02-01T00:00:00.000Z",
+        },
+      },
+    );
+    expect(created.edge.expired_at).not.toBeNull();
+
+    // Rename ent-rename-1 to "New" while target omits uuid and references old name "Old"
+    const renamed = await addTriplet(
+      { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+      auth,
+      {
+        groupId: "g1",
+        sourceEntity: { uuid: "ent-rename-1", name: "New", summary: "Renamed summary" },
+        targetEntity: { name: "Old" },
+        edge: { name: "SELF_RENAME", fact: "New references itself" },
+      },
+    );
+    expect(renamed.source_entity.uuid).toBe("ent-rename-1");
+    expect(renamed.target_entity.uuid).toBe("ent-rename-1");
+    expect(renamed.source_entity.name).toBe("New");
+    expect(renamed.target_entity.name).toBe("New");
+
+    const row = await testEnv.DB.prepare(
+      "SELECT name, summary FROM entities WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind("tenant-alpha", "ent-rename-1")
+      .first<{ name: string; summary: string }>();
+    expect(row).toEqual({ name: "New", summary: "Renamed summary" });
+
+    // Replaying edge-invalid-replay with same invalid_at and omitted expired_at succeeds (not 409)
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(Date.now() + 60_000));
+      const replayed = await addTriplet(
+        { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+        auth,
+        {
+          groupId: "g1",
+          sourceEntity: { uuid: "ent-rename-1", name: "New", summary: "Renamed summary" },
+          targetEntity: { uuid: "ent-peer-1", name: "Peer", summary: "Peer" },
+          edge: {
+            uuid: "edge-invalid-replay",
+            name: "WAS_AT",
+            fact: "Old was at Peer",
+            valid_at: "2026-01-01T00:00:00.000Z",
+            invalid_at: "2026-02-01T00:00:00.000Z",
+          },
+        },
+      );
+      expect(replayed.edge.created).toBe(false);
+      expect(replayed.edge.expired_at).toBe(created.edge.expired_at);
+
+      await expect(
+        addTriplet({ db: testEnv.DB, vectorize, embedding: embeddingMock.provider }, auth, {
+          groupId: "g1",
+          sourceEntity: { uuid: "ent-rename-1", name: "New", summary: "Renamed summary" },
+          targetEntity: { uuid: "ent-peer-1", name: "Peer", summary: "Peer" },
+          edge: {
+            uuid: "edge-invalid-replay",
+            name: "WAS_AT",
+            fact: "Old was at Peer",
+            valid_at: "2026-01-01T00:00:00.000Z",
+            invalid_at: "2026-03-01T00:00:00.000Z",
+          },
+        }),
+      ).rejects.toMatchObject({ status: 409, code: "edge_conflict" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -25,12 +25,20 @@ export interface ImportRecordsResult {
   vector_count: number;
 }
 
+interface PendingHashStamp {
+  table: "entities" | "edges";
+  uuid: string;
+  groupId: string;
+  finalSha: string;
+}
+
 interface PreparedImportBatch {
   episodes: PreparedImportEpisode[];
   entities: PreparedImportEntity[];
   edges: PreparedImportEdge[];
   embeddedCount: number;
   vectorsByGroup: Map<string, VectorUpsertRecord[]>;
+  pendingHashStamps: PendingHashStamp[];
 }
 
 function collectBatchGroupMap(
@@ -40,11 +48,18 @@ function collectBatchGroupMap(
   const groups = new Map<string, string>();
   for (const item of items) {
     const prior = groups.get(item.uuid);
-    if (prior !== undefined && prior !== item.group_id) {
+    if (prior !== undefined) {
+      if (prior !== item.group_id) {
+        throw new ServiceError(
+          409,
+          "group_conflict",
+          `Conflicting group_id values for ${kind} '${item.uuid}' in import batch`,
+        );
+      }
       throw new ServiceError(
-        409,
-        "group_conflict",
-        `Conflicting group_id values for ${kind} '${item.uuid}' in import batch`,
+        400,
+        "invalid_input",
+        `Duplicate ${kind} uuid '${item.uuid}' in import batch`,
       );
     }
     groups.set(item.uuid, item.group_id);
@@ -169,30 +184,38 @@ async function prepareAndEmbedImportBatch(
   const episodes = await Promise.all(
     parsed.episodes.map(async (ep) => ({
       ...ep,
-      content_sha256: ep.content_sha256 ?? (await sha256Hex(ep.content)),
+      content_sha256: await sha256Hex(ep.content),
       created_at: ep.created_at ?? nowIso,
     })),
   );
 
   const embedItems: Array<{ kind: "e" | "f"; uuid: string; groupId: string; text: string }> = [];
+  const pendingHashStamps: PendingHashStamp[] = [];
   const toAttrJson = (attrs: Record<string, unknown> | null | undefined) =>
     attrs ? JSON.stringify(attrs) : null;
   const entities = await Promise.all(
     parsed.entities.map(async (e) => {
-      const sha = e.text_sha256 ?? (await computeEntityTextSha256(e.name, e.summary));
-      if (existingEntityHashes.get(e.uuid) !== sha) {
+      const sha = await computeEntityTextSha256(e.name, e.summary);
+      const needsEmbed = existingEntityHashes.get(e.uuid) !== sha;
+      if (needsEmbed) {
         embedItems.push({
           kind: "e",
           uuid: e.uuid,
           groupId: e.group_id,
           text: `${e.name}\n${e.summary}`,
         });
+        pendingHashStamps.push({
+          table: "entities",
+          uuid: e.uuid,
+          groupId: e.group_id,
+          finalSha: sha,
+        });
       }
       return {
         ...e,
         normalized_name: e.normalized_name ?? normalizeEntityName(e.name),
         labels_json: JSON.stringify(e.labels),
-        text_sha256: sha,
+        text_sha256: needsEmbed ? "" : sha,
         attributes_json: toAttrJson(e.attributes),
         created_at: e.created_at ?? nowIso,
         updated_at: e.updated_at ?? nowIso,
@@ -202,18 +225,25 @@ async function prepareAndEmbedImportBatch(
 
   const edges = await Promise.all(
     parsed.edges.map(async (edge) => {
-      const sha = edge.text_sha256 ?? (await computeEdgeTextSha256(edge.name, edge.fact));
-      if (existingEdgeHashes.get(edge.uuid) !== sha) {
+      const sha = await computeEdgeTextSha256(edge.name, edge.fact);
+      const needsEmbed = existingEdgeHashes.get(edge.uuid) !== sha;
+      if (needsEmbed) {
         embedItems.push({
           kind: "f",
           uuid: edge.uuid,
           groupId: edge.group_id,
           text: `${edge.name}\n${edge.fact}`,
         });
+        pendingHashStamps.push({
+          table: "edges",
+          uuid: edge.uuid,
+          groupId: edge.group_id,
+          finalSha: sha,
+        });
       }
       return {
         ...edge,
-        text_sha256: sha,
+        text_sha256: needsEmbed ? "" : sha,
         episodes_json: JSON.stringify(edge.episodes),
         attributes_json: toAttrJson(edge.attributes),
         created_at: edge.created_at ?? nowIso,
@@ -241,7 +271,14 @@ async function prepareAndEmbedImportBatch(
     }
   }
 
-  return { episodes, entities, edges, embeddedCount: embedItems.length, vectorsByGroup };
+  return {
+    episodes,
+    entities,
+    edges,
+    embeddedCount: embedItems.length,
+    vectorsByGroup,
+    pendingHashStamps,
+  };
 }
 
 export async function importRecordsService(
@@ -283,13 +320,42 @@ export async function importRecordsService(
     episode_entities: parsed.episode_entities,
   });
 
+  try {
+    await deps.db.batch(statements);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/NOT NULL constraint failed:\s*(?:episodes|entities|edges)\.group_id/i.test(msg)) {
+      throw new ServiceError(
+        409,
+        "group_conflict",
+        "Concurrent cross-group conflict detected during import",
+      );
+    }
+    throw err;
+  }
+
   let upsertedVectorCount = 0;
   for (const [groupId, records] of prepared.vectorsByGroup.entries()) {
     const res = await deps.vectorize.upsertRecords(targetTenantId, groupId, records);
     upsertedVectorCount += res.count;
   }
 
-  await runD1Batches(deps.db, statements);
+  if (prepared.pendingHashStamps.length > 0) {
+    const stampStatements = prepared.pendingHashStamps.map((stamp) =>
+      stamp.table === "entities"
+        ? deps.db
+            .prepare(
+              "UPDATE entities SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
+            )
+            .bind(stamp.finalSha, targetTenantId, stamp.groupId, stamp.uuid)
+        : deps.db
+            .prepare(
+              "UPDATE edges SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
+            )
+            .bind(stamp.finalSha, targetTenantId, stamp.groupId, stamp.uuid),
+    );
+    await runD1Batches(deps.db, stampStatements);
+  }
 
   return {
     tenant_id: targetTenantId,

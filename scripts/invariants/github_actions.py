@@ -9,8 +9,13 @@ from .gh_deploy_guards import check_deploy_workflow_guards, strip_yaml_inline_co
 
 
 SHA_PIN_RE = re.compile(r"@[0-9a-f]{40}$")
-YAML_USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*['\"]?([^'\"\s#]+)['\"]?")
-YAML_BLOCK_SCALAR_RE = re.compile(r":\s*[|>][+-]?\d*\s*(?:#.*)?$")
+YAML_USES_RE = re.compile(
+    r"""^\s*(?:-\s+(?:\{\s*)?)?(?:['"]?uses['"]?\s*:\s*['"]?([^'"\s#,}]+)['"]?)"""
+)
+YAML_FLOW_USES_RE = re.compile(r"""[{,]\s*['"]?uses['"]?\s*:\s*['"]?([^'"\s#,}]+)['"]?""")
+YAML_PERM_RE = re.compile(r"""^['"]?permissions['"]?\s*:""")
+YAML_FLOW_PERM_RE = re.compile(r"""[{,]\s*['"]?permissions['"]?\s*:\s*['"]?([^'"\s,}]+)['"]?""")
+YAML_BLOCK_SCALAR_RE = re.compile(r":\s*[|>](?:[+-]\d?|\d[+-]?)?\s*$")
 
 
 def check_github_actions(root: Path) -> list[str]:
@@ -64,7 +69,7 @@ def check_github_actions(root: Path) -> list[str]:
             if in_permissions_block and indent <= permissions_indent:
                 in_permissions_block = False
 
-            if re.match(r"^permissions\s*:", clean_stripped):
+            if YAML_PERM_RE.match(clean_stripped):
                 if indent == 0:
                     has_top_permissions = True
                     in_top_permissions = True
@@ -83,23 +88,35 @@ def check_github_actions(root: Path) -> list[str]:
                     )
                 continue
 
+            for flow_perm in YAML_FLOW_PERM_RE.finditer(clean_stripped):
+                if flow_perm.group(1) == "write-all":
+                    errors.append(
+                        f"[gh-actions] Forbidden 'permissions: write-all' in {rel}:{lineno}"
+                    )
+
             if in_permissions_block or in_top_permissions:
                 if "write-all" in clean_stripped:
                     errors.append(
                         f"[gh-actions] Forbidden 'write-all' permission in {rel}:{lineno}"
                     )
 
+            uses_refs: list[str] = []
             uses_match = YAML_USES_RE.match(clean)
             if uses_match:
-                ref = uses_match.group(1)
+                uses_refs.append(uses_match.group(1))
+            for flow_m in YAML_FLOW_USES_RE.finditer(clean):
+                ref = flow_m.group(1)
+                if ref not in uses_refs:
+                    uses_refs.append(ref)
+            for ref in uses_refs:
                 if not SHA_PIN_RE.search(ref):
                     errors.append(
                         f"[gh-actions] Unpinned 'uses:' reference in {rel}:{lineno}: {ref} "
                         "(must pin to 40-hex commit SHA)"
                     )
 
-            if YAML_BLOCK_SCALAR_RE.search(raw_line):
-                seq_m = re.match(r"^(\s*-\s+)", raw_line)
+            if YAML_BLOCK_SCALAR_RE.search(clean):
+                seq_m = re.match(r"^(\s*-\s+)", clean)
                 block_scalar_indent = seq_m.end() if seq_m else indent
 
         if not has_top_permissions:

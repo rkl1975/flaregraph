@@ -1,4 +1,3 @@
-import { compareLex } from "../lib/collections";
 import { createLogger, type StructuredLogger } from "../observability/logger";
 import { compareByScoreDescUuidAsc } from "./common";
 
@@ -152,28 +151,34 @@ export async function rerankWithCrossEncoder<T extends { score: number; uuid: st
   }
 
   if (scoreByIndex.size === bounded.length) {
-    const scored: T[] = [];
+    const scoredEntries: Array<{ item: T; ceScore: number; origIdx: number }> = [];
     for (let idx = 0; idx < bounded.length; idx++) {
       const item = bounded[idx];
       const ceScore = scoreByIndex.get(idx);
       if (!item || ceScore === undefined) continue;
-      scored.push({ ...item, score: ceScore });
+      scoredEntries.push({ item: { ...item, score: ceScore }, ceScore, origIdx: idx });
     }
-    scored.sort(compareByScoreDescUuidAsc);
+    scoredEntries.sort((a, b) => {
+      if (b.ceScore !== a.ceScore) {
+        return b.ceScore - a.ceScore;
+      }
+      return a.origIdx - b.origIdx;
+    });
+    const scored = scoredEntries.map((entry) => entry.item);
     if (tail.length > 0) {
       return [...rescaleToBoundedRange(scored, bounded), ...tail];
     }
     return [...scored, ...tail];
   }
 
-  const scoredEntries: Array<{ item: T; ceScore: number }> = [];
+  const scoredEntries: Array<{ item: T; ceScore: number; origIdx: number }> = [];
   const unscoredItems: T[] = [];
   for (let idx = 0; idx < bounded.length; idx++) {
     const item = bounded[idx];
     if (!item) continue;
     const ceScore = scoreByIndex.get(idx);
     if (ceScore !== undefined) {
-      scoredEntries.push({ item, ceScore });
+      scoredEntries.push({ item, ceScore, origIdx: idx });
     } else {
       unscoredItems.push(item);
     }
@@ -183,7 +188,7 @@ export async function rerankWithCrossEncoder<T extends { score: number; uuid: st
     if (b.ceScore !== a.ceScore) {
       return b.ceScore - a.ceScore;
     }
-    return compareLex(a.item.uuid, b.item.uuid);
+    return a.origIdx - b.origIdx;
   });
 
   const reordered = [...scoredEntries.map((entry) => entry.item), ...unscoredItems];

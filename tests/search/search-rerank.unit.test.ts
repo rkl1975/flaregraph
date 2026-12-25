@@ -280,4 +280,52 @@ describe("src/search/rerank: cross-encoder & MMR helpers", () => {
       candidates.slice(MAX_RERANK_CANDIDATES, MAX_RERANK_CANDIDATES + 3),
     );
   });
+
+  it("preserves original RRF order when cross-encoder scores tie (with and without tail)", async () => {
+    const tiedItems = [
+      { uuid: "z-first", score: 0.9, text: "first by rrf" },
+      { uuid: "m-second", score: 0.7, text: "second by rrf" },
+      { uuid: "a-third", score: 0.5, text: "third by rrf" },
+    ];
+    const equalAi: RerankerBinding = {
+      run: vi.fn(async () => ({
+        response: [
+          { id: 0, score: 0.5 },
+          { id: 1, score: 0.5 },
+          { id: 2, score: 0.5 },
+        ],
+      })),
+    };
+    const resNoTail = await rerankWithCrossEncoder(equalAi, "query", tiedItems, (x) => x.text);
+    expect(resNoTail.map((x) => x.uuid)).toEqual(["z-first", "m-second", "a-third"]);
+
+    const partialEqualAi: RerankerBinding = {
+      run: vi.fn(async () => ({
+        response: [
+          { id: 0, score: 0.5 },
+          { id: 1, score: 0.5 },
+        ],
+      })),
+    };
+    const resPartial = await rerankWithCrossEncoder(
+      partialEqualAi,
+      "query",
+      tiedItems,
+      (x) => x.text,
+    );
+    expect(resPartial.map((x) => x.uuid)).toEqual(["z-first", "m-second", "a-third"]);
+
+    const withTail = Array.from({ length: MAX_RERANK_CANDIDATES + 2 }, (_, idx) => ({
+      uuid: `u-${String(MAX_RERANK_CANDIDATES + 2 - idx).padStart(2, "0")}`,
+      score: 1 / (61 + idx),
+      text: `item ${idx}`,
+    }));
+    const equalTailAi: RerankerBinding = {
+      run: vi.fn(async () => ({
+        response: Array.from({ length: MAX_RERANK_CANDIDATES }, (_, id) => ({ id, score: 0.5 })),
+      })),
+    };
+    const resTail = await rerankWithCrossEncoder(equalTailAi, "query", withTail, (x) => x.text);
+    expect(resTail.map((x) => x.uuid)).toEqual(withTail.map((x) => x.uuid));
+  });
 });

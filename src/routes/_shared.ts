@@ -174,6 +174,51 @@ export function getAuthContext(c: Context<HonoAppEnv>): AuthContext {
 
 export interface ExtractDestructiveInputOptions {
   queryOverridesBody?: boolean;
+  acceptGroupId?: boolean;
+  acceptGroupIds?: boolean;
+}
+
+function parseGroupIdsQuery(c: Context<HonoAppEnv>): string[] | undefined {
+  const rawValues = c.req.queries("group_ids");
+  if (!rawValues || rawValues.length === 0) {
+    return undefined;
+  }
+  const groups: string[] = [];
+  for (const raw of rawValues) {
+    const parts = raw.split(",");
+    for (const part of parts) {
+      const trimmed = part.trim();
+      if (trimmed.length === 0) {
+        throw new AuthError(
+          400,
+          "invalid_input",
+          "group_ids query parameter must contain non-empty group IDs",
+        );
+      }
+      groups.push(trimmed);
+    }
+  }
+  return groups;
+}
+
+function applyQueryFieldPrecedence(
+  input: Record<string, unknown>,
+  snakeKey: string,
+  camelKey: string,
+  queryValue: unknown,
+  queryOverridesBody: boolean,
+): void {
+  if (queryValue === undefined) {
+    return;
+  }
+  if (queryOverridesBody) {
+    input[snakeKey] = queryValue;
+    delete input[camelKey];
+    return;
+  }
+  if (input[snakeKey] === undefined && input[camelKey] === undefined) {
+    input[snakeKey] = queryValue;
+  }
 }
 
 export async function extractDestructiveInput(
@@ -181,9 +226,39 @@ export async function extractDestructiveInput(
   extra?: Record<string, unknown>,
   options?: ExtractDestructiveInputOptions,
 ): Promise<Record<string, unknown>> {
+  const allowedQueryKeys = new Set<string>(["dry_run", "tenant_id"]);
+  if (options?.acceptGroupId) {
+    allowedQueryKeys.add("group_id");
+  }
+  if (options?.acceptGroupIds) {
+    allowedQueryKeys.add("group_ids");
+  }
+  const url = new URL(c.req.url);
+  for (const key of url.searchParams.keys()) {
+    if (!allowedQueryKeys.has(key)) {
+      throw new AuthError(400, "invalid_input", `Unsupported query parameter '${key}'`);
+    }
+  }
+
   const body = await readOptionalJsonBody(c);
   const queryDryRun = parseBooleanQuery(c.req.query("dry_run"), "dry_run");
   const queryTenantId = c.req.query("tenant_id");
+  let queryGroupId: string | undefined;
+  if (options?.acceptGroupId) {
+    const groupIdValues = c.req.queries("group_id");
+    if (groupIdValues && groupIdValues.length > 1) {
+      throw new AuthError(400, "invalid_input", "group_id query parameter must not be repeated");
+    }
+    const rawGroupId = groupIdValues?.[0];
+    if (rawGroupId !== undefined) {
+      const trimmed = rawGroupId.trim();
+      if (trimmed.length === 0) {
+        throw new AuthError(400, "invalid_input", "group_id query parameter must be non-empty");
+      }
+      queryGroupId = trimmed;
+    }
+  }
+  const queryGroupIds = options?.acceptGroupIds ? parseGroupIdsQuery(c) : undefined;
   const bodyToken = typeof body.confirm_token === "string" ? body.confirm_token : undefined;
   const confirmToken = resolveConfirmTokenFromRequest(bodyToken, c.req.header("X-Confirm-Token"));
 
@@ -191,13 +266,10 @@ export async function extractDestructiveInput(
     ...body,
     ...extra,
   };
-  if (options?.queryOverridesBody) {
-    if (queryTenantId !== undefined) {
-      input.tenant_id = queryTenantId;
-    }
-  } else if (queryTenantId !== undefined && input.tenant_id === undefined) {
-    input.tenant_id = queryTenantId;
-  }
+  const queryOverridesBody = Boolean(options?.queryOverridesBody);
+  applyQueryFieldPrecedence(input, "tenant_id", "tenantId", queryTenantId, queryOverridesBody);
+  applyQueryFieldPrecedence(input, "group_id", "groupId", queryGroupId, queryOverridesBody);
+  applyQueryFieldPrecedence(input, "group_ids", "groupIds", queryGroupIds, queryOverridesBody);
   if (queryDryRun !== undefined) {
     input.dry_run = queryDryRun;
   }

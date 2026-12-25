@@ -27,9 +27,17 @@ const NAMED_SECRET_NAMES = [
 ].join("|");
 
 const QUOTED_SECRET_PAIR_PATTERN = new RegExp(
-  `(["'])(${NAMED_SECRET_NAMES})\\1(\\s*:\\s*)(["'])([^"'\\r\\n]*)\\4`,
+  `(["'])(${NAMED_SECRET_NAMES})\\1(\\s*:\\s*)("(?:\\\\.|[^"\\\\\\r\\n])*"|'(?:\\\\.|[^'\\\\\\r\\n])*')`,
   "gi",
 );
+
+const UNQUOTED_KEY_QUOTED_VALUE_PATTERN = new RegExp(
+  `(^|[\\s,&?;({])(${NAMED_SECRET_NAMES})(\\s*[=:]\\s*)("(?:\\\\.|[^"\\\\\\r\\n])*"|'(?:\\\\.|[^'\\\\\\r\\n])*')`,
+  "gi",
+);
+
+const AUTHORIZATION_HEADER_PATTERN =
+  /(^|[\s,&?;(])(authorization)(\s*[=:]\s*)(?:[A-Za-z][A-Za-z0-9._-]{0,31}[ \t]+(?:\[REDACTED\]|[^\s"',;\r\n&]+)|[^\s"',;\r\n&]+)/gi;
 
 const HEADER_OR_PARAM_SECRET_PATTERN = new RegExp(
   `(^|[\\s,&?;(])(${NAMED_SECRET_NAMES})(\\s*[=:]\\s*)(?:Bearer\\s+(?:\\[REDACTED\\]|[A-Za-z0-9._~+/=-]+)|Basic\\s+(?:\\[REDACTED\\]|[A-Za-z0-9+/=]+)|[^\\s"',;\\r\\n&]+(?:;\\s*[^=\\s"',;\\r\\n]+=[^\\s"',;\\r\\n;]+)*)`,
@@ -44,7 +52,17 @@ export function redactText(input: string): string {
     redacted = redacted.replace(createRedactRegExp(rule), rule.replacement);
   }
   return redacted
-    .replace(QUOTED_SECRET_PAIR_PATTERN, "$1$2$1$3$4[REDACTED]$4")
+    .replace(
+      QUOTED_SECRET_PAIR_PATTERN,
+      (_match, keyQuote: string, name: string, sep: string, val: string) =>
+        `${keyQuote}${name}${keyQuote}${sep}${val[0]}[REDACTED]${val[0]}`,
+    )
+    .replace(
+      UNQUOTED_KEY_QUOTED_VALUE_PATTERN,
+      (_match, prefix: string, name: string, sep: string, val: string) =>
+        `${prefix}${name}${sep}${val[0]}[REDACTED]${val[0]}`,
+    )
+    .replace(AUTHORIZATION_HEADER_PATTERN, "$1$2$3[REDACTED]")
     .replace(HEADER_OR_PARAM_SECRET_PATTERN, "$1$2$3[REDACTED]")
     .replace(QUERY_KEY_PATTERN, "$1[REDACTED]");
 }
@@ -67,10 +85,9 @@ function redactValueInternal(value: unknown, seen: WeakSet<object>): unknown {
   }
 
   if (value instanceof Error) {
-    const out: Record<string, unknown> = {
-      name: value.name,
-      message: redactText(value.message),
-    };
+    const out: Record<string, unknown> = Object.create(null);
+    out.name = value.name;
+    out.message = redactText(value.message);
     if (typeof value.stack === "string") {
       out.stack = redactText(value.stack);
     }
@@ -84,7 +101,7 @@ function redactValueInternal(value: unknown, seen: WeakSet<object>): unknown {
     return out;
   }
 
-  const out: Record<string, unknown> = {};
+  const out: Record<string, unknown> = Object.create(null);
   for (const [key, propVal] of Object.entries(value)) {
     if (SENSITIVE_OBJECT_KEY_PATTERN.test(key)) {
       out[key] = "[REDACTED]";

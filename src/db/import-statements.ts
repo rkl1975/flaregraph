@@ -143,6 +143,7 @@ export function buildImportUpsertStatements(
             content, content_sha256, reference_time, saga, saga_previous_episode_uuid, created_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(tenant_id, uuid) DO UPDATE SET
+            group_id = CASE WHEN episodes.group_id = excluded.group_id THEN episodes.group_id ELSE NULL END,
             name = excluded.name,
             source = excluded.source,
             source_description = excluded.source_description,
@@ -150,8 +151,7 @@ export function buildImportUpsertStatements(
             content_sha256 = excluded.content_sha256,
             reference_time = excluded.reference_time,
             saga = excluded.saga,
-            saga_previous_episode_uuid = excluded.saga_previous_episode_uuid
-          WHERE episodes.group_id = excluded.group_id`,
+            saga_previous_episode_uuid = excluded.saga_previous_episode_uuid`,
         )
         .bind(
           tenantId,
@@ -179,14 +179,14 @@ export function buildImportUpsertStatements(
             summary, text_sha256, attributes, created_at, updated_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(tenant_id, uuid) DO UPDATE SET
+            group_id = CASE WHEN entities.group_id = excluded.group_id THEN entities.group_id ELSE NULL END,
             name = excluded.name,
             normalized_name = excluded.normalized_name,
             labels = excluded.labels,
             summary = excluded.summary,
             text_sha256 = excluded.text_sha256,
             attributes = excluded.attributes,
-            updated_at = excluded.updated_at
-          WHERE entities.group_id = excluded.group_id`,
+            updated_at = excluded.updated_at`,
         )
         .bind(
           tenantId,
@@ -226,6 +226,7 @@ export function buildImportUpsertStatements(
             name, fact, text_sha256, episodes, created_at, valid_at, invalid_at, expired_at, attributes
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(tenant_id, uuid) DO UPDATE SET
+            group_id = CASE WHEN edges.group_id = excluded.group_id THEN edges.group_id ELSE NULL END,
             source_node_uuid = excluded.source_node_uuid,
             target_node_uuid = excluded.target_node_uuid,
             name = excluded.name,
@@ -235,8 +236,7 @@ export function buildImportUpsertStatements(
             valid_at = excluded.valid_at,
             invalid_at = excluded.invalid_at,
             expired_at = excluded.expired_at,
-            attributes = excluded.attributes
-          WHERE edges.group_id = excluded.group_id`,
+            attributes = excluded.attributes`,
         )
         .bind(
           tenantId,

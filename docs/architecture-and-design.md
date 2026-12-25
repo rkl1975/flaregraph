@@ -149,8 +149,8 @@ Output token caps are enforced by default (`4096` extraction, `1024` text summar
 - **Layered Authentication (`src/middleware/auth.ts`, `src/auth/cloudflare-access.ts`, `src/auth/keys.ts`, `src/auth/scopes.ts`):**
   1. Optional **Cloudflare Access** edge gate (`CF_ACCESS_ENABLED: "false"` in tracked `wrangler.jsonc`; set `"true"` in `wrangler.local.jsonc`) verifying RS256 JWTs against team JWKS (`CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`), with `/health` configured as a public bypass app. The flag is parsed case-insensitively with surrounding whitespace ignored, and missing or unrecognized values fail closed with `503`.
   2. **Scoped API Keys (`fg_<key_id>_<secret>`):** Stored as keyed `HMAC-SHA256` digests using `API_KEY_PEPPER` and verified with `timingSafeEqual`. Keys carry `tenant_id`, `label`, `scopes` (`read`, `write`, `admin`), and optional `allowed_group_ids`.
-  3. **Bootstrap Admin Separation:** `BOOTSTRAP_ADMIN_TOKEN` is restricted exclusively to tenant creation (`POST /v1/admin/tenants`) and initial key minting (`POST /v1/admin/keys`).
-- **Two-Phase Destructive Guardrails (`src/security/confirm-token.ts`):** `delete_episode`, `delete_entity_edge`, `build_communities`, `clear_graph`, and `POST /v1/admin/reembed` require an initial `dry_run: true` call that mints a single-use `fgct_...` `confirm_token` (10-minute Unix ms TTL). Execution deletes Vectorize IDs before removing D1 rows so orphaned vectors cannot leak.
+  3. **Bootstrap Admin Credential:** `BOOTSTRAP_ADMIN_TOKEN` is a full platform admin credential accepted on tenant creation (`POST /v1/admin/tenants`) and tenant-scoped endpoints (with explicit `tenant_id`). Day-to-day clients and CI probes should always use scoped `fg_` API keys instead.
+- **Two-Phase Destructive Guardrails (`src/security/confirm-token.ts`):** `delete_episode`, `delete_entity_edge`, `build_communities`, `clear_graph`, `POST /v1/admin/keys/:id/revoke`, and `POST /v1/admin/reembed` require an initial `dry_run: true` call that mints a single-use `fgct_...` `confirm_token` (10-minute Unix ms TTL). Execution deletes Vectorize IDs before removing D1 rows so orphaned vectors cannot leak.
 - **SSRF Protection (`src/ai/ssrf.ts`):** Custom `openai-compat` endpoints must match `ALLOWED_AI_HOSTS` and block private/link-local IP ranges.
 
 ---
@@ -176,7 +176,7 @@ Output token caps are enforced by default (`4096` extraction, `1024` text summar
 | `src/index.ts` | Worker entrypoint (`fetch`, `queue`, `scheduled`, Workflow exports) |
 | `src/routes/` | Hono REST route handlers (`core.ts`, `synthesis.ts`, `admin.ts`) and shared route helpers (`_shared.ts`, including `createServiceRouter`) |
 | `src/mcp/` | Stateless Streamable HTTP MCP server (`server.ts`) and 15 tool bindings (`tools.ts`) |
-| `src/services/` | Acyclic shared domain services (`errors.ts`, `runtime.ts`, `groups.ts`, `status.ts`, `episodes.ts`, `episode-delete.ts`, `search.ts`, `edges.ts`, `synthesis.ts`, `admin.ts`, `dlq.ts`, `clear.ts`, `reembed.ts`, `import.ts`) and compact `export *` barrel (`graphiti.ts`) used by both REST and MCP |
+| `src/services/` | Acyclic shared domain services (`errors.ts`, `runtime.ts`, `groups.ts`, `status.ts`, `episodes.ts`, `episode-delete.ts`, `search.ts`, `edges.ts`, `synthesis.ts`, `admin.ts`, `dlq.ts`, `clear.ts`, `reembed.ts`, `import.ts`) and compact re-export barrel (`graphiti.ts`, with selective `groups.ts`/`runtime.ts` exports) used by both REST and MCP |
 | `src/schemas/` | Shared domain-aligned Zod request/input validation schemas and payload/identifier bounds (`primitives.ts`, `core.ts`, `synthesis.ts`, `admin.ts`) |
 | `src/types/` | Worker environment bindings (`env.ts`: `AppEnv` extending generated `Cloudflare.Env`) and shared workflow payload/step types (`workflows.ts`) |
 | `src/config/` | Typed runtime environment, feature-flag (`isFeatureFlagEnabled`), and numeric config parsers (`env.ts`) |

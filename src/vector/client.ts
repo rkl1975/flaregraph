@@ -1,11 +1,12 @@
 import { assertUtf8MaxBytes, resolveReadableGroupIds } from "../auth/scopes";
 import { type AuthContext, AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
-import { chunkArray } from "../lib/collections";
+import { chunkArray, compareLex } from "../lib/collections";
 import { sha256Hex } from "../lib/crypto";
 import {
   assertValidVectorValues,
   MAX_VECTOR_ID_BYTES,
   MAX_VECTORIZE_BATCH_SIZE,
+  MAX_VECTORIZE_FILTER_BYTES,
   VECTOR_DIMENSIONS,
 } from "./constants";
 
@@ -78,6 +79,42 @@ function assertValidKindLabel(kind: string): asserts kind is VectorKindLabel {
 const CANONICAL_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const COMPACT_UUID_PATTERN = /^[0-9a-f]{32}$/;
 const LEGACY_LOOKUP_BATCH_SIZE = 50;
+
+function buildScopedGroupFilters(
+  tenantId: string,
+  kind: VectorKindLabel,
+  allowedGroups: readonly string[] | null,
+): VectorizeVectorMetadataFilter[] {
+  if (allowedGroups === null) {
+    return [{ tenant_id: tenantId, kind }];
+  }
+  if (allowedGroups.length === 1 && allowedGroups[0] !== undefined) {
+    return [{ tenant_id: tenantId, kind, group_id: allowedGroups[0] }];
+  }
+
+  const filters: VectorizeVectorMetadataFilter[] = [];
+  let batch: string[] = [];
+
+  const toFilter = (groups: string[]): VectorizeVectorMetadataFilter =>
+    groups.length === 1 && groups[0] !== undefined
+      ? { tenant_id: tenantId, kind, group_id: groups[0] }
+      : { tenant_id: tenantId, kind, group_id: { $in: groups } };
+
+  for (const groupId of allowedGroups) {
+    const candidate = [...batch, groupId];
+    const byteLength = textEncoder.encode(JSON.stringify(toFilter(candidate))).byteLength;
+    if (batch.length > 0 && byteLength > MAX_VECTORIZE_FILTER_BYTES) {
+      filters.push(toFilter(batch));
+      batch = [groupId];
+    } else {
+      batch = candidate;
+    }
+  }
+  if (batch.length > 0) {
+    filters.push(toFilter(batch));
+  }
+  return filters;
+}
 
 function formatVectorId(tenantHash16: string, kind: VectorKind, uuid32: string): string {
   const vectorId = `${tenantHash16}:${kind}:${uuid32}`;
@@ -284,71 +321,83 @@ export class TenantVectorizeClient {
       throw new AuthError(403, "group_forbidden", "API key denies all groups");
     }
 
-    const filter: VectorizeVectorMetadataFilter = {
-      tenant_id: auth.tenantId,
-      kind: params.kind,
-    };
+    const filters = buildScopedGroupFilters(auth.tenantId, params.kind, allowedGroups);
+    const topK = params.topK ?? 10;
+    const responses = await Promise.all(
+      filters.map((filter) =>
+        this.vectorize.query(queryVector, {
+          topK,
+          filter,
+          returnMetadata: "all",
+          returnValues: params.returnValues ?? false,
+        }),
+      ),
+    );
 
-    if (allowedGroups !== null) {
-      if (allowedGroups.length === 1 && allowedGroups[0] !== undefined) {
-        filter.group_id = allowedGroups[0];
-      } else {
-        filter.group_id = { $in: allowedGroups };
+    const matchesById = new Map<string, ScopedVectorMatch>();
+    for (const response of responses) {
+      for (const match of response.matches) {
+        const metadata = match.metadata;
+        if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+          continue;
+        }
+
+        const tenantId = metadata.tenant_id;
+        const groupId = metadata.group_id;
+        const kind = metadata.kind;
+        const uuid = metadata.uuid;
+
+        if (tenantId !== auth.tenantId) {
+          continue;
+        }
+        if (kind !== params.kind) {
+          continue;
+        }
+        if (typeof groupId !== "string" || typeof uuid !== "string" || uuid.length === 0) {
+          continue;
+        }
+        if (allowedGroups !== null && !allowedGroups.includes(groupId)) {
+          continue;
+        }
+        if (
+          auth.kind !== "bootstrap" &&
+          auth.allowedGroupIds !== null &&
+          !auth.allowedGroupIds.includes(groupId)
+        ) {
+          continue;
+        }
+
+        const existing = matchesById.get(match.id);
+        if (existing && existing.score >= match.score) {
+          continue;
+        }
+
+        const result: ScopedVectorMatch = {
+          id: match.id,
+          uuid,
+          score: match.score,
+          tenantId,
+          groupId,
+          kind,
+        };
+        if (params.returnValues && match.values !== undefined) {
+          result.values = Array.isArray(match.values)
+            ? [...match.values]
+            : Array.from(match.values);
+        }
+        matchesById.set(match.id, result);
       }
     }
 
-    const topK = params.topK ?? 10;
-    const response = await this.vectorize.query(queryVector, {
-      topK,
-      filter,
-      returnMetadata: "all",
-      returnValues: params.returnValues ?? false,
-    });
-
-    const matches: ScopedVectorMatch[] = [];
-    for (const match of response.matches) {
-      const metadata = match.metadata;
-      if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
-        continue;
-      }
-
-      const tenantId = metadata.tenant_id;
-      const groupId = metadata.group_id;
-      const kind = metadata.kind;
-      const uuid = metadata.uuid;
-
-      if (tenantId !== auth.tenantId) {
-        continue;
-      }
-      if (kind !== params.kind) {
-        continue;
-      }
-      if (typeof groupId !== "string" || typeof uuid !== "string" || uuid.length === 0) {
-        continue;
-      }
-      if (allowedGroups !== null && !allowedGroups.includes(groupId)) {
-        continue;
-      }
-      if (
-        auth.kind !== "bootstrap" &&
-        auth.allowedGroupIds !== null &&
-        !auth.allowedGroupIds.includes(groupId)
-      ) {
-        continue;
-      }
-
-      const result: ScopedVectorMatch = {
-        id: match.id,
-        uuid,
-        score: match.score,
-        tenantId,
-        groupId,
-        kind,
-      };
-      if (params.returnValues && match.values !== undefined) {
-        result.values = Array.isArray(match.values) ? [...match.values] : Array.from(match.values);
-      }
-      matches.push(result);
+    const matches = Array.from(matchesById.values());
+    if (filters.length > 1) {
+      matches.sort((a, b) => {
+        if (b.score !== a.score) {
+          return b.score - a.score;
+        }
+        return compareLex(a.id, b.id);
+      });
+      return matches.slice(0, topK);
     }
 
     return matches;

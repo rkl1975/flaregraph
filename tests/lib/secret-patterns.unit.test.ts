@@ -199,4 +199,23 @@ describe("src/lib/secret-patterns", () => {
       expect(detectRule.detectPattern.test(`prefix${secret}`)).toBe(false);
     }
   });
+
+  it("detects and redacts GitHub App installation JWT tokens and handles underscore boundaries for GitHub/AWS rules", () => {
+    const ghAppToken = `ghs_123456_${"hdrAAA".repeat(2)}.${"payBBB".repeat(2)}.${"sigCCC".repeat(2)}`;
+    const ghClassicUnderscore = `ghp_${"E".repeat(36)}_x`;
+    const awsUnderscore = `AKIA${"G".repeat(16)}_x`;
+    const awsAlnumTail = `AKIA${"G".repeat(16)}a`;
+
+    expect(detectFirst(ghAppToken)).toBe("github_token");
+    expect(redactAll(`token=${ghAppToken}`)).toBe("token=ghs_[REDACTED]");
+
+    expect(detectFirst(ghClassicUnderscore)).toBe("github_token");
+    expect(redactAll(ghClassicUnderscore)).toBe("ghp_[REDACTED]_x");
+
+    expect(detectFirst(awsUnderscore)).toBe("aws_access_key");
+    expect(redactAll(awsUnderscore)).toBe("AKIA[REDACTED]_x");
+
+    expect(detectFirst(awsAlnumTail)).toBeNull();
+    expect(redactAll(awsAlnumTail)).toBe(awsAlnumTail);
+  });
 });

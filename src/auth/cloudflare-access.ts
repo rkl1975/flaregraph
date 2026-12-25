@@ -136,6 +136,13 @@ async function fetchJwksForDomain(
     (entry): entry is AccessJwk =>
       typeof entry === "object" && entry !== null && !Array.isArray(entry),
   );
+  if (keys.length === 0) {
+    throw new AuthError(
+      503,
+      "cf_access_jwks_unavailable",
+      "Cloudflare Access JWKS payload contains no valid keys",
+    );
+  }
   jwksCache.set(domain, { keys, fetchedAtMs: nowMs });
   return keys;
 }

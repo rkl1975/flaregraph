@@ -358,4 +358,83 @@ describe("src/workflows/reembed-graph: feature-flagged bulk re-embedding Workflo
     });
     expect(wfCreate).toHaveBeenCalledTimes(1);
   });
+
+  it("continues via enqueueContinuation when hitting maxBatchesPerKind and fails explicitly without a handler", async () => {
+    await seedTenant(testEnv.DB, { id: "t-reembed", name: "Reembed Tenant" });
+    const inserts: D1PreparedStatement[] = [];
+    for (let i = 1; i <= 55; i++) {
+      const id = `e-${String(i).padStart(3, "0")}`;
+      inserts.push(
+        testEnv.DB.prepare(
+          `INSERT INTO entities (tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, created_at, updated_at)
+             VALUES ('t-reembed', ?, 'main', ?, ?, '[]', 'summary', 'old', '2026-12-06T00:00:00.000Z', '2026-12-06T00:00:00.000Z')`,
+        ).bind(id, `Node ${i}`, `node ${i}`),
+      );
+    }
+    await testEnv.DB.batch(inserts.slice(0, 50));
+    await testEnv.DB.batch(inserts.slice(50));
+
+    const vectorize = new TenantVectorizeClient(new MockVectorize());
+    const embedding = createMockEmbeddingProvider();
+
+    // Without enqueueContinuation -> explicit failure instead of silent truncation
+    await expect(
+      runReembedGraphPipeline(
+        {
+          db: testEnv.DB,
+          vectorize,
+          embedding,
+          step: createRecordingStep().step,
+          maxBatchesPerKind: 1,
+        },
+        { tenantId: "t-reembed", groupId: "main" },
+      ),
+    ).rejects.toThrow(/continuation/i);
+
+    // With enqueueContinuation -> first run schedules continuation at cursor e-050; second finishes remaining 5
+    const continuationPayloads: ReembedGraphParams[] = [];
+    const firstRun = await runReembedGraphPipeline(
+      {
+        db: testEnv.DB,
+        vectorize,
+        embedding,
+        step: createRecordingStep().step,
+        maxBatchesPerKind: 1,
+        enqueueContinuation: async (next) => {
+          continuationPayloads.push(next);
+          return "wf-cont-1";
+        },
+      },
+      { tenantId: "t-reembed", groupId: "main" },
+    );
+    expect(firstRun.continued).toBe(true);
+    expect(firstRun.continuationWorkflowId).toBe("wf-cont-1");
+    expect(firstRun.entitiesReembedded).toBe(50);
+    expect(continuationPayloads).toEqual([
+      {
+        tenantId: "t-reembed",
+        groupId: "main",
+        startKind: "entities",
+        startCursor: "e-050",
+      },
+    ]);
+
+    const nextPayload = continuationPayloads[0];
+    if (!nextPayload) {
+      throw new Error("Expected continuation payload");
+    }
+    const secondRun = await runReembedGraphPipeline(
+      {
+        db: testEnv.DB,
+        vectorize,
+        embedding,
+        step: createRecordingStep().step,
+        maxBatchesPerKind: 1,
+      },
+      nextPayload,
+    );
+    expect(secondRun.continued).toBeUndefined();
+    expect(secondRun.entitiesReembedded).toBe(5);
+    expect(secondRun.totalVectors).toBe(5);
+  });
 });

@@ -906,4 +906,101 @@ describe("src/workflows/add-episode: AddEpisodeWorkflow orchestration", () => {
         error.message === "VECTORIZE binding is not configured",
     );
   });
+
+  it("classifies terminal 403/409 errors across simulated RPC prototype stripping and emits deterministic DLQ IDs", async () => {
+    const conflictUuid = "cccc0000-0000-4000-8000-000000000001";
+    await seedEpisodeRow(testEnv.DB, {
+      tenantId: "tenant-a",
+      groupId: "secret-group",
+      episodeUuid: conflictUuid,
+      content: "Existing protected episode",
+    });
+
+    const { ai } = makeMockAi({ extract: async () => ({ entities: [], facts: [] }) });
+
+    // Cross-group 403 across RPC boundary (strips AuthError prototype/status/code) must NOT write to DLQ
+    const nonRetryableThrown: Error[] = [];
+    await expect(
+      runAddEpisodePipeline(
+        {
+          tenantId: "tenant-a",
+          groupId: "main",
+          episodeUuid: conflictUuid,
+          name: "Forbidden",
+          source: "text",
+          content: "Attempted hijack",
+          referenceTime: WORKFLOW_TEST_NOW_ISO,
+          createdByKeyId: "bootstrap",
+        },
+        createRecordingStep({ simulateRpcErrorBoundary: true }).step,
+        testEnv,
+        {
+          db: testEnv.DB,
+          vectorize,
+          ai,
+          now: () => WORKFLOW_TEST_NOW_ISO,
+          createNonRetryableError: (message, name) => {
+            const err = new Error(message);
+            err.name = name ?? "NonRetryableError";
+            nonRetryableThrown.push(err);
+            return err;
+          },
+        },
+      ),
+    ).rejects.toThrow("different group");
+    expect(nonRetryableThrown).toHaveLength(1);
+    expect(nonRetryableThrown[0]?.name).toBe("TerminalWorkflowError:403:group_forbidden");
+    expect(await listIngestionDlq(testEnv.DB, "tenant-a")).toHaveLength(0);
+
+    // Same-group 409 conflict across RPC boundary must also stay out of DLQ
+    await expect(
+      runAddEpisodePipeline(
+        {
+          tenantId: "tenant-a",
+          groupId: "secret-group",
+          episodeUuid: conflictUuid,
+          name: "Conflict",
+          source: "text",
+          content: "Different content",
+          referenceTime: WORKFLOW_TEST_NOW_ISO,
+          createdByKeyId: "bootstrap",
+        },
+        createRecordingStep({ simulateRpcErrorBoundary: true }).step,
+        testEnv,
+        { db: testEnv.DB, vectorize, ai, now: () => WORKFLOW_TEST_NOW_ISO },
+      ),
+    ).rejects.toThrow("different content");
+    expect(await listIngestionDlq(testEnv.DB, "tenant-a")).toHaveLength(0);
+
+    // Transient failure retried on the same workflowId + step produces a single deterministic DLQ row
+    const failingAi = makeMockAi({
+      extract: async () => {
+        throw new Error("Transient extraction outage");
+      },
+    }).ai;
+    const retryParams: AddEpisodeParams = {
+      tenantId: "tenant-a",
+      groupId: "main",
+      episodeUuid: "cccc0000-0000-4000-8000-000000000002",
+      name: "Flaky",
+      source: "text",
+      content: "Retryable episode body",
+      referenceTime: WORKFLOW_TEST_NOW_ISO,
+      createdByKeyId: "bootstrap",
+    };
+    for (let i = 0; i < 2; i++) {
+      await expect(
+        runAddEpisodePipeline(retryParams, createRecordingStep().step, testEnv, {
+          db: testEnv.DB,
+          vectorize,
+          ai: failingAi,
+          now: () => WORKFLOW_TEST_NOW_ISO,
+          workflowId: "wf-det-dlq-1",
+        }),
+      ).rejects.toThrow("Transient extraction outage");
+    }
+    const dlqRows = await listIngestionDlq(testEnv.DB, "tenant-a");
+    expect(dlqRows).toHaveLength(1);
+    expect(dlqRows[0]?.id.startsWith("dlq_")).toBe(true);
+  });
 });

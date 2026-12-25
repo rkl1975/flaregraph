@@ -67,25 +67,54 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+interface AuthoritativeEpisodeRow {
+  group_id: string;
+  name: string;
+  source: string;
+  source_description: string | null;
+  created_by_key_id: string | null;
+  agent_id: string | null;
+  content: string;
+  reference_time: string;
+  saga: string | null;
+  saga_previous_episode_uuid: string | null;
+}
+
+function containsRedactionMarker(value: unknown): boolean {
+  return (
+    typeof value === "string" &&
+    (value.includes("[REDACTED]") || value.includes("[REDACTED_PRIVATE_KEY]"))
+  );
+}
+
+function parseRawDlqPayload(raw: string): Record<string, unknown> {
+  try {
+    return asRecord(JSON.parse(raw)) ?? {};
+  } catch {
+    return {};
+  }
+}
+
 function buildReplayParamsFromDlq(
   entry: IngestionDlqRecord,
+  rawPayload: Record<string, unknown>,
+  episodeRow: AuthoritativeEpisodeRow | null,
   nowMs: number,
   authorizedByKeyId: string,
 ): AddEpisodeParams {
-  let rawPayload: Record<string, unknown> = {};
-  try {
-    rawPayload = asRecord(JSON.parse(entry.payload)) ?? {};
-  } catch {
-    rawPayload = {};
-  }
-
   const episodeUuid =
     entry.episode_uuid ?? asNonEmptyString(rawPayload.episodeUuid)?.trim() ?? crypto.randomUUID();
-  const sourceDescription = asString(rawPayload.sourceDescription);
-  const createdByKeyId = asString(rawPayload.createdByKeyId);
-  const agentId = asString(rawPayload.agentId);
-  const saga = asString(rawPayload.saga);
-  const sagaPreviousEpisodeUuid = asString(rawPayload.sagaPreviousEpisodeUuid);
+  const sourceDescription = episodeRow
+    ? (episodeRow.source_description ?? undefined)
+    : asString(rawPayload.sourceDescription);
+  const createdByKeyId = episodeRow
+    ? (episodeRow.created_by_key_id ?? undefined)
+    : asString(rawPayload.createdByKeyId);
+  const agentId = episodeRow ? (episodeRow.agent_id ?? undefined) : asString(rawPayload.agentId);
+  const saga = episodeRow ? (episodeRow.saga ?? undefined) : asString(rawPayload.saga);
+  const sagaPreviousEpisodeUuid = episodeRow
+    ? (episodeRow.saga_previous_episode_uuid ?? undefined)
+    : asString(rawPayload.sagaPreviousEpisodeUuid);
   const entityTypes = asRecord(rawPayload.entityTypes);
   const edgeTypes = asRecord(rawPayload.edgeTypes);
 
@@ -93,14 +122,17 @@ function buildReplayParamsFromDlq(
     tenantId: entry.tenant_id,
     groupId: entry.group_id,
     episodeUuid,
-    name: asNonEmptyString(rawPayload.name) ?? `dlq-replay-${episodeUuid}`,
-    source: asNonEmptyString(rawPayload.source) ?? "text",
+    name: episodeRow?.name ?? asNonEmptyString(rawPayload.name) ?? `dlq-replay-${episodeUuid}`,
+    source: episodeRow?.source ?? asNonEmptyString(rawPayload.source) ?? "text",
     ...(sourceDescription !== undefined ? { sourceDescription } : {}),
     ...(createdByKeyId !== undefined ? { createdByKeyId } : {}),
     authorizedByKeyId,
     ...(agentId !== undefined ? { agentId } : {}),
-    content: asString(rawPayload.content) ?? "",
-    referenceTime: asNonEmptyString(rawPayload.referenceTime) ?? new Date(nowMs).toISOString(),
+    content: episodeRow?.content ?? asString(rawPayload.content) ?? "",
+    referenceTime:
+      episodeRow?.reference_time ??
+      asNonEmptyString(rawPayload.referenceTime) ??
+      new Date(nowMs).toISOString(),
     ...(saga !== undefined ? { saga } : {}),
     ...(sagaPreviousEpisodeUuid !== undefined ? { sagaPreviousEpisodeUuid } : {}),
     ...(entityTypes !== undefined ? { entityTypes } : {}),
@@ -149,6 +181,47 @@ export async function replayDlqService(
     );
   }
 
+  const rawPayload = parseRawDlqPayload(existing.payload);
+  const candidateEpisodeUuid =
+    existing.episode_uuid ?? asNonEmptyString(rawPayload.episodeUuid)?.trim();
+  let episodeRow: AuthoritativeEpisodeRow | null = null;
+  if (candidateEpisodeUuid) {
+    episodeRow = await deps.db
+      .prepare(
+        `SELECT group_id, name, source, source_description, created_by_key_id, agent_id,
+                content, reference_time, saga, saga_previous_episode_uuid
+           FROM episodes
+          WHERE tenant_id = ? AND uuid = ?
+          LIMIT 1`,
+      )
+      .bind(targetTenantId, candidateEpisodeUuid)
+      .first<AuthoritativeEpisodeRow>();
+    if (episodeRow && episodeRow.group_id !== existing.group_id) {
+      throw new ServiceError(
+        409,
+        "episode_group_conflict",
+        `Episode '${candidateEpisodeUuid}' already exists in group '${episodeRow.group_id}'`,
+      );
+    }
+  }
+
+  if (!episodeRow) {
+    const rawContent = asString(rawPayload.content);
+    if (
+      !rawContent ||
+      rawContent.trim().length === 0 ||
+      containsRedactionMarker(rawContent) ||
+      containsRedactionMarker(rawPayload.name) ||
+      containsRedactionMarker(rawPayload.sourceDescription)
+    ) {
+      throw new ServiceError(
+        409,
+        "dlq_payload_redacted",
+        "Cannot replay DLQ entry: source episode does not exist and stored DLQ payload was redacted. Resubmit the episode via POST /v1/episodes.",
+      );
+    }
+  }
+
   const nowMs = deps.nowMs?.() ?? Date.now();
   const claimed = await claimDlqEntryForReplay(deps.db, targetTenantId, parsed.id, nowMs);
   if (!claimed) {
@@ -159,7 +232,13 @@ export async function replayDlqService(
     );
   }
 
-  const replayParams = buildReplayParamsFromDlq(claimed, nowMs, auth.keyId);
+  const replayParams = buildReplayParamsFromDlq(
+    claimed,
+    parseRawDlqPayload(claimed.payload),
+    episodeRow,
+    nowMs,
+    auth.keyId,
+  );
   let instance: WorkflowInstance;
   try {
     instance = await workflowBinding.create({ params: replayParams });

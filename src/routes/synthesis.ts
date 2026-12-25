@@ -27,7 +27,7 @@ export function createSynthesisRoutes(options?: SynthesisRoutesOptions): Hono<Ho
   router.post("/v1/communities/build", synthesisBodyLimit, async (c) => {
     const deps = getDeps(c);
     const auth = getAuthContext(c);
-    const input = await extractDestructiveInput(c);
+    const input = await extractDestructiveInput(c, undefined, { acceptGroupId: true });
     const result = await buildCommunitiesService(deps, auth, input);
     return c.json(result, "confirm_token" in result ? 200 : 202);
   });

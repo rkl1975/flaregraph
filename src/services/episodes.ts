@@ -14,9 +14,9 @@ import { canonicalizeIsoTimestamp } from "../schemas/primitives";
 import { detectSecretInEpisodeFields, normalizeEpisodeContent } from "../security/ingest-hygiene";
 import type { AddEpisodeParams } from "../types/workflows";
 import {
+  createOrRecoverEpisodeWorkflow,
   deriveIngestWorkflowId,
   fitsCloudflareQueueMessage,
-  isDuplicateWorkflowError,
   partitionIngestQueueBatch,
 } from "../workflows/ingest-queue";
 import { parseInput, ServiceError } from "./errors";
@@ -162,16 +162,8 @@ async function dispatchEpisodeWorkflowDirectly(
     deps.env.ADD_EPISODE_WORKFLOW,
     "ADD_EPISODE_WORKFLOW",
   );
-  const workflowId = await deriveIngestWorkflowId(params.tenantId, params.episodeUuid);
-  try {
-    const instance = await workflowBinding.create({ id: workflowId, params });
-    return toQueuedEpisodeResult(instance.id, params);
-  } catch (err) {
-    if (isDuplicateWorkflowError(err)) {
-      return toQueuedEpisodeResult(workflowId, params);
-    }
-    throw err;
-  }
+  const { workflowId } = await createOrRecoverEpisodeWorkflow(deps.db, workflowBinding, params);
+  return toQueuedEpisodeResult(workflowId, params);
 }
 
 export async function addMemoryService(
