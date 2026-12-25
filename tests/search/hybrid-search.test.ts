@@ -7,16 +7,16 @@ import {
   searchMemoryFacts,
   searchNodes,
 } from "../../src/search/hybrid";
-import type { AppEnv } from "../../src/types/env";
 import { TenantVectorizeClient } from "../../src/vector/client";
 import { createMockEmbeddingProvider } from "../helpers/ai";
 import { makeApiKeyAuth, makeBootstrapAuth } from "../helpers/auth";
 import { ensureTestMigrations, seedTenant } from "../helpers/db";
+import type { TestAppEnv } from "../helpers/env";
 import { MockVectorize } from "../helpers/mock-vectorize";
 import { makeWeightedVector } from "../helpers/vectors";
 import { insertEdge, insertEntity, SEARCH_TEST_NOW_ISO as NOW_ISO } from "./fixtures";
 
-const testEnv = env as unknown as AppEnv;
+const testEnv = env as unknown as TestAppEnv;
 
 describe("src/search/hybrid: RRF hybrid search (searchMemoryFacts & searchNodes)", () => {
   beforeAll(async () => {

@@ -4,16 +4,16 @@ import { AuthError } from "../../src/auth/keys";
 import { resolveAndInvalidateEdgeBatch } from "../../src/graph/edge-invalidation";
 import { sanitizeFtsQuery, searchEdgesFts, searchEntitiesFts } from "../../src/search/fts";
 import { traverseGraphFromCenter } from "../../src/search/traversal";
-import type { AppEnv } from "../../src/types/env";
 import { TenantVectorizeClient } from "../../src/vector/client";
 import { createMockDecisionProvider, createMockEmbeddingProvider } from "../helpers/ai";
 import { makeApiKeyAuth } from "../helpers/auth";
 import { ensureTestMigrations, seedTenant } from "../helpers/db";
+import type { TestAppEnv } from "../helpers/env";
 import { MockVectorize } from "../helpers/mock-vectorize";
 import { makeWeightedVector } from "../helpers/vectors";
 import { insertEdge, insertEntity, SEARCH_TEST_NOW_ISO as NOW_ISO } from "./fixtures";
 
-const testEnv = env as unknown as AppEnv;
+const testEnv = env as unknown as TestAppEnv;
 
 describe("src/search/fts + src/search/traversal: FTS5 sanitizer, BM25 search, and cycle-safe graph traversal", () => {
   beforeAll(async () => {

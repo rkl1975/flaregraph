@@ -7,17 +7,17 @@ import {
   EDGE_RESOLUTION_BATCH_SIZE,
   resolveAndInvalidateEdgeBatch,
 } from "../../src/graph/edge-invalidation";
-import type { AppEnv } from "../../src/types/env";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
 import { VECTOR_DIMENSIONS } from "../../src/vector/constants";
 import { runAddEpisodePipeline } from "../../src/workflows/add-episode";
 import { ensureTestMigrations, resetAllTables } from "../helpers/db";
+import type { TestAppEnv } from "../helpers/env";
 import { MockVectorize } from "../helpers/mock-vectorize";
 import { makeBasisVector } from "../helpers/vectors";
 import { createRecordingStep } from "../helpers/workflows";
 import { makeMockAi, seedEntityRow, seedEpisodeRow } from "./fixtures";
 
-const testEnv = env as unknown as AppEnv;
+const testEnv = env as unknown as TestAppEnv;
 const NOW_ISO = "2026-12-06T12:00:00.000Z";
 
 async function seedEdgeRow(

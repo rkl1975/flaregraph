@@ -1,11 +1,11 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AppEnv } from "../../src/types/env";
 import type { BuildCommunitiesParams } from "../../src/types/workflows";
 import { runScheduledCommunities } from "../../src/workflows/scheduled-communities";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
+import type { TestAppEnv } from "../helpers/env";
 
-const testEnv = env as unknown as AppEnv;
+const testEnv = env as unknown as TestAppEnv;
 
 describe("src/workflows/scheduled-communities: feature-flagged scheduled build_communities Cron handler", () => {
   beforeAll(async () => {

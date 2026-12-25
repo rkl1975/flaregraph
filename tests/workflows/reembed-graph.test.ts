@@ -10,10 +10,11 @@ import { ReembedGraphWorkflow, runReembedGraphPipeline } from "../../src/workflo
 import { createMockEmbeddingProvider } from "../helpers/ai";
 import { makeApiKeyAuth } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
+import type { TestAppEnv } from "../helpers/env";
 import { MockVectorize } from "../helpers/mock-vectorize";
 import { createRecordingStep } from "../helpers/workflows";
 
-const testEnv = env as unknown as AppEnv;
+const testEnv = env as unknown as TestAppEnv;
 
 describe("src/workflows/reembed-graph: feature-flagged bulk re-embedding Workflow & /v1/admin/reembed", () => {
   beforeAll(async () => {
