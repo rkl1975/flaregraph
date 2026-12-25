@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearJwksCache, verifyCloudflareAccessJwt } from "../../src/middleware/auth";
+import { createApp } from "../../src/index";
+import { verifyCloudflareAccessJwt } from "../../src/middleware/auth";
 import { createLogger, redactObject, redactText } from "../../src/observability/logger";
 import {
   DEFAULT_TEST_NOW_ISO,
@@ -23,7 +24,6 @@ describe("src/middleware/auth + src/observability: security matrix (Cloudflare A
   });
 
   beforeEach(async () => {
-    clearJwksCache();
     await resetAllTables(baseEnv.DB);
   });
 
@@ -253,7 +253,6 @@ describe("src/middleware/auth + src/observability: security matrix (Cloudflare A
       ).toBe(503);
 
       // JWKS fetch error (network rejection and HTTP 500) -> 503
-      clearJwksCache();
       const failingFetchHarness = createSecurityHarness({
         envOverrides: {
           CF_ACCESS_ENABLED: "true",
@@ -276,7 +275,6 @@ describe("src/middleware/auth + src/observability: security matrix (Cloudflare A
         ).status,
       ).toBe(503);
 
-      clearJwksCache();
       const httpErrorFetchHarness = createSecurityHarness({
         envOverrides: {
           CF_ACCESS_ENABLED: "true",
@@ -394,6 +392,154 @@ describe("src/middleware/auth + src/observability: security matrix (Cloudflare A
         });
         expect(res.status, `CF_ACCESS_ENABLED=${JSON.stringify(disabledValue)}`).toBe(200);
       }
+    });
+
+    it("shares one JWKS cache across /v1/* and /mcp within createApp() and isolates separate createApp() instances", async () => {
+      await seedTenant(baseEnv.DB, {
+        id: "t-cf-iso",
+        name: "CF Isolation Tenant",
+        createdAt: DEFAULT_TEST_NOW_ISO,
+      });
+      const key = await seedApiKey({
+        tenantId: "t-cf-iso",
+        scopes: ["read"],
+        allowedGroupIds: null,
+      });
+
+      const { kid, privateKey, publicJwk } = await generateRsaSigningPair("cf-kid-iso");
+      const nowSec = Math.floor(DEFAULT_TEST_NOW_MS / 1000);
+      const teamDomain = "my-team.cloudflareaccess.com";
+      const expectedAud = "cf-access-aud-iso";
+
+      const validJwt = await signJwt(
+        privateKey,
+        { alg: "RS256", kid, typ: "JWT" },
+        {
+          iss: `https://${teamDomain}`,
+          aud: expectedAud,
+          exp: nowSec + 300,
+          sub: "user-iso",
+        },
+      );
+
+      const fetchApp1 = vi.fn<typeof fetch>(async () => {
+        return new Response(JSON.stringify({ keys: [publicJwk] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      });
+      const fetchApp2 = vi.fn<typeof fetch>(async () => {
+        return new Response(JSON.stringify({ keys: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      });
+
+      const accessEnv = makeTestEnv({
+        CF_ACCESS_ENABLED: "true",
+        CF_ACCESS_TEAM_DOMAIN: teamDomain,
+        CF_ACCESS_AUD: expectedAud,
+      });
+
+      const app1 = createApp({
+        authOptions: { fetchImpl: fetchApp1, nowMs: () => DEFAULT_TEST_NOW_MS },
+      });
+      const app2 = createApp({
+        authOptions: { fetchImpl: fetchApp2, nowMs: () => DEFAULT_TEST_NOW_MS },
+      });
+
+      const headers = {
+        "Cf-Access-Jwt-Assertion": validJwt,
+        Authorization: `Bearer ${key.rawKey}`,
+      };
+
+      const v1Res = await app1.fetch(
+        new Request("https://example.test/v1/episodes", { headers }),
+        accessEnv,
+        {} as ExecutionContext,
+      );
+      expect(v1Res.status).toBe(200);
+
+      const mcpRes = await app1.fetch(
+        new Request("https://example.test/mcp", {
+          method: "POST",
+          headers: {
+            ...headers,
+            Accept: "application/json, text/event-stream",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+        }),
+        accessEnv,
+        {} as ExecutionContext,
+      );
+      expect(mcpRes.status).toBe(200);
+      expect(fetchApp1).toHaveBeenCalledTimes(1);
+
+      // A separate createApp() instance does not reuse app1's cached JWKS keys
+      const app2Res = await app2.fetch(
+        new Request("https://example.test/v1/episodes", { headers }),
+        accessEnv,
+        {} as ExecutionContext,
+      );
+      expect(app2Res.status).toBe(401);
+      expect(fetchApp2).toHaveBeenCalledTimes(1);
+    });
+
+    it("shares one JWKS cache across /v1/*, /mcp, and /mcp/* in createSecurityHarness()", async () => {
+      await seedTenant(baseEnv.DB, {
+        id: "t-cf-harness",
+        name: "CF Harness Tenant",
+        createdAt: DEFAULT_TEST_NOW_ISO,
+      });
+      const key = await seedApiKey({
+        tenantId: "t-cf-harness",
+        scopes: ["read"],
+        allowedGroupIds: null,
+      });
+
+      const { kid, privateKey, publicJwk } = await generateRsaSigningPair("cf-kid-harness");
+      const nowSec = Math.floor(DEFAULT_TEST_NOW_MS / 1000);
+      const teamDomain = "my-team.cloudflareaccess.com";
+      const expectedAud = "cf-access-aud-harness";
+
+      const validJwt = await signJwt(
+        privateKey,
+        { alg: "RS256", kid, typ: "JWT" },
+        {
+          iss: `https://${teamDomain}`,
+          aud: expectedAud,
+          exp: nowSec + 300,
+          sub: "user-harness",
+        },
+      );
+
+      const fetchStub = vi.fn<typeof fetch>(async () => {
+        return new Response(JSON.stringify({ keys: [publicJwk] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      });
+
+      const harness = createSecurityHarness({
+        envOverrides: {
+          CF_ACCESS_ENABLED: "true",
+          CF_ACCESS_TEAM_DOMAIN: teamDomain,
+          CF_ACCESS_AUD: expectedAud,
+        },
+        fetchImpl: fetchStub,
+        nowMs: () => DEFAULT_TEST_NOW_MS,
+      });
+
+      const headers = {
+        "Cf-Access-Jwt-Assertion": validJwt,
+        Authorization: `Bearer ${key.rawKey}`,
+      };
+
+      expect((await harness.request("/v1/status", { headers })).status).toBe(200);
+      expect((await harness.request("/mcp", { method: "POST", headers })).status).toBe(200);
+      expect((await harness.request("/mcp/subpath", { method: "POST", headers })).status).toBe(404);
+      expect(fetchStub).toHaveBeenCalledTimes(1);
     });
   });
 

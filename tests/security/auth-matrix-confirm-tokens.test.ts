@@ -1,7 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { bytesToBase64Url } from "../../src/auth/keys";
 import { getApiKeyById } from "../../src/db/tenants";
-import { clearJwksCache } from "../../src/middleware/auth";
 import {
   CONFIRM_TOKEN_TTL_MS,
   consumeConfirmToken,
@@ -42,7 +41,6 @@ describe("src/security/confirm-token: security matrix (two-phase confirm_token)"
   });
 
   beforeEach(async () => {
-    clearJwksCache();
     await resetAllTables(baseEnv.DB);
   });
 
