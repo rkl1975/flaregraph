@@ -9,7 +9,7 @@ import {
 } from "../auth/keys";
 import { resolveTargetTenantId } from "../db/tenants";
 import type { EdgeRecord, EntityRecord } from "../db/types";
-import { canonicalJson } from "../security/confirm-token";
+import { canonicalJson } from "../lib/canonical-json";
 import { ServiceError } from "../services/errors";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
 import { normalizeEntityName } from "./entity-resolution";

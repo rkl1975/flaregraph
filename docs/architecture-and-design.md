@@ -179,8 +179,8 @@ Output token caps are enforced by default (`4096` extraction, `1024` text summar
 | `src/services/` | Acyclic shared domain services (`errors.ts`, `runtime.ts`, `groups.ts`, `episodes.ts`, `search.ts`, `synthesis.ts`, `admin.ts`, `clear.ts`, `import.ts`) and thin barrel re-export (`graphiti.ts`) used by both REST and MCP |
 | `src/schemas/` | Shared Zod request/input validation schemas and payload/identifier bounds (`graphiti.ts`) |
 | `src/types/` | Worker environment bindings (`env.ts`: `AppEnv` extending generated `Cloudflare.Env`) and shared workflow payload/step types (`workflows.ts`) |
-| `src/config/` | Feature-flag parsing (`flags.ts`) and typed runtime environment config parsers (`env.ts`) |
-| `src/observability/` | Structured JSON logger and deterministic secret redaction (`logger.ts`) |
+| `src/config/` | Typed runtime environment, feature-flag (`isFeatureFlagEnabled`), and numeric config parsers (`env.ts`) |
+| `src/observability/` | Structured JSON logger (`logger.ts`) and deterministic secret redaction (`redact.ts`) |
 | `src/workflows/` | Cloudflare Workflows (`add-episode.ts`, `build-communities.ts`, `reembed-graph.ts`), queue consumer (`ingest-queue.ts`), cron scheduler (`scheduled-communities.ts`) |
 | `src/graph/` | Entity resolution, bi-temporal edge invalidation, triplets, and sagas |
 | `src/search/` | Hybrid RRF search (`hybrid.ts`), FTS5 sanitizer (`fts.ts`), iterative level-wise BFS traversal (`traversal.ts`), BGE/MMR reranking (`rerank.ts`) |

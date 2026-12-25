@@ -1,4 +1,4 @@
-import { redactText } from "../observability/logger";
+import { redactText } from "../observability/redact";
 
 export type AIProviderErrorCode =
   | "ssrf_blocked"

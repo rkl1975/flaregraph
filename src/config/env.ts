@@ -24,6 +24,10 @@ export interface VectorCapacityConfig {
   warningThreshold: number;
 }
 
+export function isFeatureFlagEnabled(raw: string | undefined): boolean {
+  return parseEnvBoolean(raw, false);
+}
+
 export function parseEnvBoolean(raw: string | undefined, defaultValue = false): boolean {
   const normalized = raw?.trim().toLowerCase();
   if (normalized === "true") {

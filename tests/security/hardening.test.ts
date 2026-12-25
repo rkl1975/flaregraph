@@ -4,7 +4,7 @@ import { AuthError, generateApiKey } from "../../src/auth/keys";
 import { insertApiKey } from "../../src/db/tenants";
 import { createApp } from "../../src/index";
 import { createJwksCache, verifyCloudflareAccessJwt } from "../../src/middleware/auth";
-import { redactText } from "../../src/observability/logger";
+import { redactText } from "../../src/observability/redact";
 import { AddMemorySchema, MAX_EPISODE_BODY_CHARS } from "../../src/schemas/graphiti";
 import {
   buildCommunitiesService,

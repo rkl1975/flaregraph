@@ -1,15 +1,15 @@
+import { AuthError, assertUtf8MaxBytes, MAX_IDENTIFIER_BYTES } from "../auth/keys";
+import { canonicalJson } from "../lib/canonical-json";
 import {
-  AuthError,
-  assertUtf8MaxBytes,
+  base64UrlToBytes,
   bytesToBase64Url,
   bytesToHex,
   hexToBytes,
   hmacSha256Bytes,
   hmacSha256Hex,
-  MAX_IDENTIFIER_BYTES,
   sha256Hex,
   timingSafeEqualBytes,
-} from "../auth/keys";
+} from "../lib/crypto";
 
 export const CONFIRM_TOKEN_TTL_MS = 10 * 60 * 1000;
 export const CONFIRM_TOKEN_PREFIX = "fgct_";
@@ -85,38 +85,6 @@ function assertValidConfirmScope(tenantId: string, keyId: string, action: string
   }
 }
 
-function normalizeForCanonicalJson(value: unknown): unknown {
-  if (value === null || typeof value !== "object") {
-    return value;
-  }
-
-  const maybeToJson = (value as { toJSON?: unknown }).toJSON;
-  if (typeof maybeToJson === "function") {
-    return normalizeForCanonicalJson((value as { toJSON: () => unknown }).toJSON());
-  }
-
-  if (Array.isArray(value)) {
-    return value.map((item) => normalizeForCanonicalJson(item));
-  }
-
-  const record = value as Record<string, unknown>;
-  const sorted: Record<string, unknown> = {};
-  const keys = Object.keys(record).sort();
-  for (const key of keys) {
-    const prop = record[key];
-    if (prop === undefined || typeof prop === "function" || typeof prop === "symbol") {
-      continue;
-    }
-    sorted[key] = normalizeForCanonicalJson(prop);
-  }
-  return sorted;
-}
-
-export function canonicalJson(value: unknown): string {
-  const normalized = normalizeForCanonicalJson(value);
-  return JSON.stringify(normalized) ?? "null";
-}
-
 export function stripConfirmControlFields(
   params: Record<string, unknown>,
 ): Record<string, unknown> {
@@ -132,21 +100,6 @@ export function stripConfirmControlFields(
 
 export async function computeParamsHash(params: Record<string, unknown>): Promise<string> {
   return sha256Hex(canonicalJson(stripConfirmControlFields(params)));
-}
-
-function base64UrlToBytes(b64url: string): Uint8Array {
-  const base64 = b64url.replace(/-/g, "+").replace(/_/g, "/");
-  const mod = base64.length % 4;
-  if (mod === 1) {
-    throw new Error("Invalid base64url length");
-  }
-  const padded = mod === 0 ? base64 : base64 + "=".repeat(4 - mod);
-  const binary = atob(padded);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
 }
 
 function parseConfirmToken(confirmToken: string): ConfirmTokenPayload {
