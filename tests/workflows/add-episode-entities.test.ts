@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { AuthError } from "../../src/auth/keys";
 import { listIngestionDlq } from "../../src/db/dlq";
 import { ensureTenantExists, revokeApiKey } from "../../src/db/tenants";
 import {
@@ -11,15 +12,16 @@ import {
 import type { AppEnv } from "../../src/types/env";
 import type { AddEpisodeParams } from "../../src/types/workflows";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
-import { type AddEpisodeHooks, runAddEpisodePipeline } from "../../src/workflows/add-episode";
+import { AddEpisodeWorkflow, runAddEpisodePipeline } from "../../src/workflows/add-episode";
 import { mintTestKey } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables } from "../helpers/db";
+import type { TestAppEnv } from "../helpers/env";
 import { MockVectorize } from "../helpers/mock-vectorize";
 import { makeBasisVector, VECTOR_DIMENSIONS } from "../helpers/vectors";
 import { createRecordingStep } from "../helpers/workflows";
 import { makeMockAi, seedEntityRow, seedEpisodeRow, WORKFLOW_TEST_NOW_ISO } from "./fixtures";
 
-const testEnv = env as unknown as AppEnv;
+const testEnv = env as unknown as TestAppEnv;
 
 describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWorkflow steps 1-3 & entity resolution", () => {
   let mockIndex: MockVectorize;
@@ -262,14 +264,7 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
         expect(params.schemaName).toBe("EpisodeExtraction");
         return {
           entities: [{ name: "  ALICE   SMITH ", labels: ["Person"], summary: "Staff engineer" }],
-          facts: [
-            {
-              source_entity_name: "Alice Smith",
-              target_entity_name: "Graphiti",
-              name: "WORKS_ON",
-              fact: "Alice Smith works on Graphiti",
-            },
-          ],
+          facts: [],
         };
       },
     });
@@ -294,7 +289,6 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
         vectorize,
         ai,
         now: () => WORKFLOW_TEST_NOW_ISO,
-        hooks: { resolveAndInvalidateEdges: async () => {} },
       },
     );
 
@@ -307,7 +301,7 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
     expect(embedSpy).not.toHaveBeenCalled();
     expect(decideYesNoSpy).not.toHaveBeenCalled();
     expect(res.entityNameToUuid).toEqual({ "alice smith": aliceUuid });
-    expect(res.extractedFactsCount).toBe(1);
+    expect(res.extractedFactsCount).toBe(0);
 
     const mention = await testEnv.DB.prepare(
       "SELECT entity_uuid FROM episode_entities WHERE tenant_id = ? AND episode_uuid = ?",
@@ -618,7 +612,7 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
     expect(mentionCountAfterRetry?.cnt).toBe(25);
   });
 
-  it("invokes typed S4.2 hooks for edge invalidation, saga update, and DLQ on failure", async () => {
+  it("executes real pipeline steps for edge resolution, saga update, and DLQ persistence on failure", async () => {
     const { ai } = makeMockAi({
       extract: async () => ({
         entities: [
@@ -636,12 +630,6 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
       }),
     });
 
-    const resolveEdgesSpy = vi.fn<NonNullable<AddEpisodeHooks["resolveAndInvalidateEdges"]>>(
-      async () => {},
-    );
-    const updateSagaSpy = vi.fn<NonNullable<AddEpisodeHooks["updateSaga"]>>(async () => {});
-    const recordDlqSpy = vi.fn<NonNullable<AddEpisodeHooks["recordDlq"]>>(async () => {});
-
     const params: AddEpisodeParams = {
       tenantId: "tenant-a",
       groupId: "main",
@@ -654,30 +642,40 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
       createdByKeyId: "bootstrap",
     };
 
-    const { step } = createRecordingStep();
+    const { step, stepNames } = createRecordingStep();
     const res = await runAddEpisodePipeline(params, step, testEnv, {
       db: testEnv.DB,
       vectorize,
       ai,
       now: () => WORKFLOW_TEST_NOW_ISO,
-      hooks: {
-        resolveAndInvalidateEdges: resolveEdgesSpy,
-        updateSaga: updateSagaSpy,
-        recordDlq: recordDlqSpy,
-      },
     });
 
     expect(res.status).toBe("completed");
-    expect(resolveEdgesSpy).toHaveBeenCalledTimes(1);
-    expect(resolveEdgesSpy.mock.calls[0]?.[0].facts).toHaveLength(1);
-    expect(Object.keys(resolveEdgesSpy.mock.calls[0]?.[0].entityNameToUuid ?? {})).toEqual([
-      "alice",
-      "acme",
+    expect(stepNames).toEqual([
+      "persist-episode",
+      "extract-entities-and-facts",
+      "resolve-entities-batch-0",
+      "resolve-and-invalidate-edges-batch-0",
+      "update-saga",
     ]);
-    expect(updateSagaSpy).toHaveBeenCalledTimes(1);
-    expect(recordDlqSpy).not.toHaveBeenCalled();
 
-    // Failing step triggers recordDlq hook with the failing stepName
+    const edges = await testEnv.DB.prepare(
+      "SELECT name, fact FROM edges WHERE tenant_id = ? AND group_id = ?",
+    )
+      .bind("tenant-a", "main")
+      .all<{ name: string; fact: string }>();
+    expect(edges.results).toEqual([{ name: "WORKS_AT", fact: "Alice works at Acme" }]);
+
+    const saga = await testEnv.DB.prepare(
+      "SELECT name, episode_uuids FROM sagas WHERE tenant_id = ? AND group_id = ? AND name = ?",
+    )
+      .bind("tenant-a", "main", "onboarding-saga")
+      .first<{ name: string; episode_uuids: string }>();
+    expect(saga).not.toBeNull();
+    expect(JSON.parse(saga?.episode_uuids ?? "[]")).toEqual([params.episodeUuid]);
+    expect(await listIngestionDlq(testEnv.DB, "tenant-a")).toHaveLength(0);
+
+    // Failing step persists a DLQ entry via the record-dlq step with the failing stepName
     const failingAi = makeMockAi({
       extract: async () => {
         throw new Error("LLM extraction timeout");
@@ -698,13 +696,14 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
           vectorize,
           ai: failingAi.ai,
           now: () => WORKFLOW_TEST_NOW_ISO,
-          hooks: { recordDlq: recordDlqSpy },
         },
       ),
     ).rejects.toThrow("LLM extraction timeout");
 
-    expect(recordDlqSpy).toHaveBeenCalledTimes(1);
-    expect(recordDlqSpy.mock.calls[0]?.[0].stepName).toBe("extract-entities-and-facts");
+    expect(failRun.stepNames).toContain("record-dlq");
+    const dlqEntries = await listIngestionDlq(testEnv.DB, "tenant-a");
+    expect(dlqEntries).toHaveLength(1);
+    expect(dlqEntries[0]?.step_name).toBe("extract-entities-and-facts");
   });
 
   it("rejects same-UUID different-content writes with 409 episode_conflict without DLQ pollution and preserves metadata on idempotent retry", async () => {
@@ -728,7 +727,6 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
     });
 
     // 1. Same UUID + different content fails with 409 episode_conflict and writes no DLQ row
-    const recordDlqSpy = vi.fn<NonNullable<AddEpisodeHooks["recordDlq"]>>(async () => {});
     const conflictRun = createRecordingStep();
     await expect(
       runAddEpisodePipeline(
@@ -749,13 +747,12 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
           vectorize,
           ai,
           now: () => WORKFLOW_TEST_NOW_ISO,
-          hooks: { recordDlq: recordDlqSpy },
         },
       ),
     ).rejects.toMatchObject({ status: 409, code: "episode_conflict" });
 
     expect(extractSpy).not.toHaveBeenCalled();
-    expect(recordDlqSpy).not.toHaveBeenCalled();
+    expect(conflictRun.stepNames).not.toContain("record-dlq");
     expect(await listIngestionDlq(testEnv.DB, "tenant-a")).toHaveLength(0);
 
     // 2. Same UUID + identical content succeeds idempotently WITHOUT overwriting original metadata
@@ -1071,5 +1068,65 @@ describe("src/workflows/add-episode + src/graph/entity-resolution: AddEpisodeWor
 
     // Terminal auth rejections MUST NOT pollute ingestion_dlq
     expect(await listIngestionDlq(testEnv.DB, "tenant-a")).toHaveLength(0);
+  });
+
+  it("fails closed with AuthError(503, server_misconfigured) when DB or VECTORIZE is missing even with TEST_MIGRATIONS", async () => {
+    const { step } = createRecordingStep();
+    const payload: AddEpisodeParams = {
+      tenantId: "tenant-a",
+      groupId: "main",
+      episodeUuid: "dddd0000-0000-4000-8000-000000000001",
+      name: "Missing binding test",
+      source: "text",
+      content: "Should fail closed.",
+      referenceTime: WORKFLOW_TEST_NOW_ISO,
+    };
+    const event = {
+      payload,
+      timestamp: new Date(WORKFLOW_TEST_NOW_ISO),
+      instanceId: "add-ep-missing-binding",
+      workflowName: "add-episode-workflow",
+    };
+
+    expect(testEnv.TEST_MIGRATIONS).toBeDefined();
+
+    const missingDbWorkflow = Object.assign(
+      Object.create(AddEpisodeWorkflow.prototype) as AddEpisodeWorkflow,
+      {
+        env: {
+          ...testEnv,
+          DB: undefined as unknown as D1Database,
+          VECTORIZE: new MockVectorize(),
+        } as unknown as AppEnv,
+      },
+    );
+    await expect(
+      missingDbWorkflow.run(event, step as unknown as import("cloudflare:workers").WorkflowStep),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof AuthError &&
+        error.status === 503 &&
+        error.code === "server_misconfigured" &&
+        error.message === "DB binding is not configured",
+    );
+
+    const missingVecWorkflow = Object.assign(
+      Object.create(AddEpisodeWorkflow.prototype) as AddEpisodeWorkflow,
+      {
+        env: {
+          ...testEnv,
+          VECTORIZE: undefined as unknown as VectorizeIndex,
+        } as unknown as AppEnv,
+      },
+    );
+    await expect(
+      missingVecWorkflow.run(event, step as unknown as import("cloudflare:workers").WorkflowStep),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof AuthError &&
+        error.status === 503 &&
+        error.code === "server_misconfigured" &&
+        error.message === "VECTORIZE binding is not configured",
+    );
   });
 });

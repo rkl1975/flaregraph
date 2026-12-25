@@ -20,10 +20,11 @@ import {
 import { createTestAIProviders } from "../helpers/ai";
 import { mintTestKey } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
+import type { TestAppEnv } from "../helpers/env";
 import { MockVectorize } from "../helpers/mock-vectorize";
 import { seedEpisodeRow } from "./fixtures";
 
-const baseEnv = env as unknown as AppEnv;
+const baseEnv = env as unknown as TestAppEnv;
 
 describe("src/workflows/ingest-queue: Cloudflare Ingest Queue (250-message burst, batch endpoint, idempotency, backoff)", () => {
   let vectorize = new MockVectorize();

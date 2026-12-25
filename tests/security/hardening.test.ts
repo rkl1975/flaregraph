@@ -1,9 +1,9 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { generateApiKey } from "../../src/auth/keys";
+import { AuthError, generateApiKey } from "../../src/auth/keys";
 import { insertApiKey } from "../../src/db/tenants";
 import { createApp } from "../../src/index";
-import { clearJwksCache, verifyCloudflareAccessJwt } from "../../src/middleware/auth";
+import { createJwksCache, verifyCloudflareAccessJwt } from "../../src/middleware/auth";
 import { redactText } from "../../src/observability/logger";
 import { AddMemorySchema, MAX_EPISODE_BODY_CHARS } from "../../src/schemas/graphiti";
 import {
@@ -12,14 +12,14 @@ import {
   resolveServiceDeps,
   revokeKeyService,
 } from "../../src/services/graphiti";
-import type { AppEnv } from "../../src/types/env";
 import { TenantVectorizeClient } from "../../src/vector/client";
 import { makeApiKeyAuth } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
+import type { TestAppEnv } from "../helpers/env";
 import { MockVectorize } from "../helpers/mock-vectorize";
 import { createStubWorkflowBindings } from "../helpers/pure";
 
-const testEnv = env as unknown as AppEnv;
+const testEnv = env as unknown as TestAppEnv;
 
 describe("src/security + src/middleware/auth: pre-deploy security hardening", () => {
   beforeAll(async () => {
@@ -27,19 +27,43 @@ describe("src/security + src/middleware/auth: pre-deploy security hardening", ()
   });
 
   beforeEach(async () => {
-    clearJwksCache();
     await resetAllTables(testEnv.DB);
   });
 
-  it("fails closed with 503 when VECTORIZE is missing outside test mode", () => {
-    const prodLikeEnv = {
+  it("fails closed with AuthError(503, server_misconfigured) when DB or VECTORIZE is missing even with TEST_MIGRATIONS", () => {
+    const missingVectorizeEnv = {
       ...testEnv,
       VECTORIZE: undefined as unknown as VectorizeIndex,
-      TEST_MIGRATIONS: undefined,
     };
-    expect(() => resolveServiceDeps(prodLikeEnv)).toThrowError(
-      /VECTORIZE binding is not configured/,
-    );
+    expect(missingVectorizeEnv.TEST_MIGRATIONS).toBeDefined();
+    expect(() => resolveServiceDeps(missingVectorizeEnv)).toThrow(AuthError);
+    try {
+      resolveServiceDeps(missingVectorizeEnv);
+    } catch (error) {
+      expect(error).toBeInstanceOf(AuthError);
+      expect(error).toMatchObject({
+        status: 503,
+        code: "server_misconfigured",
+        message: "VECTORIZE binding is not configured",
+      });
+    }
+
+    const missingDbEnv = {
+      ...testEnv,
+      DB: undefined as unknown as D1Database,
+    };
+    expect(missingDbEnv.TEST_MIGRATIONS).toBeDefined();
+    expect(() => resolveServiceDeps(missingDbEnv)).toThrow(AuthError);
+    try {
+      resolveServiceDeps(missingDbEnv);
+    } catch (error) {
+      expect(error).toBeInstanceOf(AuthError);
+      expect(error).toMatchObject({
+        status: 503,
+        code: "server_misconfigured",
+        message: "DB binding is not configured",
+      });
+    }
   });
 
   it("prevents group-restricted admin keys from revoking unrestricted or other-group keys", async () => {
@@ -177,16 +201,19 @@ describe("src/security + src/middleware/auth: pre-deploy security hardening", ()
       CF_ACCESS_AUD: "aud1",
     };
 
+    const jwksCache = createJwksCache();
     await expect(
       verifyCloudflareAccessJwt(fakeJwt, accessEnv, {
         fetchImpl: fetchMock,
         nowSec: 1_700_000_000,
+        jwksCache,
       }),
     ).rejects.toMatchObject({ code: "cf_access_unauthorized" });
     await expect(
       verifyCloudflareAccessJwt(fakeJwt, accessEnv, {
         fetchImpl: fetchMock,
         nowSec: 1_700_000_010,
+        jwksCache,
       }),
     ).rejects.toMatchObject({ code: "cf_access_unauthorized" });
 

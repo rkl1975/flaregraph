@@ -21,7 +21,7 @@ Tests are organized to mirror `src/` domains so editing any source module points
 | `src/security/` | `tests/security/auth-matrix-confirm-tokens.test.ts`, `tests/security/auth-matrix-access-and-headers.test.ts`, `tests/security/hardening.test.ts`, `tests/security/ingest-hygiene.test.ts` |
 | `src/services/` | `tests/services/delete-episode-pruning.test.ts`, `tests/e2e/mcp-rest-core-workflows.test.ts`, `tests/e2e/mcp-rest-destructive-admin.test.ts`, `tests/e2e/mcp-rest-errors-and-sentinel.test.ts`, `tests/e2e/mcp-rest-isolation-and-parsing.test.ts`, `tests/e2e/access-and-import-regressions.test.ts`, `tests/e2e/clear-graph-groups.test.ts`, `tests/graph/groups-registry.test.ts`, `tests/workflows/reembed-graph.test.ts` |
 | `src/types/` | `tests/config/config-env.test.ts`, `tests/tooling/architecture-layers.test.ts` |
-| `src/vector/` | `tests/vector/vector-client.unit.test.ts`, `tests/vector/vector-client.test.ts`, `tests/config/config-env.test.ts` |
+| `src/vector/` | `tests/vector/vector-client.unit.test.ts`, `tests/config/config-env.test.ts` |
 | `src/workflows/` | `tests/workflows/add-episode-entities.test.ts`, `tests/workflows/add-episode-edges.test.ts`, `tests/workflows/communities-sagas.test.ts`, `tests/workflows/ingest-queue.test.ts`, `tests/workflows/reembed-graph.test.ts`, `tests/workflows/scheduled-communities.test.ts` |
 | `migrations/` | `tests/db/schema.test.ts`, `tests/tooling/invariants.test.ts`, `tests/tooling/python/test_invariants_migrations.py` |
 | `scripts/` (`scripts/lib/` shared Node & Bash libraries) & repo invariants | `tests/tooling/invariants.test.ts`, `tests/tooling/architecture-layers.test.ts`, `tests/tooling/probe-tls-pqc.unit.test.ts`, `tests/tooling/update-deps.unit.test.ts`, `tests/tooling/python/test_invariants_sql_tenant.py`, `tests/tooling/python/test_invariants_wrangler.py`, `tests/tooling/python/test_invariants_github_actions.py`, `tests/tooling/python/test_invariants_migrations.py`, `tests/tooling/python/test_invariants_hygiene_docs.py`, `tests/tooling/python/test_smoke_test.py`, `tests/tooling/python/test_deploy_workflow.py`, `tests/tooling/python/test_heartbeat.py`, `tests/tooling/python/test_check_licenses.py`, `tests/tooling/python/test_verify.py` |
@@ -38,13 +38,14 @@ Shared helpers are split into pure Node-safe modules and Workers/Miniflare runti
 Safe to import from both the `unit` (Node) and `workers` (Miniflare) Vitest projects:
 - `tests/helpers/constants.ts`: shared deterministic timestamps (`DEFAULT_TEST_NOW_MS`, `DEFAULT_TEST_NOW_ISO`).
 - `tests/helpers/vectors.ts`: deterministic 768-dim vector builders (`makeBasisVector`, `makeDeterministicVector`, `makeWeightedVector`, `normalizeUnitVector`, `VECTOR_DIMENSIONS`).
-- `tests/helpers/mock-vectorize.ts`: re-exports the offline `MockVectorize` binding and `resolveVectorizeBinding` helpers from `src/vector/mock.ts`.
-- `tests/helpers/ai.ts`: configurable offline mock providers (`createMockEmbeddingProvider`, `createMockExtractionProvider`, `createMockDecisionProvider`, `createTestAIProviders`).
+- `tests/helpers/mock-vectorize.ts`: in-memory offline `MockVectorize` binding (`MockVectorize`, `MockVectorizeOptions`, `MockVectorizeDetails`) with zero `cloudflare:*` imports (moved out of `src/vector/`).
+- `tests/helpers/ai.ts`: configurable offline mock providers (`createMockAIProviders`, `createMockEmbeddingProvider`, `createMockExtractionProvider`, `createMockDecisionProvider`, `createTestAIProviders`).
 - `tests/helpers/workflows.ts`: inline `WorkflowStepLike` recorder (`createRecordingStep`) and stub Workflow bindings (`createStubWorkflowBindings`).
 - `tests/helpers/auth-context.ts`: pure synthetic `AuthContext` builders (`makeApiKeyAuth`, `makeBootstrapAuth`, re-exported from `pure.ts` and `auth.ts`).
 
 ### Workers / Miniflare Helpers
 Import only from tests running under the `workers` Vitest project:
+- `tests/helpers/env.ts`: test-only Worker environment types (`TestD1Migration`, `TestEnvBindings`, `TestAppEnv = AppEnv & TestEnvBindings`) keeping `TEST_MIGRATIONS` out of `src/types/env.ts`.
 - `tests/helpers/auth.ts`: D1-backed API key minting (`mintTestKey`) plus re-exported `makeApiKeyAuth` / `makeBootstrapAuth`.
 - `tests/helpers/db.ts`: idempotent `ensureTestMigrations`, FK-safe `resetAllTables` (clearing all user tables including `groups`), `seedTenant`, and re-exported `DEFAULT_TEST_NOW_MS` / `DEFAULT_TEST_NOW_ISO` (uses `cloudflare:test`).
 - `tests/helpers/app.ts`: full Worker harness (`createTestHarness`), `restRequest`, `postMcpRpc`, and `callMcpTool` (uses `cloudflare:workers`).

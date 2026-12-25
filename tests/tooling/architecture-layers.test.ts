@@ -44,32 +44,272 @@ function normalizeModulePath(rawPath: string): string {
   return rawPath.replace(/^\/+/, "");
 }
 
-function stripCommentsPreserveStrings(source: string): string {
+const REGEX_PREFIX_KEYWORDS = new Set([
+  "as",
+  "await",
+  "case",
+  "default",
+  "delete",
+  "do",
+  "else",
+  "export",
+  "in",
+  "instanceof",
+  "new",
+  "of",
+  "return",
+  "satisfies",
+  "throw",
+  "typeof",
+  "void",
+  "yield",
+]);
+
+const CONTROL_PAREN_KEYWORDS = new Set(["for", "if", "while", "with"]);
+
+const FORBIDDEN_SRC_TEST_DOUBLE_IDENTIFIERS = [
+  "MockVectorize",
+  "MockVectorizeOptions",
+  "MockVectorizeDetails",
+  "getSharedMockVectorize",
+  "resetSharedMockVectorize",
+  "isLocalVectorizeStubError",
+  "resolveVectorizeBinding",
+  "ResolveVectorizeOptions",
+  "createMockAIProviders",
+  "globalTestAIProvidersHook",
+  "TestAIProvidersHook",
+  "setTestAIProvidersHook",
+  "getTestAIProvidersHook",
+  "clearJwksCache",
+  "AddEpisodeHooks",
+  "useMockVectorize",
+  "TEST_MIGRATIONS",
+  "TestD1Migration",
+  "TestEnvBindings",
+  "TestAppEnv",
+] as const;
+
+const FORBIDDEN_SRC_TEST_DOUBLE_IDENTIFIER_RE = new RegExp(
+  `\\b(?:${FORBIDDEN_SRC_TEST_DOUBLE_IDENTIFIERS.join("|")})\\b`,
+  "g",
+);
+
+const FORBIDDEN_SRC_COMMENT_STRIPPED_PATTERNS: ReadonlyArray<{
+  label: string;
+  pattern: RegExp;
+}> = [
+  { label: "TEST_MIGRATIONS", pattern: /\bTEST_MIGRATIONS\b/ },
+  {
+    label: 'provider mock check (provider === "mock")',
+    pattern: /\bprovider\s*[!=]==?\s*["'`]mock["'`]/,
+  },
+];
+
+function isIdentifierStart(ch: string): boolean {
+  return (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || ch === "_" || ch === "$";
+}
+
+function isIdentifierPart(ch: string): boolean {
+  return isIdentifierStart(ch) || (ch >= "0" && ch <= "9");
+}
+
+function tryScanRegexLiteral(source: string, start: number): number | null {
+  const len = source.length;
+  let i = start + 1;
+  let inCharClass = false;
+
+  while (i < len) {
+    const ch = source[i] ?? "";
+    if (ch === "\n" || ch === "\r") {
+      return null;
+    }
+    if (ch === "\\") {
+      i += 1;
+      if (i >= len || source[i] === "\n" || source[i] === "\r") {
+        return null;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === "[") {
+      inCharClass = true;
+      i += 1;
+      continue;
+    }
+    if (ch === "]") {
+      inCharClass = false;
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && !inCharClass) {
+      i += 1;
+      while (i < len && /[A-Za-z]/.test(source[i] ?? "")) {
+        i += 1;
+      }
+      return i;
+    }
+    i += 1;
+  }
+
+  return null;
+}
+
+type StripMode = "preserve-strings" | "strip-strings" | "placeholder-strings";
+
+interface StripResult {
+  code: string;
+  literals: string[];
+}
+
+interface TemplateFrame {
+  hasInterpolation: boolean;
+  buffer: string;
+}
+
+function stripSourceWithMode(source: string, mode: StripMode): StripResult {
+  const preserveStrings = mode === "preserve-strings";
+  const placeholderStrings = mode === "placeholder-strings";
+  const literals: string[] = [];
   let out = "";
   let i = 0;
   const len = source.length;
+  let canStartRegex = true;
+  let lastKeyword = "";
+  let afterDot = false;
+  let sawLineTerminator = false;
+  let inTemplate = false;
+  const parenIsControlStack: boolean[] = [];
+  const templateBraceDepths: number[] = [];
+  const templateFrames: TemplateFrame[] = [];
 
   while (i < len) {
     const ch = source[i] ?? "";
     const next = source[i + 1] ?? "";
 
-    // String literals: single, double, or backtick (preserve length/structure, keep safe from comment stripping)
-    if (ch === '"' || ch === "'" || ch === "`") {
+    // Inside template literal text segment (outside `${...}` interpolations)
+    if (inTemplate) {
+      if (ch === "\\" && i + 1 < len) {
+        if (preserveStrings) {
+          out += ch + next;
+        } else if (placeholderStrings) {
+          const top = templateFrames[templateFrames.length - 1];
+          if (top && !top.hasInterpolation) {
+            top.buffer += ch + next;
+          }
+        }
+        i += 2;
+        continue;
+      }
+      if (ch === "`") {
+        if (placeholderStrings) {
+          const frame = templateFrames.pop();
+          if (frame && !frame.hasInterpolation) {
+            const idx = literals.length;
+            literals.push(frame.buffer);
+            out += `\`__TPL_${idx}__\``;
+          } else {
+            out += ch;
+          }
+        } else {
+          out += ch;
+        }
+        inTemplate = false;
+        canStartRegex = false;
+        lastKeyword = "";
+        afterDot = false;
+        sawLineTerminator = false;
+        i += 1;
+        continue;
+      }
+      if (ch === "$" && next === "{") {
+        if (placeholderStrings) {
+          const top = templateFrames[templateFrames.length - 1];
+          if (top && !top.hasInterpolation) {
+            top.hasInterpolation = true;
+            out += "`${";
+          } else {
+            out += "${";
+          }
+        } else {
+          out += "${";
+        }
+        inTemplate = false;
+        templateBraceDepths.push(0);
+        canStartRegex = true;
+        lastKeyword = "";
+        afterDot = false;
+        sawLineTerminator = false;
+        i += 2;
+        continue;
+      }
+      if (preserveStrings) {
+        out += ch;
+      } else if (placeholderStrings) {
+        const top = templateFrames[templateFrames.length - 1];
+        if (top && !top.hasInterpolation) {
+          top.buffer += ch;
+        }
+      }
+      i += 1;
+      continue;
+    }
+
+    // Template literal start
+    if (ch === "`") {
+      if (placeholderStrings) {
+        templateFrames.push({ hasInterpolation: false, buffer: "" });
+      } else {
+        out += ch;
+      }
+      inTemplate = true;
+      sawLineTerminator = false;
+      i += 1;
+      continue;
+    }
+
+    // Single- or double-quoted string literals
+    if (ch === '"' || ch === "'") {
       const quote = ch;
-      out += ch;
+      let strBuffer = "";
+      if (!placeholderStrings) {
+        out += quote;
+      }
       i += 1;
       while (i < len) {
         const cur = source[i] ?? "";
-        out += cur;
         if (cur === "\\" && i + 1 < len) {
-          i += 1;
-          out += source[i] ?? "";
-        } else if (cur === quote) {
+          const escaped = cur + (source[i + 1] ?? "");
+          if (preserveStrings) {
+            out += escaped;
+          } else if (placeholderStrings) {
+            strBuffer += escaped;
+          }
+          i += 2;
+          continue;
+        }
+        if (cur === quote) {
+          if (placeholderStrings) {
+            const idx = literals.length;
+            literals.push(strBuffer);
+            out += `"__STR_${idx}__"`;
+          } else {
+            out += quote;
+          }
           i += 1;
           break;
         }
+        if (preserveStrings) {
+          out += cur;
+        } else if (placeholderStrings) {
+          strBuffer += cur;
+        }
         i += 1;
       }
+      canStartRegex = false;
+      lastKeyword = "";
+      afterDot = false;
+      sawLineTerminator = false;
       continue;
     }
 
@@ -82,44 +322,253 @@ function stripCommentsPreserveStrings(source: string): string {
       continue;
     }
 
-    // Block comment
+    // Block comment: preserve token separation with a space when no newline is emitted
     if (ch === "/" && next === "*") {
       i += 2;
+      let hadNewline = false;
       while (i < len && !(source[i] === "*" && source[i + 1] === "/")) {
         if (source[i] === "\n") {
           out += "\n";
+          hadNewline = true;
+          sawLineTerminator = true;
+        } else if (source[i] === "\r") {
+          sawLineTerminator = true;
         }
         i += 1;
+      }
+      if (!hadNewline) {
+        out += " ";
       }
       i += 2;
       continue;
     }
 
+    // Regex literal (when `/` starts an expression, not division)
+    if (ch === "/" && canStartRegex) {
+      const regexEnd = tryScanRegexLiteral(source, i);
+      if (regexEnd !== null) {
+        out += preserveStrings ? source.slice(i, regexEnd) : "/(?:)/";
+        i = regexEnd;
+        canStartRegex = false;
+        lastKeyword = "";
+        afterDot = false;
+        sawLineTerminator = false;
+        continue;
+      }
+    }
+
+    // Whitespace preserves token-preceding regex context
+    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v") {
+      if (ch === "\n" || ch === "\r") {
+        sawLineTerminator = true;
+      }
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    // Identifiers and keywords
+    if (isIdentifierStart(ch)) {
+      let end = i + 1;
+      while (end < len && isIdentifierPart(source[end] ?? "")) {
+        end += 1;
+      }
+      const word = source.slice(i, end);
+      out += word;
+      if (afterDot) {
+        canStartRegex = false;
+        lastKeyword = "";
+        afterDot = false;
+      } else {
+        canStartRegex = REGEX_PREFIX_KEYWORDS.has(word);
+        lastKeyword = word;
+      }
+      sawLineTerminator = false;
+      i = end;
+      continue;
+    }
+
+    // Numbers
+    if (ch >= "0" && ch <= "9") {
+      out += ch;
+      canStartRegex = false;
+      lastKeyword = "";
+      afterDot = false;
+      sawLineTerminator = false;
+      i += 1;
+      continue;
+    }
+
+    // Spread/rest operator (`...`) starts an expression, unlike member access (`.`)
+    if (ch === "." && next === "." && source[i + 2] === ".") {
+      out += "...";
+      canStartRegex = true;
+      lastKeyword = "";
+      afterDot = false;
+      sawLineTerminator = false;
+      i += 3;
+      continue;
+    }
+
+    // Inequality operators (`!==`, `!=`) precede an expression
+    if (ch === "!" && next === "=") {
+      if (source[i + 2] === "=") {
+        out += "!==";
+        i += 3;
+      } else {
+        out += "!=";
+        i += 2;
+      }
+      canStartRegex = true;
+      lastKeyword = "";
+      afterDot = false;
+      sawLineTerminator = false;
+      continue;
+    }
+
+    // TypeScript postfix non-null assertion (`expr!`) preserves value context (not regex prefix);
+    // prefix logical NOT (`!expr`, including after a line terminator) allows a regex literal.
+    if (ch === "!") {
+      out += ch;
+      canStartRegex = canStartRegex || sawLineTerminator;
+      lastKeyword = "";
+      afterDot = false;
+      sawLineTerminator = false;
+      i += 1;
+      continue;
+    }
+
+    // Update/increment operators preserve prefix vs postfix regex context
+    if ((ch === "+" && next === "+") || (ch === "-" && next === "-")) {
+      out += ch + next;
+      lastKeyword = "";
+      afterDot = false;
+      sawLineTerminator = false;
+      i += 2;
+      continue;
+    }
+
+    if (ch === "(") {
+      parenIsControlStack.push(CONTROL_PAREN_KEYWORDS.has(lastKeyword));
+      out += ch;
+      canStartRegex = true;
+      lastKeyword = "";
+      afterDot = false;
+      sawLineTerminator = false;
+      i += 1;
+      continue;
+    }
+
+    if (ch === ")") {
+      out += ch;
+      canStartRegex = parenIsControlStack.pop() ?? false;
+      lastKeyword = "";
+      afterDot = false;
+      sawLineTerminator = false;
+      i += 1;
+      continue;
+    }
+
+    if (ch === "{") {
+      if (templateBraceDepths.length > 0) {
+        templateBraceDepths[templateBraceDepths.length - 1] =
+          (templateBraceDepths[templateBraceDepths.length - 1] ?? 0) + 1;
+      }
+      out += ch;
+      canStartRegex = true;
+      lastKeyword = "";
+      afterDot = false;
+      sawLineTerminator = false;
+      i += 1;
+      continue;
+    }
+
+    if (ch === "}") {
+      out += ch;
+      if (
+        templateBraceDepths.length > 0 &&
+        templateBraceDepths[templateBraceDepths.length - 1] === 0
+      ) {
+        templateBraceDepths.pop();
+        inTemplate = true;
+        sawLineTerminator = false;
+        i += 1;
+        continue;
+      }
+      if (templateBraceDepths.length > 0) {
+        templateBraceDepths[templateBraceDepths.length - 1] =
+          (templateBraceDepths[templateBraceDepths.length - 1] ?? 0) - 1;
+      }
+      canStartRegex = true;
+      lastKeyword = "";
+      afterDot = false;
+      sawLineTerminator = false;
+      i += 1;
+      continue;
+    }
+
+    if (ch === ".") {
+      out += ch;
+      canStartRegex = false;
+      lastKeyword = "";
+      afterDot = true;
+      sawLineTerminator = false;
+      i += 1;
+      continue;
+    }
+
+    if (ch === "]") {
+      out += ch;
+      canStartRegex = false;
+      lastKeyword = "";
+      afterDot = false;
+      sawLineTerminator = false;
+      i += 1;
+      continue;
+    }
+
     out += ch;
+    canStartRegex = true;
+    lastKeyword = "";
+    afterDot = false;
+    sawLineTerminator = false;
     i += 1;
   }
 
-  return out;
+  return { code: out, literals };
+}
+
+function stripCommentsPreserveStrings(source: string): string {
+  return stripSourceWithMode(source, "preserve-strings").code;
+}
+
+function stripCommentsAndStrings(source: string): string {
+  return stripSourceWithMode(source, "strip-strings").code;
+}
+
+function stripCommentsWithLiteralPlaceholders(source: string): StripResult {
+  return stripSourceWithMode(source, "placeholder-strings");
 }
 
 const FROM_IMPORT_OR_EXPORT_RE =
-  /(?:^|[;\r\n])\s*(?:import|export)\s+(?:type\s+)?(?:\*(?:\s+as\s+[A-Za-z0-9_$]+)?|\{[^}]*\}|[A-Za-z0-9_$]+(?:\s*,\s*(?:\{[^}]*\}|\*\s+as\s+[A-Za-z0-9_$]+))?)\s+from\s*["']([^"']+)["']/g;
-const SIDE_EFFECT_IMPORT_RE = /(?:^|[;\r\n])\s*import\s*["']([^"']+)["']/g;
-const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*(?:["']([^"']+)["']|`([^`${}]+)`)\s*(?:,|\))/g;
+  /(?:^|[;\r\n])\s*(?:import|export)\b\s*(?:type\b\s*)?(?:\*(?:\s+as\s+[A-Za-z0-9_$]+)?|\{[^}]*\}|[A-Za-z0-9_$]+(?:\s*,\s*(?:\{[^}]*\}|\*\s+as\s+[A-Za-z0-9_$]+))?)\s*\bfrom\b\s*"__STR_(\d+)__"/g;
+const SIDE_EFFECT_IMPORT_RE = /(?:^|[;\r\n])\s*import\b\s*"__STR_(\d+)__"/g;
+const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*(?:"__STR_(\d+)__"|`__TPL_(\d+)__`)\s*(?:,|\))/g;
 
 function extractAllImportSpecifiers(source: string): string[] {
-  const cleaned = stripCommentsPreserveStrings(source);
+  const { code, literals } = stripCommentsWithLiteralPlaceholders(source);
   const specifiers = new Set<string>();
 
   for (const pattern of [FROM_IMPORT_OR_EXPORT_RE, SIDE_EFFECT_IMPORT_RE, DYNAMIC_IMPORT_RE]) {
     pattern.lastIndex = 0;
-    let match: RegExpExecArray | null = pattern.exec(cleaned);
+    let match: RegExpExecArray | null = pattern.exec(code);
     while (match !== null) {
-      const spec = match[1] ?? match[2];
+      const rawIdx = match[1] ?? match[2];
+      const spec = rawIdx !== undefined ? literals[Number(rawIdx)] : undefined;
       if (spec) {
         specifiers.add(spec);
       }
-      match = pattern.exec(cleaned);
+      match = pattern.exec(code);
     }
   }
 
@@ -382,15 +831,73 @@ function findLayerViolations(graph: DependencyGraph): LayerViolation[] {
         });
       }
 
-      // 6. Production vector/embedding modules never import src/vector/mock.ts
-      if (
-        (from === "src/vector/client.ts" || from === "src/ai/embeddings.ts") &&
-        to === "src/vector/mock.ts"
-      ) {
+      // 6. src/**/*.ts never imports tests/** or src/vector/mock.ts
+      if (from.startsWith("src/") && (to.startsWith("tests/") || to === "src/vector/mock.ts")) {
         violations.push({
           from,
           to,
-          rule: "vector-client-no-mock",
+          rule: "src-no-test-doubles-or-test-env",
+        });
+      }
+    }
+  }
+
+  return violations;
+}
+
+interface SrcTestDoubleViolation {
+  from: string;
+  rule: "src-no-test-doubles-or-test-env";
+  detail: string;
+}
+
+function findSrcTestDoubleViolations(rawModules: Record<string, string>): SrcTestDoubleViolation[] {
+  const normalizedEntries = Object.entries(rawModules).map(
+    ([path, source]) => [normalizeModulePath(path), source] as const,
+  );
+  const knownModules = new Set(normalizedEntries.map(([path]) => path));
+  const violations: SrcTestDoubleViolation[] = [];
+
+  for (const [modulePath, source] of normalizedEntries) {
+    if (!modulePath.startsWith("src/") || !modulePath.endsWith(".ts")) {
+      continue;
+    }
+
+    for (const spec of extractRelativeImportSpecifiers(source)) {
+      const resolved = resolveRelativeModulePath(modulePath, spec, knownModules);
+      if (resolved.startsWith("tests/") || resolved === "src/vector/mock.ts") {
+        violations.push({
+          from: modulePath,
+          rule: "src-no-test-doubles-or-test-env",
+          detail: `forbidden import target ${resolved} (from ${spec})`,
+        });
+      }
+    }
+
+    const codeOnly = stripCommentsAndStrings(source);
+    FORBIDDEN_SRC_TEST_DOUBLE_IDENTIFIER_RE.lastIndex = 0;
+    const seenIdentifiers = new Set<string>();
+    let idMatch: RegExpExecArray | null = FORBIDDEN_SRC_TEST_DOUBLE_IDENTIFIER_RE.exec(codeOnly);
+    while (idMatch !== null) {
+      const identifier = idMatch[0];
+      if (!seenIdentifiers.has(identifier)) {
+        seenIdentifiers.add(identifier);
+        violations.push({
+          from: modulePath,
+          rule: "src-no-test-doubles-or-test-env",
+          detail: `forbidden identifier ${identifier}`,
+        });
+      }
+      idMatch = FORBIDDEN_SRC_TEST_DOUBLE_IDENTIFIER_RE.exec(codeOnly);
+    }
+
+    const commentStripped = stripCommentsPreserveStrings(source);
+    for (const { label, pattern } of FORBIDDEN_SRC_COMMENT_STRIPPED_PATTERNS) {
+      if (pattern.test(commentStripped)) {
+        violations.push({
+          from: modulePath,
+          rule: "src-no-test-doubles-or-test-env",
+          detail: `forbidden pattern ${label}`,
         });
       }
     }
@@ -442,14 +949,180 @@ describe("src/*: architecture layers & acyclic import graph", () => {
     }
   });
 
-  it("ignores commented imports and captures type/re-export/dynamic relative imports", () => {
+  it("enforces zero test doubles, test hooks, or test-env flags across all src/**/*.ts", () => {
+    const violations = findSrcTestDoubleViolations(RAW_SRC_MODULES);
+    expect(violations).toEqual([]);
+  });
+
+  it("handles regex literals with odd quotes when stripping comments and extracting imports", () => {
+    const sample = `
+      const oddSingle = /'/;
+      const oddDouble = /"/;
+      const oddBacktick = /\`/;
+      const charClass = /[/']/g;
+      const divAfterExpr = (10 + 2) / 3;
+      import { helper } from "../../tests/helpers/ai";
+      export const x = createMockAIProviders;
+    `;
+    const commentStripped = stripCommentsPreserveStrings(sample);
+    expect(commentStripped).toContain('import { helper } from "../../tests/helpers/ai";');
+    expect(extractRelativeImportSpecifiers(sample)).toEqual(["../../tests/helpers/ai"]);
+    const codeOnly = stripCommentsAndStrings(sample);
+    expect(codeOnly).toContain("createMockAIProviders");
+    expect(codeOnly).not.toContain("../../tests/helpers/ai");
+    expect(codeOnly).toContain("/(?:)/");
+    expect(codeOnly).not.toContain("'");
+    expect(codeOnly).toContain("(10 + 2) / 3");
+  });
+
+  it("handles comments, regexes, and banned identifiers inside template literal interpolations", () => {
+    const open = "$" + "{";
+    const sample = [
+      "const safe = `MockVectorize provider === 'mock' TEST_MIGRATIONS`;",
+      `const leaked = \`prefix ${open}/'/} ${open}globalTestAIProvidersHook} suffix\`;`,
+      `const nested = \`a ${open} { k: \`b ${open}useMockVectorize}\` } } c\`;`,
+      `const fake = \`/* not a comment */ ${open}/* comment */ TestEnvBindings}\`;`,
+    ].join("\n");
+    const codeOnly = stripCommentsAndStrings(sample);
+    expect(codeOnly).not.toMatch(/\bMockVectorize\b/);
+    expect(codeOnly).not.toContain("provider ===");
+    expect(codeOnly).not.toContain("TEST_MIGRATIONS");
+    expect(codeOnly).toContain("globalTestAIProvidersHook");
+    expect(codeOnly).toContain("useMockVectorize");
+    expect(codeOnly).toContain("TestEnvBindings");
+    expect(codeOnly).not.toContain("/* comment */");
+    expect(codeOnly).not.toContain("not a comment");
+  });
+
+  it("fails src-no-test-doubles-or-test-env on synthetic imports, regex-preceded violations, string patterns, and banned identifiers", () => {
+    const synthetic: Record<string, string> = {
+      "/src/services/episodes.ts": [
+        "const re = /'/;",
+        'import { createMockAIProviders } from "../../tests/helpers/ai";',
+        "export const p = createMockAIProviders;",
+      ].join("\n"),
+      "/src/workflows/add-episode.ts": [
+        "const q = /'/;",
+        "export function run(env: Record<string, unknown>, hooks: AddEpisodeHooks) {",
+        '  return [env["TEST_MIGRATIONS"], hooks];',
+        "}",
+      ].join("\n"),
+      "/src/ai/embeddings.ts": [
+        "const mode = { provider: 'unknown' };",
+        "export const badSingle = mode.provider === 'mock';",
+        "export const badBacktick = mode.provider === `mock`;",
+        'export const badNotEq = mode.provider !== "mock";',
+      ].join("\n"),
+      "/src/middleware/auth.ts": ["const re = /'/;", "export const reset = clearJwksCache;"].join(
+        "\n",
+      ),
+      "/src/vector/client.ts":
+        'import { MockVectorize } from "./mock"; export const v = MockVectorize;',
+      "/src/ai/provider.ts": "export type H = TestAIProvidersHook;",
+      "/src/vector/mock.ts": "export class MockVectorize {}",
+    };
+
+    const violations = findSrcTestDoubleViolations(synthetic);
+    const hasViolation = (from: string, substring: string): boolean =>
+      violations.some(
+        (v) =>
+          v.from === from &&
+          v.rule === "src-no-test-doubles-or-test-env" &&
+          v.detail.includes(substring),
+      );
+
+    expect(hasViolation("src/services/episodes.ts", "tests/helpers/ai.ts")).toBe(true);
+    expect(hasViolation("src/services/episodes.ts", "createMockAIProviders")).toBe(true);
+    expect(hasViolation("src/workflows/add-episode.ts", "AddEpisodeHooks")).toBe(true);
+    expect(hasViolation("src/workflows/add-episode.ts", "TEST_MIGRATIONS")).toBe(true);
+    expect(hasViolation("src/ai/embeddings.ts", "provider mock check")).toBe(true);
+    expect(hasViolation("src/middleware/auth.ts", "clearJwksCache")).toBe(true);
+    expect(hasViolation("src/vector/client.ts", "src/vector/mock.ts")).toBe(true);
+    expect(hasViolation("src/vector/client.ts", "MockVectorize")).toBe(true);
+    expect(hasViolation("src/ai/provider.ts", "TestAIProvidersHook")).toBe(true);
+
+    // Verify each individual provider mock operator/quote variant triggers independently
+    for (const expr of [
+      "provider === 'mock'",
+      "provider !== 'mock'",
+      'provider === "mock"',
+      'provider !== "mock"',
+      "provider == `mock`",
+      "provider != `mock`",
+    ]) {
+      const single = findSrcTestDoubleViolations({
+        "/src/ai/check.ts": `export const flag = ${expr};`,
+      });
+      expect(single.length, `expected violation for: ${expr}`).toBe(1);
+    }
+
+    // Verify every single banned identifier triggers in isolation
+    for (const identifier of FORBIDDEN_SRC_TEST_DOUBLE_IDENTIFIERS) {
+      const single = findSrcTestDoubleViolations({
+        "/src/services/check.ts": `export const bad = ${identifier};`,
+      });
+      expect(
+        single.some((v) => v.detail.includes(identifier)),
+        `expected violation for banned identifier: ${identifier}`,
+      ).toBe(true);
+    }
+
+    // Verify spread-preceded odd-quote regex and chained division after non-null assertion
+    // do not hide banned identifiers
+    const spreadViolations = findSrcTestDoubleViolations({
+      "/src/services/spread.ts": [
+        "const chars = [.../'/.source];",
+        "export const leaked = createMockAIProviders;",
+      ].join("\n"),
+    });
+    expect(spreadViolations.some((v) => v.detail.includes("createMockAIProviders"))).toBe(true);
+
+    const nonNullDivViolations = findSrcTestDoubleViolations({
+      "/src/services/non-null.ts": [
+        "declare const total: number | undefined;",
+        "export const ratio = total! / MockVectorize / 2;",
+      ].join("\n"),
+    });
+    expect(nonNullDivViolations.some((v) => v.detail.includes("MockVectorize"))).toBe(true);
+
+    // Verify block comment between `import` and `{` still triggers forbidden relative import
+    const blockCommentImportViolations = findSrcTestDoubleViolations({
+      "/src/services/comment-import.ts":
+        'import/*sep*/{ helper } from "../../tests/helpers/ai"; export const h = helper;',
+    });
+    expect(blockCommentImportViolations.some((v) => v.detail.includes("tests/helpers/ai.ts"))).toBe(
+      true,
+    );
+
+    // Verify comments, ordinary strings, and import-shaped text inside plain template literals
+    // do not false-positive
+    const clean = findSrcTestDoubleViolations({
+      "/src/services/clean.ts": [
+        "// MockVectorize createMockAIProviders TEST_MIGRATIONS provider === 'mock'",
+        "/* clearJwksCache AddEpisodeHooks */",
+        'export const doc = "MockVectorize is forbidden in production";',
+        "export const sampleTemplate = `",
+        'import { helper } from "../../tests/helpers/ai";',
+        'const x = import("./mock");',
+        "`;",
+      ].join("\n"),
+    });
+    expect(clean).toEqual([]);
+  });
+
+  it("ignores commented imports and import-shaped template text while capturing block-commented and dynamic imports", () => {
     const sample = `
       // import { fake } from "./commented-out";
       /* export * from "./block-commented"; */
+      import/*sep*/{ spaced } from "./comment-sep";
       import type { A } from "./alpha";
       export { b } from "./beta";
       export * from "./gamma";
       const msg = "SELECT * FROM './not-an-import'";
+      const tpl = \`
+import { notReal } from "./template-text";
+const d = import("./template-dyn");
+\`;
       type Dyn = import("./delta").D;
       const dynWithOpts = import("./epsilon", { with: { type: "json" } });
       const dynTemplate = import(\`./zeta\`);
@@ -457,6 +1130,7 @@ describe("src/*: architecture layers & acyclic import graph", () => {
     expect(extractRelativeImportSpecifiers(sample)).toEqual([
       "./alpha",
       "./beta",
+      "./comment-sep",
       "./delta",
       "./epsilon",
       "./gamma",
@@ -485,6 +1159,7 @@ describe("src/*: architecture layers & acyclic import graph", () => {
       "/src/routes/core.ts": `import app from "../index"; export const r = app;`,
       "/src/types/env.ts": `import type { AddEpisodeParams } from "../workflows/add-episode"; export type E = AddEpisodeParams;`,
       "/src/vector/client.ts": `import { MockVectorize } from "./mock"; export const v = MockVectorize;`,
+      "/src/services/leak.ts": `import { helper } from "../../tests/helpers/ai"; export const h = helper;`,
       "/src/ai/embeddings.ts": `import { VECTOR_DIMENSIONS } from "../vector/mock.js"; export const d = VECTOR_DIMENSIONS;`,
       "/src/middleware/auth.ts": `export const authMiddleware = () => {};`,
       "/src/services/groups.ts": `export const listGroupsService = () => {};`,
@@ -531,13 +1206,29 @@ describe("src/*: architecture layers & acyclic import graph", () => {
     ).toBe(true);
     expect(rules.has("transports-no-entrypoint")).toBe(true);
     expect(rules.has("types-no-workflows")).toBe(true);
-    expect(rules.has("vector-client-no-mock")).toBe(true);
+    expect(rules.has("src-no-test-doubles-or-test-env")).toBe(true);
+    expect(
+      violations.some(
+        (v) =>
+          v.from === "src/vector/client.ts" &&
+          v.to === "src/vector/mock.ts" &&
+          v.rule === "src-no-test-doubles-or-test-env",
+      ),
+    ).toBe(true);
+    expect(
+      violations.some(
+        (v) =>
+          v.from === "src/services/leak.ts" &&
+          v.to === "tests/helpers/ai.ts" &&
+          v.rule === "src-no-test-doubles-or-test-env",
+      ),
+    ).toBe(true);
     expect(
       violations.some(
         (v) =>
           v.from === "src/ai/embeddings.ts" &&
           v.to === "src/vector/mock.ts" &&
-          v.rule === "vector-client-no-mock",
+          v.rule === "src-no-test-doubles-or-test-env",
       ),
     ).toBe(true);
   });
@@ -596,7 +1287,7 @@ describe("src/*: architecture layers & acyclic import graph", () => {
     const cfSpecifier = ["cloudflare", "workers"].join(":");
     const synthetic = {
       "/tests/helpers/pure.ts": `export { helper } from "./auth";`,
-      "/tests/helpers/auth.ts": `import { env } from "${cfSpecifier}"; export const helper = () => env;`,
+      "/tests/helpers/auth.ts": `const q = /'/;\nimport { env } from "${cfSpecifier}"; export const helper = () => env;`,
     };
     const violations = findTransitiveCloudflareImports(synthetic, ["tests/helpers/pure.ts"]);
     expect(violations).toEqual([

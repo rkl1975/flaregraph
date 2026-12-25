@@ -25,49 +25,8 @@ import { ServiceError } from "../services/errors";
 import type { AppEnv } from "../types/env";
 import type { AddEpisodeParams, WorkflowStepLike } from "../types/workflows";
 import { TenantVectorizeClient } from "../vector/client";
-import { getSharedMockVectorize, resolveVectorizeBinding } from "../vector/mock";
 
 export const ADD_EPISODE_NOISE_CONFIDENCE_THRESHOLD = 0.85;
-
-export interface AddEpisodeHooks {
-  /**
-   * Extension hook for S4.2: chunked edge resolution & bi-temporal invalidation
-   * (`step.do("resolve-and-invalidate-edges-batch-${idx}", ...)`).
-   */
-  resolveAndInvalidateEdges?: (ctx: {
-    params: AddEpisodeParams;
-    step: WorkflowStepLike;
-    db: D1Database;
-    vectorize: TenantVectorizeClient;
-    ai: AIProviderBundle;
-    facts: EpisodeExtraction["facts"];
-    entityNameToUuid: Record<string, string>;
-    nowIso: string;
-  }) => Promise<void>;
-
-  /**
-   * Extension hook for S4.2: idempotent saga episode list update
-   * (`step.do("update-saga", ...)`).
-   */
-  updateSaga?: (ctx: {
-    params: AddEpisodeParams;
-    step: WorkflowStepLike;
-    db: D1Database;
-    nowIso: string;
-  }) => Promise<void>;
-
-  /**
-   * Extension hook for S4.2: secret-redacted DLQ persistence on failure
-   * (`step.do("record-dlq", ...)`).
-   */
-  recordDlq?: (ctx: {
-    params: AddEpisodeParams;
-    step: WorkflowStepLike;
-    db: D1Database;
-    error: unknown;
-    stepName: string;
-  }) => Promise<void>;
-}
 
 export interface AddEpisodeDeps {
   db: D1Database;
@@ -75,7 +34,6 @@ export interface AddEpisodeDeps {
   ai: AIProviderBundle;
   now?: () => string;
   workflowId?: string;
-  hooks?: AddEpisodeHooks;
 }
 
 export interface PersistEpisodeResult {
@@ -231,20 +189,14 @@ export async function runAddEpisodePipeline(
 
   const db = deps?.db ?? env.DB;
   if (!db) {
-    throw new Error("DB binding is not configured");
+    throw new AuthError(503, "server_misconfigured", "DB binding is not configured");
   }
 
-  if (!deps?.vectorize && !env.VECTORIZE && !env.TEST_MIGRATIONS) {
-    throw new Error("VECTORIZE binding is not configured");
-  }
   const vectorize =
-    deps?.vectorize ??
-    new TenantVectorizeClient(
-      resolveVectorizeBinding({
-        binding: env.VECTORIZE,
-        fallbackMock: getSharedMockVectorize(),
-      }),
-    );
+    deps?.vectorize ?? (env.VECTORIZE ? new TenantVectorizeClient(env.VECTORIZE) : undefined);
+  if (!vectorize) {
+    throw new AuthError(503, "server_misconfigured", "VECTORIZE binding is not configured");
+  }
 
   const now = deps?.now ?? (() => new Date().toISOString());
   const workflowId =
@@ -492,20 +444,7 @@ export async function runAddEpisodePipeline(
     }
 
     // Step 4: Chunked edge resolution & bi-temporal invalidation (<= 10 facts per step)
-    if (deps?.hooks?.resolveAndInvalidateEdges) {
-      currentStep = "resolve-and-invalidate-edges";
-      const ai = await getAi();
-      await deps.hooks.resolveAndInvalidateEdges({
-        params,
-        step,
-        db,
-        vectorize,
-        ai,
-        facts: extraction.facts,
-        entityNameToUuid,
-        nowIso: now(),
-      });
-    } else if (extraction.facts.length > 0) {
+    if (extraction.facts.length > 0) {
       const factBatches = chunkItems(extraction.facts, EDGE_RESOLUTION_BATCH_SIZE);
       for (let idx = 0; idx < factBatches.length; idx++) {
         const batch = factBatches[idx];
@@ -546,25 +485,16 @@ export async function runAddEpisodePipeline(
     const sagaName = params.saga?.trim();
     if (sagaName && sagaName.length > 0) {
       currentStep = "update-saga";
-      if (deps?.hooks?.updateSaga) {
-        await deps.hooks.updateSaga({
-          params,
-          step,
+      await step.do<{ sagaUuid: string; episodeCount: number }>("update-saga", async () => {
+        return upsertSagaEpisode({
           db,
-          nowIso: now(),
+          tenantId: params.tenantId,
+          groupId: params.groupId,
+          sagaName,
+          episodeUuid: params.episodeUuid,
+          updatedAt: now(),
         });
-      } else {
-        await step.do<{ sagaUuid: string; episodeCount: number }>("update-saga", async () => {
-          return upsertSagaEpisode({
-            db,
-            tenantId: params.tenantId,
-            groupId: params.groupId,
-            sagaName,
-            episodeUuid: params.episodeUuid,
-            updatedAt: now(),
-          });
-        });
-      }
+      });
     }
 
     return {
@@ -588,34 +518,24 @@ export async function runAddEpisodePipeline(
       });
       throw error;
     }
-    if (deps?.hooks?.recordDlq) {
-      await deps.hooks.recordDlq({
-        params,
-        step,
-        db,
-        error,
-        stepName: currentStep,
+    try {
+      await step.do<string>("record-dlq", async () => {
+        const entry = await recordIngestionDlq(db, {
+          tenantId: params.tenantId,
+          groupId: params.groupId,
+          workflowId,
+          episodeUuid: params.episodeUuid,
+          stepName: currentStep,
+          error,
+          payload: params,
+        });
+        return entry.id;
       });
-    } else {
-      try {
-        await step.do<string>("record-dlq", async () => {
-          const entry = await recordIngestionDlq(db, {
-            tenantId: params.tenantId,
-            groupId: params.groupId,
-            workflowId,
-            episodeUuid: params.episodeUuid,
-            stepName: currentStep,
-            error,
-            payload: params,
-          });
-          return entry.id;
-        });
-      } catch (dlqError) {
-        logger.error("Failed to persist workflow failure to DLQ", {
-          failedStep: currentStep,
-          dlqError,
-        });
-      }
+    } catch (dlqError) {
+      logger.error("Failed to persist workflow failure to DLQ", {
+        failedStep: currentStep,
+        dlqError,
+      });
     }
     throw error;
   }

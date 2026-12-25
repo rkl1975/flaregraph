@@ -99,8 +99,10 @@ npm run test:unit       # Fast pure-TypeScript Node unit suites
 npm run test:workers    # Offline Miniflare Workers/D1 integration suites
 npm run test:related    # Run suites covering specific files (e.g. npm run test:related -- src/routes/core.ts)
 npm test                # Full offline Vitest suite (Node unit + Miniflare workers projects)
-npm run dev:local       # Local Wrangler dev server (-c wrangler.local.jsonc)
+npm run dev:local       # Targets --env="" (production flaregraph-vec); use --env staging for interactive remote dev
 ```
+
+Offline verification uses `npm run verify` / `npm test`. Because `npm run dev:local` passes `--env=""` (production `flaregraph-vec`), interactive remote `wrangler dev` MUST target `--env staging` (`flaregraph-vec-staging`) or a dedicated dev index, never `--env=""` production `flaregraph-vec`.
 
 For Cloudflare provisioning (D1, Vectorize, Queues, secrets, Access, staging/production deploys, and tenant bootstrap), see [`docs/runbooks/01-setup.md`](docs/runbooks/01-setup.md).
 

@@ -1,9 +1,9 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
-import type { AppEnv } from "../../src/types/env";
 import { ensureTestMigrations } from "../helpers/db";
+import type { TestAppEnv } from "../helpers/env";
 
-const testEnv = env as unknown as AppEnv;
+const testEnv = env as unknown as TestAppEnv;
 
 const EXPECTED_TABLES = [
   "tenants",

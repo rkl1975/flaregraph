@@ -40,13 +40,25 @@ interface CachedJwks {
   fetchedAtMs: number;
 }
 
+export interface JwksCache {
+  get(domain: string): CachedJwks | undefined;
+  set(domain: string, entry: CachedJwks): void;
+}
+
 const JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
-const jwksCache = new Map<string, CachedJwks>();
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
-export function clearJwksCache(): void {
-  jwksCache.clear();
+export function createJwksCache(): JwksCache {
+  const entries = new Map<string, CachedJwks>();
+  return {
+    get(domain) {
+      return entries.get(domain);
+    },
+    set(domain, entry) {
+      entries.set(domain, entry);
+    },
+  };
 }
 
 function normalizeTeamDomain(rawDomain: string | undefined): string {
@@ -100,6 +112,7 @@ async function fetchJwksForDomain(
   fetchImpl: typeof fetch,
   nowMs: number,
   forceRefresh: boolean,
+  jwksCache: JwksCache,
 ): Promise<AccessJwk[]> {
   const cached = jwksCache.get(domain);
   if (cached) {
@@ -176,7 +189,7 @@ function audienceMatches(claimAud: unknown, expectedAud: string): boolean {
 export async function verifyCloudflareAccessJwt(
   jwt: string,
   env: AppEnv,
-  options?: { fetchImpl?: typeof fetch; nowSec?: number },
+  options?: { fetchImpl?: typeof fetch; nowSec?: number; jwksCache?: JwksCache },
 ): Promise<VerifiedAccessClaims> {
   const domain = normalizeTeamDomain(env.CF_ACCESS_TEAM_DOMAIN);
   const expectedAud = env.CF_ACCESS_AUD?.trim() ?? "";
@@ -213,11 +226,12 @@ export async function verifyCloudflareAccessJwt(
   const fetchImpl = options?.fetchImpl ?? fetch;
   const nowSec = options?.nowSec ?? Math.floor(Date.now() / 1000);
   const nowMs = nowSec * 1000;
+  const jwksCache = options?.jwksCache ?? createJwksCache();
 
-  let keys = await fetchJwksForDomain(domain, fetchImpl, nowMs, false);
+  let keys = await fetchJwksForDomain(domain, fetchImpl, nowMs, false, jwksCache);
   let jwk = keys.find((k) => k.kid === header.kid);
   if (!jwk) {
-    keys = await fetchJwksForDomain(domain, fetchImpl, nowMs, true);
+    keys = await fetchJwksForDomain(domain, fetchImpl, nowMs, true, jwksCache);
     jwk = keys.find((k) => k.kid === header.kid);
   }
 
@@ -355,7 +369,12 @@ function readCloudflareAccessEnabled(raw: string | undefined): boolean {
   );
 }
 
-export function authMiddleware(options?: { fetchImpl?: typeof fetch; nowMs?: () => number }) {
+export function authMiddleware(options?: {
+  fetchImpl?: typeof fetch;
+  nowMs?: () => number;
+  jwksCache?: JwksCache;
+}) {
+  const jwksCache = options?.jwksCache ?? createJwksCache();
   return createMiddleware<HonoAppEnv>(async (c, next) => {
     try {
       const nowMs = options?.nowMs?.() ?? Date.now();
@@ -365,6 +384,7 @@ export function authMiddleware(options?: { fetchImpl?: typeof fetch; nowMs?: () 
         await verifyCloudflareAccessJwt(accessJwt, c.env, {
           fetchImpl: options?.fetchImpl,
           nowSec: Math.floor(nowMs / 1000),
+          jwksCache,
         });
       }
 

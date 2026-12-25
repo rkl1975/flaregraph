@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { AIProviderError, setTestAIProvidersHook } from "../../src/ai/provider";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { AIProviderError } from "../../src/ai/provider";
 import { AuthError, sha256Hex } from "../../src/auth/keys";
 import { summarizeSaga } from "../../src/graph/sagas";
 import type { AppEnv } from "../../src/types/env";
@@ -12,6 +12,7 @@ import {
   runBuildCommunitiesPipeline,
 } from "../../src/workflows/build-communities";
 import {
+  createMockAIProviders,
   createMockEmbeddingProvider,
   createMockExtractionProvider,
   type RecordedMockEmbeddingProvider,
@@ -19,15 +20,12 @@ import {
 } from "../helpers/ai";
 import { makeApiKeyAuth, makeBootstrapAuth } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
-import {
-  getSharedMockVectorize,
-  MockVectorize,
-  resetSharedMockVectorize,
-} from "../helpers/mock-vectorize";
+import type { TestAppEnv } from "../helpers/env";
+import { MockVectorize } from "../helpers/mock-vectorize";
 import { makeBasisVector } from "../helpers/vectors";
 import { createRecordingStep } from "../helpers/workflows";
 
-const testEnv = env as unknown as AppEnv;
+const testEnv = env as unknown as TestAppEnv;
 const BASE_ISO = "2026-12-06T00:00:00.000Z";
 
 function makeMockEmbedding(): RecordedMockEmbeddingProvider {
@@ -147,11 +145,6 @@ describe("src/workflows/build-communities + src/graph/sagas: BuildCommunitiesWor
     await resetAllTables(testEnv.DB);
     await seedTenant(testEnv.DB, { id: "tenant-m4-comm", createdAt: BASE_ISO });
     await seedTenant(testEnv.DB, { id: "tenant-m4-other", createdAt: BASE_ISO });
-  });
-
-  afterEach(() => {
-    setTestAIProvidersHook(null);
-    resetSharedMockVectorize();
   });
 
   describe("clusterEntitiesWithLabelPropagation", () => {
@@ -547,7 +540,7 @@ describe("src/workflows/build-communities + src/graph/sagas: BuildCommunitiesWor
       expect((await vectorize.describe()).vectorCount).toBe(0);
     });
 
-    it("executes BuildCommunitiesWorkflow.run using tenant-resolved providers and shared MockVectorize fallback", async () => {
+    it("executes BuildCommunitiesWorkflow.run using protected resolveProviders seam and VECTORIZE binding", async () => {
       await seedEntity({
         tenantId: "tenant-m4-comm",
         uuid: "ent-wf-1",
@@ -558,14 +551,14 @@ describe("src/workflows/build-communities + src/graph/sagas: BuildCommunitiesWor
 
       const extraction = makeMockExtraction();
       const embedding = makeMockEmbedding();
-      setTestAIProvidersHook({
-        extraction,
-        embedding,
-      });
+      const mockVec = new MockVectorize();
 
       const workflow = Object.assign(
         Object.create(BuildCommunitiesWorkflow.prototype) as BuildCommunitiesWorkflow,
-        { env: testEnv as unknown as AppEnv },
+        {
+          env: { ...testEnv, VECTORIZE: mockVec } as unknown as AppEnv,
+          resolveProviders: () => createMockAIProviders({ extraction, embedding }),
+        },
       );
       const { step } = createRecordingStep();
       const res = await workflow.run(
@@ -580,7 +573,110 @@ describe("src/workflows/build-communities + src/graph/sagas: BuildCommunitiesWor
 
       expect(res.totalCommunities).toBe(1);
       expect(res.summarizedCount).toBe(1);
-      expect((await getSharedMockVectorize().describe()).vectorCount).toBe(1);
+      expect((await mockVec.describe()).vectorCount).toBe(1);
+    });
+
+    it("fails closed with AuthError(503, server_misconfigured) before tenant lookup or resolveProviders when DB or VECTORIZE is missing even with TEST_MIGRATIONS", async () => {
+      const resolveProviders = vi.fn(() => {
+        throw new Error("resolveProviders should not be called when bindings are missing");
+      });
+      const { step } = createRecordingStep();
+      const event = {
+        payload: { tenantId: "tenant-m4-comm", groupId: "wf-group" },
+        timestamp: new Date(BASE_ISO),
+        instanceId: "wf-inst-missing",
+        workflowName: "build-communities-workflow",
+      };
+
+      expect(testEnv.TEST_MIGRATIONS).toBeDefined();
+
+      const missingDbWorkflow = Object.assign(
+        Object.create(BuildCommunitiesWorkflow.prototype) as BuildCommunitiesWorkflow,
+        {
+          env: {
+            ...testEnv,
+            DB: undefined as unknown as D1Database,
+            VECTORIZE: new MockVectorize(),
+          } as unknown as AppEnv,
+          resolveProviders,
+        },
+      );
+      await expect(
+        missingDbWorkflow.run(event, step as unknown as import("cloudflare:workers").WorkflowStep),
+      ).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof AuthError &&
+          error.status === 503 &&
+          error.code === "server_misconfigured" &&
+          error.message === "DB binding is not configured",
+      );
+
+      const prepareSpy = vi.fn(() => {
+        throw new Error("DB.prepare should not be called when VECTORIZE is missing");
+      });
+      const missingVecWorkflow = Object.assign(
+        Object.create(BuildCommunitiesWorkflow.prototype) as BuildCommunitiesWorkflow,
+        {
+          env: {
+            ...testEnv,
+            DB: { prepare: prepareSpy } as unknown as D1Database,
+            VECTORIZE: undefined as unknown as VectorizeIndex,
+          } as unknown as AppEnv,
+          resolveProviders,
+        },
+      );
+      await expect(
+        missingVecWorkflow.run(event, step as unknown as import("cloudflare:workers").WorkflowStep),
+      ).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof AuthError &&
+          error.status === 503 &&
+          error.code === "server_misconfigured" &&
+          error.message === "VECTORIZE binding is not configured",
+      );
+
+      expect(prepareSpy).not.toHaveBeenCalled();
+      expect(resolveProviders).not.toHaveBeenCalled();
+    });
+
+    it("propagates AIProviderError from mock provider without a fallback catch branch", async () => {
+      await seedEntity({
+        tenantId: "tenant-m4-comm",
+        uuid: "ent-wf-err-1",
+        groupId: "wf-err-group",
+        name: "Error Entity",
+        summary: "Should propagate malformed_structured_output",
+      });
+
+      const failingExtraction = createMockExtractionProvider({
+        providerName: "mock",
+        extractStructured: () => {
+          throw new AIProviderError(
+            "malformed_structured_output",
+            "mock",
+            "Simulated malformed community summary output",
+          );
+        },
+      });
+      const mockVec = new MockVectorize();
+      const vectorize = new TenantVectorizeClient(mockVec);
+      const { step } = createRecordingStep();
+
+      await expect(
+        runBuildCommunitiesPipeline(
+          {
+            db: testEnv.DB,
+            vectorize,
+            extraction: failingExtraction,
+            embedding: makeMockEmbedding(),
+            step,
+          },
+          { tenantId: "tenant-m4-comm", groupId: "wf-err-group" },
+        ),
+      ).rejects.toMatchObject({
+        code: "malformed_structured_output",
+        provider: "mock",
+      });
     });
   });
 

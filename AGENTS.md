@@ -19,7 +19,7 @@ npm run test:workers    # Offline Miniflare Workers/D1 integration suites
 npm run test:related    # Run suites covering specific files (e.g. npm run test:related -- src/routes/core.ts)
 npm run test:changed    # Run suites affected vs origin/main (fallback: npx vitest run --changed HEAD~1)
 npm test                # Full offline Vitest suite (Node unit + Miniflare workers projects)
-npm run dev:local       # Local Wrangler dev server using gitignored wrangler.local.jsonc
+npm run dev:local       # Local Wrangler dev server (--env="" targets production flaregraph-vec; for interactive remote dev use --env staging)
 npm run deploy:local    # Deploy Worker using gitignored wrangler.local.jsonc
 ```
 
@@ -42,7 +42,7 @@ npm run deploy:local    # Deploy Worker using gitignored wrangler.local.jsonc
 - `src/middleware/`: Auth/Cloudflare Access JWKS verification (`auth.ts`) and structured request logging (`logging.ts`).
 - `src/security/`: Two-phase `confirm_token` (`fgct_`, `confirm-token.ts`) and ingest secret/group hygiene (`ingest-hygiene.ts`).
 - `src/db/`: Canonical D1 row interfaces (`types.ts`), D1 chunking/batch helpers (`batch.ts`), and D1 repositories for tenants (`tenants.ts`) and `ingestion_dlq` (`dlq.ts`).
-- `src/vector/`: Shared 768-dim vector constants (`constants.ts`), Vectorize client (`client.ts`), and offline `MockVectorize` (`mock.ts`).
+- `src/vector/`: Shared 768-dim vector constants (`constants.ts`) and Vectorize client (`client.ts`).
 
 ### `tests/`, `migrations/`, `scripts/`, `docs/`
 - `tests/`: Domain-aligned offline Vitest suite (`ai/`, `config/`, `db/`, `e2e/`, `graph/`, `helpers/`, `mcp/`, `observability/`, `routes/`, `search/`, `security/`, `services/`, `tooling/`, `vector/`, `workflows/`, plus [`tests/README.md`](tests/README.md)) split into Node `unit` and Miniflare `workers` projects, plus `tests/tooling/python/` stdlib Python unittest suites.

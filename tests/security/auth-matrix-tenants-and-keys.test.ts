@@ -1,7 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AuthContext, generateApiKey, verifyApiKey } from "../../src/auth/keys";
 import { getEdgeWithGroupCheck, getEpisodeWithGroupCheck } from "../../src/db/tenants";
-import { clearJwksCache } from "../../src/middleware/auth";
 import {
   DEFAULT_TEST_NOW_ISO,
   DEFAULT_TEST_NOW_MS,
@@ -22,7 +21,6 @@ describe("src/auth + src/middleware/auth: security matrix (cross-tenant isolatio
   });
 
   beforeEach(async () => {
-    clearJwksCache();
     await resetAllTables(baseEnv.DB);
   });
 

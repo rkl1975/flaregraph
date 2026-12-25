@@ -3,12 +3,8 @@ import { expect } from "vitest";
 import type { DecisionProvider } from "../../src/ai/decisions";
 import { type EmbeddingProvider, EXPECTED_EMBEDDING_DIMENSIONS } from "../../src/ai/embeddings";
 import type { ExtractionProvider, ExtractStructuredParams } from "../../src/ai/extraction";
-import {
-  type AIProviderBundle,
-  AIProviderError,
-  createMockAIProviders,
-} from "../../src/ai/provider";
-import type { AppEnv } from "../../src/types/env";
+import { type AIProviderBundle, AIProviderError } from "../../src/ai/provider";
+import { createMockAIProviders } from "../helpers/ai";
 import {
   callMcpTool as callMcpToolHelper,
   type McpToolResponsePayload,
@@ -16,9 +12,10 @@ import {
   type TestHarness,
 } from "../helpers/app";
 import { DEFAULT_TEST_NOW_ISO } from "../helpers/db";
+import type { TestAppEnv } from "../helpers/env";
 import { normalizeUnitVector } from "../helpers/vectors";
 
-export const baseEnv = env as unknown as AppEnv;
+export const baseEnv = env as unknown as TestAppEnv;
 
 /**
  * Deterministic 768-dim topic-aligned embedding helper:

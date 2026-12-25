@@ -14,7 +14,6 @@ import {
 } from "../security/confirm-token";
 import type { AppEnv } from "../types/env";
 import { TenantVectorizeClient, type VectorDeleteRecord } from "../vector/client";
-import { getSharedMockVectorize, resolveVectorizeBinding } from "../vector/mock";
 
 export interface ServiceRuntimeDeps {
   db: D1Database;
@@ -28,7 +27,6 @@ export interface ServiceRuntimeDeps {
 export interface ResolveServiceDepsOverrides extends Partial<Omit<ServiceRuntimeDeps, "ai">> {
   ai?: Partial<AIProviderBundle>;
   vectorizeBinding?: VectorizeIndex;
-  useMockVectorize?: boolean;
   tenant?: TenantAIProviderConfig | null;
   fetchImpl?: typeof fetch;
 }
@@ -42,26 +40,16 @@ const aiBundleMetadata = new WeakMap<AIProviderBundle, AiBundleMetadata>();
 
 function resolveServiceVectorize(
   env: AppEnv,
-  overrides?: Pick<
-    ResolveServiceDepsOverrides,
-    "vectorize" | "vectorizeBinding" | "useMockVectorize"
-  >,
+  overrides?: Pick<ResolveServiceDepsOverrides, "vectorize" | "vectorizeBinding">,
 ): TenantVectorizeClient {
   if (overrides?.vectorize) {
     return overrides.vectorize;
   }
   const binding = overrides?.vectorizeBinding ?? env.VECTORIZE;
-  const allowMock = overrides?.useMockVectorize === true || Boolean(env.TEST_MIGRATIONS);
-  if (!binding && !allowMock) {
+  if (!binding) {
     throw new AuthError(503, "server_misconfigured", "VECTORIZE binding is not configured");
   }
-  return new TenantVectorizeClient(
-    resolveVectorizeBinding({
-      binding,
-      fallbackMock: getSharedMockVectorize(),
-      useMock: overrides?.useMockVectorize ?? !binding,
-    }),
-  );
+  return new TenantVectorizeClient(binding);
 }
 
 export function resolveServiceDeps(

@@ -1,7 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { ExtractStructuredParams } from "../../src/ai/extraction";
-import type { AppEnv } from "../../src/types/env";
 import { runAddEpisodePipeline } from "../../src/workflows/add-episode";
 import { createMockEmbeddingProvider } from "../helpers/ai";
 import { createTestHarness, restRequest } from "../helpers/app";
@@ -11,11 +10,12 @@ import {
   ensureTestMigrations,
   resetAllTables,
 } from "../helpers/db";
+import type { TestAppEnv } from "../helpers/env";
 import { MockVectorize } from "../helpers/mock-vectorize";
 import { makeBasisVector, makeDeterministicVector } from "../helpers/vectors";
 import { createRecordingStep } from "../helpers/workflows";
 
-const baseEnv = env as unknown as AppEnv;
+const baseEnv = env as unknown as TestAppEnv;
 
 function createRegressionHarness(vectorize?: MockVectorize) {
   return createTestHarness({

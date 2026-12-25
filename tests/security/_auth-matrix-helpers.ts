@@ -20,6 +20,7 @@ import {
 import {
   assertCanMintKey,
   authMiddleware,
+  createJwksCache,
   type HonoAppEnv,
   requireBootstrapAdmin,
   requireScope,
@@ -33,8 +34,9 @@ import {
 } from "../../src/security/confirm-token";
 import type { AppEnv } from "../../src/types/env";
 import { DEFAULT_TEST_NOW_ISO, DEFAULT_TEST_NOW_MS } from "../helpers/db";
+import type { TestAppEnv } from "../helpers/env";
 
-export const baseEnv = env as unknown as AppEnv;
+export const baseEnv = env as unknown as TestAppEnv;
 
 export interface HarnessOptions {
   envOverrides?: Partial<AppEnv>;
@@ -65,11 +67,13 @@ export function createSecurityHarness(options: HarnessOptions = {}) {
   app.use("/mcp", securityHeadersMiddleware());
   app.use("/mcp/*", securityHeadersMiddleware());
 
+  const jwksCache = createJwksCache();
   app.use(
     "/v1/*",
     authMiddleware({
       fetchImpl: options.fetchImpl,
       nowMs: options.nowMs,
+      jwksCache,
     }),
   );
   app.use(
@@ -77,6 +81,7 @@ export function createSecurityHarness(options: HarnessOptions = {}) {
     authMiddleware({
       fetchImpl: options.fetchImpl,
       nowMs: options.nowMs,
+      jwksCache,
     }),
   );
   app.use(
@@ -84,6 +89,7 @@ export function createSecurityHarness(options: HarnessOptions = {}) {
     authMiddleware({
       fetchImpl: options.fetchImpl,
       nowMs: options.nowMs,
+      jwksCache,
     }),
   );
 

@@ -8,8 +8,96 @@ import type {
 } from "../../src/ai/decisions";
 import type { EmbeddingProvider } from "../../src/ai/embeddings";
 import type { ExtractionProvider, ExtractStructuredParams } from "../../src/ai/extraction";
-import { type AIProviderBundle, createMockAIProviders } from "../../src/ai/provider";
+import { type AIProviderBundle, AIProviderError } from "../../src/ai/provider";
 import { makeDeterministicVector } from "./vectors";
+
+export function createMockAIProviders(overrides?: Partial<AIProviderBundle>): AIProviderBundle {
+  const defaultEmbedding: EmbeddingProvider = {
+    providerName: "mock",
+    model: "mock-768",
+    async embed(texts: string[]): Promise<number[][]> {
+      return texts.map((text) => makeDeterministicVector(text));
+    },
+  };
+
+  const defaultExtraction: ExtractionProvider = {
+    providerName: "mock",
+    model: "mock-extraction",
+    async extractStructured<T>(params: ExtractStructuredParams<T>): Promise<T> {
+      const trimmedPrompt = params.prompt.trim();
+      const candidates: unknown[] = [
+        { entities: [], facts: [] },
+        {
+          name: "Mock Community",
+          summary:
+            trimmedPrompt.length > 0
+              ? `Summary: ${trimmedPrompt.slice(0, 120)}`
+              : "Mock community summary",
+        },
+      ];
+      for (const candidate of candidates) {
+        const parsed = params.schema.safeParse(candidate);
+        if (parsed.success) {
+          return parsed.data;
+        }
+      }
+      throw new AIProviderError(
+        "malformed_structured_output",
+        "mock",
+        `Mock extraction provider could not satisfy schema '${params.schemaName}'`,
+      );
+    },
+    async generateText(params: {
+      system: string;
+      prompt: string;
+      maxTokens?: number;
+    }): Promise<string> {
+      return `Summary: ${params.prompt.slice(0, params.maxTokens ?? 120)}`;
+    },
+  };
+
+  const defaultDecision: DecisionProvider = {
+    providerName: "mock",
+    model: "mock-decision",
+    async decideYesNo(): Promise<YesNoDecision> {
+      const yesProbability = 0.5;
+      return {
+        answer: true,
+        confidence: 0.5,
+        yesProbability,
+      };
+    },
+    async decideChoice<K extends string>(
+      params: DecideChoiceParams<K>,
+    ): Promise<ChoiceDecision<K>> {
+      const keys = Object.keys(params.options) as K[];
+      const firstKey = keys[0];
+      if (!firstKey) {
+        throw new AIProviderError(
+          "invalid_decision_output",
+          "mock",
+          "decideChoice requires at least one option",
+        );
+      }
+      const prob = 1 / keys.length;
+      const probabilities = {} as Record<K, number>;
+      for (const key of keys) {
+        probabilities[key] = prob;
+      }
+      return {
+        choice: firstKey,
+        confidence: prob,
+        probabilities,
+      };
+    },
+  };
+
+  return {
+    embedding: overrides?.embedding ?? defaultEmbedding,
+    extraction: overrides?.extraction ?? defaultExtraction,
+    decision: overrides?.decision ?? defaultDecision,
+  };
+}
 
 export interface MockEmbeddingProviderOptions {
   providerName?: string;

@@ -1,6 +1,5 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { AppEnv } from "../../src/types/env";
 import { callMcpTool, createTestHarness, restRequest } from "./app";
 import { makeApiKeyAuth, makeBootstrapAuth, mintTestKey } from "./auth";
 import {
@@ -11,6 +10,7 @@ import {
   resetAllTables,
   seedTenant,
 } from "./db";
+import type { TestAppEnv } from "./env";
 import {
   createMockDecisionProvider,
   createMockEmbeddingProvider,
@@ -28,7 +28,7 @@ import {
   VECTOR_DIMENSIONS,
 } from "./pure";
 
-const baseEnv = env as unknown as AppEnv;
+const baseEnv = env as unknown as TestAppEnv;
 
 describe("tests/helpers: shared test fixtures", () => {
   beforeAll(async () => {
