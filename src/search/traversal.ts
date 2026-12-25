@@ -1,6 +1,6 @@
-import { assertGroupAllowed, resolveReadableGroupIds } from "../auth/scopes";
+import { assertGroupAllowed } from "../auth/scopes";
 import { type AuthContext, AuthError } from "../auth/types";
-import { resolveTargetTenantId } from "../db/tenants";
+import { clampBoundedInt, resolveSearchScope, validateAndDeduplicateEdgeTypes } from "./common";
 
 export const DEFAULT_TRAVERSAL_MAX_HOPS = 2;
 export const HARD_CAP_TRAVERSAL_HOPS = 3;
@@ -28,20 +28,6 @@ interface TraversalEdgeRow {
   target_node_uuid: string;
 }
 
-function clampMaxHops(requested?: number): number {
-  if (requested === undefined || !Number.isFinite(requested)) {
-    return DEFAULT_TRAVERSAL_MAX_HOPS;
-  }
-  return Math.min(Math.max(1, Math.floor(requested)), HARD_CAP_TRAVERSAL_HOPS);
-}
-
-function clampMaxVisited(requested?: number): number {
-  if (requested === undefined || !Number.isFinite(requested)) {
-    return DEFAULT_TRAVERSAL_MAX_VISITED;
-  }
-  return Math.min(Math.max(1, Math.floor(requested)), HARD_CAP_TRAVERSAL_VISITED);
-}
-
 export async function traverseGraphFromCenter(
   db: D1Database,
   auth: AuthContext,
@@ -51,24 +37,13 @@ export async function traverseGraphFromCenter(
     throw new AuthError(400, "invalid_input", "centerNodeUuid must be a non-empty string");
   }
 
-  const allowedGroups = resolveReadableGroupIds(auth, params.groupIds);
-
-  let normalizedEdgeTypes: string[] | undefined;
-  if (params.edgeTypes !== undefined) {
-    for (const edgeType of params.edgeTypes) {
-      if (typeof edgeType !== "string" || edgeType.length === 0) {
-        throw new AuthError(400, "invalid_input", "edgeTypes entries must be non-empty strings");
-      }
-    }
-    if (params.edgeTypes.length > 0) {
-      normalizedEdgeTypes = Array.from(new Set(params.edgeTypes));
-    }
-  }
-
-  const effectiveRequestedTenantId =
-    params.tenantId ??
-    (auth.kind === "bootstrap" && auth.tenantId !== "__platform__" ? auth.tenantId : undefined);
-  const tenantId = await resolveTargetTenantId(db, auth, effectiveRequestedTenantId);
+  const normalizedEdgeTypes = validateAndDeduplicateEdgeTypes(params.edgeTypes);
+  const { tenantId, allowedGroups } = await resolveSearchScope(
+    db,
+    auth,
+    params.groupIds,
+    params.tenantId,
+  );
 
   const centerNode = await db
     .prepare("SELECT uuid, group_id FROM entities WHERE tenant_id = ? AND uuid = ? LIMIT 1")
@@ -85,8 +60,16 @@ export async function traverseGraphFromCenter(
     return { nodeDistances: new Map(), edgeDistances: new Map() };
   }
 
-  const maxHops = clampMaxHops(params.maxHops);
-  const maxVisited = clampMaxVisited(params.maxVisited);
+  const maxHops = clampBoundedInt(
+    params.maxHops,
+    DEFAULT_TRAVERSAL_MAX_HOPS,
+    HARD_CAP_TRAVERSAL_HOPS,
+  );
+  const maxVisited = clampBoundedInt(
+    params.maxVisited,
+    DEFAULT_TRAVERSAL_MAX_VISITED,
+    HARD_CAP_TRAVERSAL_VISITED,
+  );
   const onlyActive = params.onlyActive === true;
 
   const centerUuid = centerNode.uuid;

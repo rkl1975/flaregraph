@@ -1,4 +1,5 @@
 import { createLogger, type StructuredLogger } from "../observability/logger";
+import { compareByScoreDescUuidAsc } from "./common";
 
 export const DEFAULT_MMR_LAMBDA = 0.7;
 export const MAX_RERANK_CANDIDATES = 30;
@@ -8,13 +9,6 @@ export const DEFAULT_WORKERS_AI_RERANKER_MODEL = "@cf/baai/bge-reranker-base";
 
 export interface RerankerBinding {
   run(model: string, input: Record<string, unknown>): Promise<unknown>;
-}
-
-function compareScoredDescUuidAsc<T extends { score: number; uuid: string }>(a: T, b: T): number {
-  if (b.score !== a.score) {
-    return b.score - a.score;
-  }
-  return a.uuid < b.uuid ? -1 : a.uuid > b.uuid ? 1 : 0;
 }
 
 function tokenizeForSimilarity(text: string): Set<string> {
@@ -147,7 +141,7 @@ export async function rerankWithCrossEncoder<T extends { score: number; uuid: st
       if (!item || ceScore === undefined) continue;
       scored.push({ ...item, score: ceScore });
     }
-    scored.sort(compareScoredDescUuidAsc);
+    scored.sort(compareByScoreDescUuidAsc);
     return [...scored, ...tail];
   }
 
@@ -198,13 +192,13 @@ export function rerankWithMmr<T extends { score: number; uuid: string }>(
   lambda = DEFAULT_MMR_LAMBDA,
 ): T[] {
   if (candidates.length <= 1 || maxResults <= 1) {
-    return [...candidates].sort(compareScoredDescUuidAsc).slice(0, Math.max(0, maxResults));
+    return [...candidates].sort(compareByScoreDescUuidAsc).slice(0, Math.max(0, maxResults));
   }
 
   const clampedLambda = Number.isFinite(lambda)
     ? Math.min(1, Math.max(0, lambda))
     : DEFAULT_MMR_LAMBDA;
-  const bounded = [...candidates.slice(0, MAX_RERANK_CANDIDATES)].sort(compareScoredDescUuidAsc);
+  const bounded = [...candidates.slice(0, MAX_RERANK_CANDIDATES)].sort(compareByScoreDescUuidAsc);
   const targetCount = Math.min(maxResults, bounded.length);
 
   let maxScore = Number.NEGATIVE_INFINITY;
