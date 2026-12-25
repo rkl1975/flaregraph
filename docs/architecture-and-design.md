@@ -126,7 +126,7 @@ To handle high-volume concurrent agent writes (250+ messages in burst) without h
 2. **Sanitized FTS5 BM25 Search (`src/search/fts.ts`):** Sanitizes user input (`<= 16` tokens, FTS5 operator escaping) and ranks exact/lexical matches via SQLite FTS5.
 3. **Cycle-Safe Graph Traversal (`src/search/traversal.ts`):** Runs bounded iterative level-wise BFS with global edge/node deduplication (`<= 3` hops, `<= 200` edges) to expand related entities and edges without path explosion.
 
-Results are fused via **Reciprocal Rank Fusion** (`1 / (60 + rank)`). When `FEATURE_SEARCH_RERANK: "true"`, callers can additionally enable per-request cross-encoder reranking (`@cf/baai/bge-reranker-base`) or CPU-bounded Unicode Maximal Marginal Relevance (`mmr`) diversity reranking (`src/search/rerank.ts`).
+Results are fused via **Reciprocal Rank Fusion** (`1 / (60 + rank)`). When `FEATURE_SEARCH_RERANK: "true"`, callers can additionally enable per-request cross-encoder reranking (`CLOUDFLARE_AI_RERANKER_MODEL` = `@cf/baai/bge-reranker-base`) or CPU-bounded Unicode Maximal Marginal Relevance (`mmr`) diversity reranking (`src/search/rerank.ts`).
 
 ---
 
@@ -138,7 +138,7 @@ AI capabilities are split into three independent slots (`src/ai/provider.ts`), c
 | :--- | :--- | :--- | :--- |
 | **Extraction** (`DEFAULT_EXTRACTION_PROVIDER`) | `gemini` | `gemini-3.5-flash-lite` | `gemini` (`GEMINI_EXTRACTION_MODEL`), `workers-ai` (`CLOUDFLARE_AI_EXTRACTION_MODEL` = `@cf/meta/llama-3.3-70b-instruct-fp8-fast`), `openai` (`OPENAI_EXTRACTION_MODEL` = `gpt-5-mini`), `openai-compat` (`OPENAI_COMPAT_BASE_URL` + `ALLOWED_AI_HOSTS` SSRF allowlist) |
 | **Embeddings** (`DEFAULT_EMBEDDING_PROVIDER`) | `gemini` | `gemini-embedding-001` | Strictly **768-dim**, `<= 512` tokens, `<= 100`/batch: `gemini` (`GEMINI_EMBEDDING_MODEL`), `workers-ai` (`CLOUDFLARE_AI_EMBEDDING_MODEL` = `@cf/baai/bge-base-en-v1.5`), `openai` (`OPENAI_EMBEDDING_MODEL` = `text-embedding-3-small`) |
-| **Decisions** (`DEFAULT_DECISION_PROVIDER`) | `gemini` | `gemini-decision-2` | Calibrated yes/no & choice: `gemini` (`GEMINI_DECISION_MODEL`, 0 output tokens), `workers-ai` (`CLOUDFLARE_AI_DECISION_MODEL` = `@cf/meta/llama-4-scout-17b-16e-instruct` + `CLOUDFLARE_AI_RERANKER_MODEL` = `@cf/baai/bge-reranker-base`), `jev` (`JEV_DECISION_MODEL`, powered by `@typesafe-ai/sdk` via `TYPESAFE_API_KEY`), `openai` (`OPENAI_DECISION_MODEL` = `gpt-5-mini`) |
+| **Decisions** (`DEFAULT_DECISION_PROVIDER`) | `gemini` | `gemini-decision-2` | Calibrated yes/no & choice: `gemini` (`GEMINI_DECISION_MODEL`, 0 output tokens), `workers-ai` (`CLOUDFLARE_AI_DECISION_MODEL` = `@cf/meta/llama-4-scout-17b-16e-instruct`), `jev` (`JEV_DECISION_MODEL`, powered by `@typesafe-ai/sdk` via `TYPESAFE_API_KEY`), `openai` (`OPENAI_DECISION_MODEL` = `gpt-5-mini`) |
 
 Output token caps are enforced by default (`4096` extraction, `1024` text summaries, `256` decisions) to bound latency and cost.
 
