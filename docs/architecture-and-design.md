@@ -177,7 +177,7 @@ Output token caps are enforced by default (`4096` extraction, `1024` text summar
 | `src/routes/` | Hono REST route handlers (`core.ts`, `synthesis.ts`, `admin.ts`) and shared route helpers (`_shared.ts`) |
 | `src/mcp/` | Stateless Streamable HTTP MCP server (`server.ts`) and 15 tool bindings (`tools.ts`) |
 | `src/services/` | Acyclic shared domain services (`errors.ts`, `runtime.ts`, `groups.ts`, `episodes.ts`, `search.ts`, `synthesis.ts`, `admin.ts`, `clear.ts`, `import.ts`) and thin barrel re-export (`graphiti.ts`) used by both REST and MCP |
-| `src/schemas/` | Shared Zod request/input validation schemas and payload/identifier bounds (`graphiti.ts`) |
+| `src/schemas/` | Shared domain-aligned Zod request/input validation schemas and payload/identifier bounds (`primitives.ts`, `core.ts`, `synthesis.ts`, `admin.ts`) |
 | `src/types/` | Worker environment bindings (`env.ts`: `AppEnv` extending generated `Cloudflare.Env`) and shared workflow payload/step types (`workflows.ts`) |
 | `src/config/` | Typed runtime environment, feature-flag (`isFeatureFlagEnabled`), and numeric config parsers (`env.ts`) |
 | `src/observability/` | Structured JSON logger (`logger.ts`) and deterministic secret redaction (`redact.ts`) |

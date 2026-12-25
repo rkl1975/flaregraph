@@ -30,12 +30,12 @@ import type { ApiKeyRecord, IngestionDlqRecord, TenantRecord } from "../db/types
 import {
   CreateKeySchema,
   CreateTenantSchema,
-  GetStatusSchema,
   ListDlqSchema,
   ReplayDlqSchema,
   RevokeKeySchema,
   type RevokeKeySchemaInput,
-} from "../schemas/graphiti";
+} from "../schemas/admin";
+import { GetStatusSchema } from "../schemas/synthesis";
 import type { IssueConfirmTokenResult } from "../security/confirm-token";
 import type { AddEpisodeParams } from "../types/workflows";
 import { parseInput, ServiceError } from "./errors";

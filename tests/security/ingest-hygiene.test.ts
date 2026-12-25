@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { resolveAIProviders } from "../../src/ai/provider";
-import { AddMemorySchema, GroupIdSchema } from "../../src/schemas/graphiti";
+import { AddMemorySchema } from "../../src/schemas/core";
+import { GroupIdSchema } from "../../src/schemas/primitives";
 import {
   detectSecretInEpisodeFields,
   detectSecretInText,

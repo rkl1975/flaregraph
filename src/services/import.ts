@@ -3,7 +3,7 @@ import { type AuthContext, AuthError, requireScope } from "../auth/scopes";
 import { chunkArray, runD1Batches } from "../db/batch";
 import { getTenantById } from "../db/tenants";
 import { normalizeEntityName } from "../graph/entity-resolution";
-import { ImportRecordsSchema } from "../schemas/graphiti";
+import { ImportRecordsSchema } from "../schemas/admin";
 import type { VectorUpsertRecord } from "../vector/client";
 import { parseInput, ServiceError } from "./errors";
 import { resolveAiForTenant, resolveServiceTenantId, type ServiceRuntimeDeps } from "./runtime";
