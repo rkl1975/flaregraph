@@ -13,7 +13,7 @@ const RAW_TEST_MODULES = import.meta.glob<string>("/tests/**/*.ts", {
   eager: true,
 });
 
-const RAW_SCRIPT_MODULES = import.meta.glob<string>("/scripts/**/*.ts", {
+const RAW_SCRIPT_MODULES = import.meta.glob<string>(["/scripts/**/*.ts", "/scripts/**/*.mjs"], {
   query: "?raw",
   import: "default",
   eager: true,
@@ -578,9 +578,16 @@ describe("src/*: architecture layers & acyclic import graph", () => {
     expect(pureDirectDeps).not.toContain("tests/helpers/db.ts");
     expect(pureDirectDeps).not.toContain("tests/helpers/app.ts");
 
+    const scriptMjsEntries = Object.keys(RAW_SCRIPT_MODULES)
+      .map(normalizeModulePath)
+      .filter((p) => p.endsWith(".mjs"))
+      .sort();
+    expect(scriptMjsEntries.length).toBeGreaterThan(0);
+
     const violations = findTransitiveCloudflareImports(combinedModules, [
       "tests/helpers/pure.ts",
       ...unitTestEntries,
+      ...scriptMjsEntries,
     ]);
     expect(violations).toEqual([]);
   });

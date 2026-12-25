@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Unit tests for static D1 tenant_id scoping invariants."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import tempfile
+import unittest
+
+from _helpers import LINT, DiffBaseTestCase, scaffold_minimal_repo
+
+
+class SqlTenantInvariantTests(DiffBaseTestCase):
+    def test_static_tenant_sql_parser_and_hash_only_allowlist(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            scaffold_minimal_repo(root)
+
+            # 1. Passing scoped queries, conditions builder, parenthesized OR + AND tenant_id, IN (${placeholders})
+            (root / "src" / "good.ts").write_text(
+                "db.prepare(`SELECT uuid FROM episodes WHERE tenant_id = ? AND uuid IN (${placeholders})`);\n"
+                "db.prepare(`DELETE FROM entities WHERE ${scope.clause}`);\n"
+                "db.prepare('SELECT uuid FROM episodes WHERE (group_id = ? OR group_id IS NULL) AND tenant_id = ?');\n"
+                "const conditions = ['tenant_id = ?', 'group_id = ?'];\n"
+                "db.prepare(`SELECT uuid FROM episodes WHERE ${conditions.join(' AND ')}`);\n"
+                "const rx = /abc/g; rx.exec(str);\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(LINT.check_static_tenant_scoping(root), [])
+
+            # 2. Bad queries: assert every single line is caught individually
+            bad_lines = [
+                "db.prepare('SELECT tenant_id FROM episodes WHERE uuid = ?');",
+                "db.prepare('DELETE FROM episodes /* tenant_id = ? */ WHERE uuid = ?');",
+                "db.prepare('SELECT (SELECT COUNT(*) FROM edges) AS c FROM episodes WHERE tenant_id = ?');",
+                "db.prepare('SELECT uuid FROM episodes WHERE tenant_id = ? OR uuid = ?');",
+                "db.prepare('SELECT uuid FROM episodes WHERE (tenant_id = ? OR uuid = ?)');",
+                "db.prepare('SELECT uuid FROM episodes WHERE active = 1 AND (tenant_id = ? OR uuid = ?)');",
+                "db.prepare('SELECT uuid FROM episodes WHERE NOT (tenant_id = ?)');",
+                "db.prepare('SELECT * FROM episodes e LEFT JOIN entities n ON n.tenant_id = ? WHERE e.uuid = ?');",
+                "db.prepare('SELECT uuid FROM episodes WHERE tenant_id = tenant_id');",
+                "db.prepare('SELECT uuid FROM episodes WHERE (tenant_id = tenant_id) AND tenant_id = ?');",
+                "db.prepare('SELECT rowid FROM entities_fts WHERE entities_fts MATCH ?');",
+                "db.exec('DELETE FROM episodes WHERE uuid = ?');",
+                "db.prepare('INSERT INTO episodes SELECT * FROM edges');",
+                "db.prepare(dynamicSqlVar);",
+                "db.prepare(`SELECT uuid FROM ${tbl} WHERE tenant_id = ?`);",
+                "db.prepare('WITH c AS (SELECT uuid FROM episodes) SELECT uuid FROM c WHERE tenant_id = ?');",
+                "db.prepare('SELECT uuid FROM episodes WHERE tenant_id = ? UNION SELECT uuid FROM edges');",
+                "db.prepare('SELECT uuid FROM episodes WHERE tenant_id = ? EXCEPT SELECT uuid FROM edges');",
+                "db.prepare('SELECT uuid FROM episodes WHERE tenant_id = ? INTERSECT SELECT uuid FROM edges');",
+                "db.exec('SELECT uuid FROM episodes WHERE tenant_id = ? LIMIT 1; DELETE FROM episodes');",
+                "db.prepare('SELECT t.id FROM tenants t, episodes e WHERE t.id = ?');",
+                "db.prepare('SELECT uuid FROM \"episodes\" WHERE uuid = ?');",
+                "db.prepare('SELECT uuid FROM main.episodes WHERE uuid = ?');",
+                "db.prepare('SELECT uuid FROM episodes WHERE tenant_id IN (tenant_id)');",
+                "db.prepare(`SELECT uuid FROM episodes WHERE tenant_id = ${rawExpr}`);",
+                "db.prepare('SELECT uuid FROM episodes WHERE tenant_id = ?' + evil + '');",
+                "const badExec = 'DELETE FROM episodes'; d1.exec(badExec);",
+                "const okConds = ['tenant_id = ?']; const otherConds = ['uuid = ?']; db.prepare(`SELECT uuid FROM episodes WHERE ${okConds.join(' OR ')}`);",
+                "const ok2 = ['tenant_id = ?']; db.prepare(`WITH c AS (SELECT uuid FROM edges) SELECT uuid FROM episodes WHERE ${ok2.join(' AND ')}`);",
+                "const commentConds = ['/* tenant_id = ? */ uuid = ?']; db.prepare(`SELECT uuid FROM episodes WHERE ${commentConds.join(' AND ')}`);",
+            ]
+            (root / "src" / "bad.ts").write_text("\n".join(bad_lines) + "\n", encoding="utf-8")
+            errs = LINT.check_static_tenant_scoping(root)
+            for idx in range(1, len(bad_lines) + 1):
+                self.assertTrue(
+                    any(f"src/bad.ts:{idx}:" in e or f"src/bad.ts:{idx} " in e for e in errs),
+                    f"Missing error for src/bad.ts:{idx} ({bad_lines[idx - 1]}). All errs: {errs}",
+                )
+
+            # 3. Hash-only allowlist survives file move & detects stale entries
+            (root / "src" / "bad.ts").unlink()
+            global_sql = "SELECT id, tenant_id FROM api_keys WHERE id = ? LIMIT 1"
+            h = LINT.sql_sha256(global_sql)
+            (root / "scripts" / "tenant-global-allowlist.txt").write_text(
+                f"# src/a.ts: bootstrap lookup\n{h}\n", encoding="utf-8"
+            )
+            (root / "src" / "a.ts").write_text(f"db.prepare('{global_sql}');\n", encoding="utf-8")
+            self.assertEqual(LINT.check_static_tenant_scoping(root), [])
+
+            # Move query to src/b.ts -> still passes without editing allowlist!
+            (root / "src" / "a.ts").unlink()
+            (root / "src" / "b.ts").write_text(f"db.prepare('{global_sql}');\n", encoding="utf-8")
+            self.assertEqual(LINT.check_static_tenant_scoping(root), [])
+
+            # Remove query -> stale allowlist entry fails!
+            (root / "src" / "b.ts").unlink()
+            errs_stale = LINT.check_static_tenant_scoping(root)
+            self.assertTrue(any("Stale unused entry" in e for e in errs_stale), errs_stale)
+
+
+if __name__ == "__main__":
+    unittest.main()

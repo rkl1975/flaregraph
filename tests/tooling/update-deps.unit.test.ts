@@ -7,9 +7,9 @@ import {
   planUpdates,
   splitAllowScriptsKey,
   syncAllowScripts,
-} from "../../scripts/update-deps.mjs";
+} from "../../scripts/lib/deps-planner.mjs";
 
-describe("scripts/update-deps.mjs", () => {
+describe("scripts/lib/deps-planner.mjs", () => {
   it("parses CLI flags and rejects unknown arguments", () => {
     expect(parseArgs([])).toEqual({
       apply: false,

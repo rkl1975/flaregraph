@@ -46,13 +46,13 @@ else
   fail "npm not found"
 fi
 
-# 3. Python >= 3.11 (for tomllib in scripts/lint-invariants.py)
+# 3. Python >= 3.11 (for scripts/lint-invariants.py and repo tooling)
 if command -v python3 >/dev/null 2>&1; then
   py_ver="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")')"
   if python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'; then
     ok "python3 ${py_ver} (>= 3.11 required)"
   else
-    fail "python3 ${py_ver} is too old (>= 3.11 required for tomllib)"
+    fail "python3 ${py_ver} is too old (>= 3.11 required for repo tooling)"
   fi
 else
   fail "python3 not found (>= 3.11 required)"

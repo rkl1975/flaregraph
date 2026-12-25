@@ -23,11 +23,12 @@ Tests are organized to mirror `src/` domains so editing any source module points
 | `src/types/` | `tests/config/config-env.test.ts`, `tests/tooling/architecture-layers.test.ts` |
 | `src/vector/` | `tests/vector/vector-client.unit.test.ts`, `tests/vector/vector-client.test.ts`, `tests/config/config-env.test.ts` |
 | `src/workflows/` | `tests/workflows/add-episode-entities.test.ts`, `tests/workflows/add-episode-edges.test.ts`, `tests/workflows/communities-sagas.test.ts`, `tests/workflows/ingest-queue.test.ts`, `tests/workflows/reembed-graph.test.ts`, `tests/workflows/scheduled-communities.test.ts` |
-| `migrations/` | `tests/db/schema.test.ts`, `tests/tooling/invariants.test.ts` |
-| `scripts/` & repo invariants | `tests/tooling/invariants.test.ts`, `tests/tooling/architecture-layers.test.ts`, `tests/tooling/update-deps.unit.test.ts` |
+| `migrations/` | `tests/db/schema.test.ts`, `tests/tooling/invariants.test.ts`, `tests/tooling/python/test_invariants_migrations.py` |
+| `scripts/` (`scripts/lib/` shared Node & Bash libraries) & repo invariants | `tests/tooling/invariants.test.ts`, `tests/tooling/architecture-layers.test.ts`, `tests/tooling/probe-tls-pqc.unit.test.ts`, `tests/tooling/update-deps.unit.test.ts`, `tests/tooling/python/test_invariants_sql_tenant.py`, `tests/tooling/python/test_invariants_wrangler.py`, `tests/tooling/python/test_invariants_github_actions.py`, `tests/tooling/python/test_invariants_migrations.py`, `tests/tooling/python/test_invariants_hygiene_docs.py`, `tests/tooling/python/test_smoke_test.py`, `tests/tooling/python/test_deploy_workflow.py`, `tests/tooling/python/test_heartbeat.py`, `tests/tooling/python/test_check_licenses.py`, `tests/tooling/python/test_verify.py` |
+| `.github/workflows/deploy.yml` | `tests/tooling/python/test_deploy_workflow.py`, `tests/tooling/python/test_invariants_github_actions.py` |
 | `tests/helpers/` | `tests/helpers/fixtures.test.ts` |
 
-Note: Tooling tests live under `tests/tooling/` (not `tests/scripts/`).
+Note: Tooling tests live under `tests/tooling/` (not `tests/scripts/`), and Python stdlib unittest suites live under `tests/tooling/python/` (run via `npm run invariants:test`).
 
 ## Shared Fixtures (`tests/helpers/*`)
 
@@ -58,7 +59,8 @@ Import only from tests running under the `workers` Vitest project:
 ## Running Tests
 
 ```bash
-npm run verify:fast   # Typecheck, Biome lint, types:check, invariants, invariants:test, and test:unit
+npm run verify:fast     # Typecheck, Biome lint, types:check, invariants, invariants:test, and test:unit
+npm run invariants:test # Stdlib Python unittest suites under tests/tooling/python/
 npm run test:unit     # Fast pure-TypeScript Node unit suites (zero Miniflare boot)
 npm run test:workers  # Offline Miniflare Workers/D1 integration suites
 npm run test:related -- src/routes/core.ts  # Run suites covering specific source files

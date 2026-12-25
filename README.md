@@ -139,4 +139,4 @@ For full local and cloud configuration (global `AGENTS.md` / `CLAUDE.md` memory 
 | [`docs/reference/schema.md`](docs/reference/schema.md) | Live D1 SQLite schema (`0001`-`0004`), timestamp representations, composite `(tenant_id, ...)` keys, FTS5 rowid triggers, and active/dropped indexes |
 | [`docs/runbooks/01-setup.md`](docs/runbooks/01-setup.md) | Step-by-step Cloudflare D1, Vectorize, Queues, secrets, and tenant/key provisioning |
 | [`docs/runbooks/03-cloudflare-deploy-and-troubleshooting.md`](docs/runbooks/03-cloudflare-deploy-and-troubleshooting.md) | Account pinning, Vectorize metadata indexes, Zero Trust Access `/health` bypass, log correlation, and `wrangler tail` |
-| [`docs/adr/README.md`](docs/adr/README.md) | Architecture Decision Records (`ADR-0001` through `ADR-0009`) |
+| [`docs/adr/README.md`](docs/adr/README.md) | Architecture Decision Records (`ADR-0001` through `ADR-0010`) |

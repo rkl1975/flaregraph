@@ -12,7 +12,7 @@ npm run lint            # Biome lint & format check (npm run lint:fix to auto-fi
 npm run types           # Regenerate worker-configuration.d.ts (--include-runtime=false)
 npm run types:check     # Verify worker-configuration.d.ts matches wrangler.jsonc
 npm run invariants      # Deterministic repo invariant checks (scripts/lint-invariants.py)
-npm run invariants:test # Stdlib Python unit tests for scripts/* tooling
+npm run invariants:test # Stdlib Python unit tests in tests/tooling/python/
 npm run check:licenses  # SPDX dependency license allowlist audit (package-lock.json)
 npm run test:unit       # Fast pure-TypeScript Node unit suites (zero Miniflare boot)
 npm run test:workers    # Offline Miniflare Workers/D1 integration suites
@@ -45,10 +45,10 @@ npm run deploy:local    # Deploy Worker using gitignored wrangler.local.jsonc
 - `src/vector/`: Shared 768-dim vector constants (`constants.ts`), Vectorize client (`client.ts`), and offline `MockVectorize` (`mock.ts`).
 
 ### `tests/`, `migrations/`, `scripts/`, `docs/`
-- `tests/`: Domain-aligned offline Vitest suite (`ai/`, `config/`, `db/`, `e2e/`, `graph/`, `helpers/`, `mcp/`, `observability/`, `routes/`, `search/`, `security/`, `services/`, `tooling/`, `vector/`, `workflows/`, plus [`tests/README.md`](tests/README.md)) split into Node `unit` and Miniflare `workers` projects.
+- `tests/`: Domain-aligned offline Vitest suite (`ai/`, `config/`, `db/`, `e2e/`, `graph/`, `helpers/`, `mcp/`, `observability/`, `routes/`, `search/`, `security/`, `services/`, `tooling/`, `vector/`, `workflows/`, plus [`tests/README.md`](tests/README.md)) split into Node `unit` and Miniflare `workers` projects, plus `tests/tooling/python/` stdlib Python unittest suites.
 - `migrations/`: Forward-only D1 SQL migrations (`0001_initial.sql` through `0004_query_indexes.sql`) plus raw-byte SHA-256 lockfile `migrations/CHECKSUMS`.
-- `scripts/`: `lint-invariants.py` (`invariants/`), `check-licenses.py`, `verify.mjs`, `tenant-global-allowlist.txt`, `test_*.py` stdlib suites, and `smoke-test.sh`.
-- `docs/`: `architecture-and-design.md`, `client-integration.md` (external MCP/CI setup), `reference/api-and-mcp.md`, `reference/schema.md`, `runbooks/01-setup.md`, `runbooks/03-cloudflare-deploy-and-troubleshooting.md`, and `adr/0001..0009` (immutable accepted ADRs).
+- `scripts/`: `lint-invariants.py` (`invariants/`: `common.py`, `docs_mcp.py`, `migrations.py`, `gh_deploy_guards.py`, `github_actions.py`, `repo_hygiene.py`, `src_patterns.py`, `wrangler_common.py`, `wrangler_local.py`, `wrangler.py`, `sql_tenant/{__init__,lexer,ts_extract,analyzer}.py`), shared `lib/` modules (`deps-planner.mjs`, `node-cli.mjs`, `node-version.mjs`, `tls-probe.mjs`, `http-probe-common.sh`), `check-licenses.py`, `verify.mjs`, `update-deps.mjs`, `probe-tls-pqc.mjs`, `tenant-global-allowlist.txt`, `smoke-test.sh`, and `heartbeat.sh`.
+- `docs/`: `architecture-and-design.md`, `client-integration.md` (external MCP/CI setup), `reference/api-and-mcp.md`, `reference/schema.md`, `runbooks/01-setup.md`, `runbooks/03-cloudflare-deploy-and-troubleshooting.md`, and `adr/0001..0010` (immutable accepted ADRs).
 
 ## Deterministic Invariants (`scripts/lint-invariants.py`)
 
@@ -78,6 +78,6 @@ Run `npm run verify:fast` (or `npm run invariants`) before every commit. The rat
 - System design & sizing: [`docs/architecture-and-design.md`](docs/architecture-and-design.md)
 - REST & 15-tool MCP contract: [`docs/reference/api-and-mcp.md`](docs/reference/api-and-mcp.md)
 - Live D1 schema & indexes: [`docs/reference/schema.md`](docs/reference/schema.md)
-- Architectural decisions: [`docs/adr/README.md`](docs/adr/README.md) (`ADR-0001` through `ADR-0009`; `ADR-0008` and `ADR-0009` amend earlier immutable ADRs)
+- Architectural decisions: [`docs/adr/README.md`](docs/adr/README.md) (`ADR-0001` through `ADR-0010`; `ADR-0008`, `ADR-0009`, and `ADR-0010` amend earlier immutable ADRs)
 - Provisioning & Day-2 ops: [`docs/runbooks/01-setup.md`](docs/runbooks/01-setup.md) and [`docs/runbooks/03-cloudflare-deploy-and-troubleshooting.md`](docs/runbooks/03-cloudflare-deploy-and-troubleshooting.md)
 - External MCP client & GitHub Actions setup (not repo contribution): [`docs/client-integration.md`](docs/client-integration.md)
