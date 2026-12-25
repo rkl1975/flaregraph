@@ -754,7 +754,7 @@ function getServiceLayerRank(modulePath: string): number | null {
     case "src/services/graphiti.ts":
       return 4;
     default:
-      // Focused domain service modules (status, episodes, episode-delete, search, synthesis, admin, dlq, clear, import)
+      // Focused domain service modules (status, episodes, episode-delete, search, edges, synthesis, admin, dlq, clear, reembed, import)
       return 3;
   }
 }
@@ -947,10 +947,12 @@ describe("src/*: architecture layers & acyclic import graph", () => {
     expect(graph.has("src/services/episodes.ts")).toBe(true);
     expect(graph.has("src/services/episode-delete.ts")).toBe(true);
     expect(graph.has("src/services/search.ts")).toBe(true);
+    expect(graph.has("src/services/edges.ts")).toBe(true);
     expect(graph.has("src/services/synthesis.ts")).toBe(true);
     expect(graph.has("src/services/admin.ts")).toBe(true);
     expect(graph.has("src/services/dlq.ts")).toBe(true);
     expect(graph.has("src/services/clear.ts")).toBe(true);
+    expect(graph.has("src/services/reembed.ts")).toBe(true);
     expect(graph.has("src/services/import.ts")).toBe(true);
   });
 

@@ -1,4 +1,4 @@
-import { type Context, Hono } from "hono";
+import type { Hono } from "hono";
 import type { HonoAppEnv } from "../middleware/auth";
 import {
   clearGraphService,
@@ -8,23 +8,20 @@ import {
   listDlqService,
   reembedGraphService,
   replayDlqService,
-  resolveServiceDeps,
   revokeKeyService,
-  type ServiceRuntimeDeps,
 } from "../services/graphiti";
 import {
   BODY_LIMIT_64KB,
   BODY_LIMIT_512KB,
   createJsonBodyLimit,
+  createServiceRouter,
   type DepsFactory,
   extractDestructiveInput,
   getAuthContext,
-  handleRouteError,
   parseBooleanQuery,
   parseOptionalIntQuery,
   readJsonBody,
   readOptionalJsonBody,
-  safeGetLoggerFromDepsFactory,
 } from "./_shared";
 
 export interface AdminRoutesOptions {
@@ -32,19 +29,9 @@ export interface AdminRoutesOptions {
 }
 
 export function createAdminRoutes(options?: AdminRoutesOptions): Hono<HonoAppEnv> {
-  const router = new Hono<HonoAppEnv>();
+  const { router, getDeps } = createServiceRouter(options?.depsFactory);
   const adminBodyLimit = createJsonBodyLimit(BODY_LIMIT_64KB);
   const importBodyLimit = createJsonBodyLimit(BODY_LIMIT_512KB);
-
-  const getDeps = (c: Context<HonoAppEnv>): ServiceRuntimeDeps => {
-    const overrides = options?.depsFactory?.(c.env);
-    return resolveServiceDeps(c.env, overrides);
-  };
-
-  router.onError((err, c) => {
-    const logger = safeGetLoggerFromDepsFactory(options?.depsFactory, c.env);
-    return handleRouteError(c, err, logger);
-  });
 
   router.post("/v1/graph/clear", adminBodyLimit, async (c) => {
     const deps = getDeps(c);
