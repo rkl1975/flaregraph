@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler
+import json
+from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 from _helpers import (
@@ -12,16 +15,24 @@ from _helpers import (
     LocalHttpStubServer,
     clean_probe_env,
     send_json,
+    send_raw,
 )
 
 
 HEARTBEAT_SCRIPT = REPO_ROOT / "scripts" / "heartbeat.sh"
 TEST_KEY = "fg_" + "b" * 16 + "_hb"
+TEST_ACCESS_ID = "cid" + "-hb-1"
+TEST_ACCESS_SECRET = "cs" + "ec-" + "hb-2"
 EPISODE_UUID = "11111111-2222-4333-8444-555555555555"
 
 
 def make_heartbeat_server(
-    *, dlq_pending: int = 0, entities_count: int = 2
+    *,
+    dlq_pending: int = 0,
+    entities_count: int = 2,
+    require_access: bool = False,
+    mcp_mode: str = "json",
+    status_body_override: dict[str, object] | str | None = None,
 ) -> tuple[LocalHttpStubServer, list[str]]:
     deleted_uuids: list[str] = []
 
@@ -29,27 +40,43 @@ def make_heartbeat_server(
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             return
 
+        def _check_access(self) -> bool:
+            if not require_access:
+                return True
+            return (
+                self.headers.get("CF-Access-Client-Id") == TEST_ACCESS_ID
+                and self.headers.get("CF-Access-Client-Secret") == TEST_ACCESS_SECRET
+            )
+
         def do_GET(self) -> None:  # noqa: N802
             if self.path == "/health":
                 send_json(self, 200, {"status": "ok"})
+                return
+            if not self._check_access():
+                send_json(self, 403, {"error": "access_denied"})
                 return
             if self.headers.get("Authorization") != f"Bearer {TEST_KEY}":
                 send_json(self, 401, {"error": "unauthorized"})
                 return
             if self.path == "/v1/status":
-                send_json(
-                    self,
-                    200,
-                    {
-                        "status": "ok",
-                        "counts": {
-                            "episodes": 10,
-                            "entities": 20,
-                            "edges": 30,
-                            "dlq_pending": dlq_pending,
+                if isinstance(status_body_override, str):
+                    send_raw(self, 200, "application/json", status_body_override)
+                elif status_body_override is not None:
+                    send_json(self, 200, status_body_override)
+                else:
+                    send_json(
+                        self,
+                        200,
+                        {
+                            "status": "ok",
+                            "counts": {
+                                "episodes": 10,
+                                "entities": 20,
+                                "edges": 30,
+                                "dlq_pending": dlq_pending,
+                            },
                         },
-                    },
-                )
+                    )
                 return
             if self.path == f"/v1/episodes/{EPISODE_UUID}/entities":
                 entities = [
@@ -64,11 +91,26 @@ def make_heartbeat_server(
             length = int(self.headers.get("Content-Length", "0"))
             if length > 0:
                 _ = self.rfile.read(length)
+            if not self._check_access():
+                send_json(self, 403, {"error": "access_denied"})
+                return
             if self.headers.get("Authorization") != f"Bearer {TEST_KEY}":
                 send_json(self, 401, {"error": "unauthorized"})
                 return
             if self.path == "/mcp":
-                send_json(self, 200, {"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": "get_status"}]}})
+                payload: dict[str, object] = {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {"tools": [{"name": "get_status"}]},
+                }
+                if mcp_mode == "sse_multi":
+                    body = (
+                        "event: endpoint\ndata: /mcp\n\n"
+                        f"event: message\ndata: {json.dumps(payload)}\n\n"
+                    )
+                    send_raw(self, 200, "text/event-stream", body)
+                else:
+                    send_json(self, 200, payload)
                 return
             if self.path == "/v1/episodes":
                 send_json(self, 202, {"episode_uuid": EPISODE_UUID, "status": "queued"})
@@ -79,6 +121,9 @@ def make_heartbeat_server(
             send_json(self, 404, {"error": "not_found"})
 
         def do_DELETE(self) -> None:  # noqa: N802
+            if not self._check_access():
+                send_json(self, 403, {"error": "access_denied"})
+                return
             if self.headers.get("Authorization") != f"Bearer {TEST_KEY}":
                 send_json(self, 401, {"error": "unauthorized"})
                 return
@@ -151,6 +196,82 @@ class HeartbeatScriptTests(unittest.TestCase):
             self.assertNotEqual(res_timeout.returncode, 0)
             self.assertIn("FAIL [4/4]", res_timeout.stderr)
             self.assertEqual(deleted_timeout, [EPISODE_UUID])
+
+    def test_forwards_access_headers_and_handles_sse_mcp(self) -> None:
+        env = self._env()
+        env["SMOKE_CF_ACCESS_CLIENT_ID"] = TEST_ACCESS_ID
+        env["SMOKE_CF_ACCESS_CLIENT_SECRET"] = TEST_ACCESS_SECRET
+        stub, _ = make_heartbeat_server(require_access=True, mcp_mode="sse_multi")
+        with stub:
+            res = subprocess.run(
+                ["bash", str(HEARTBEAT_SCRIPT), "--url", stub.url],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+            self.assertIn("Heartbeat passed (3/3 checks).", res.stdout)
+
+    def test_missing_dlq_pending_defaults_to_zero_and_invalid_fails(self) -> None:
+        env = self._env()
+        stub_missing, _ = make_heartbeat_server(status_body_override={"status": "ok", "counts": {}})
+        with stub_missing:
+            res = subprocess.run(
+                ["bash", str(HEARTBEAT_SCRIPT), "--url", stub_missing.url],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+            self.assertIn("Heartbeat passed (3/3 checks).", res.stdout)
+
+        for label, override in (
+            ("string_dlq", {"status": "ok", "counts": {"dlq_pending": "bad"}}),
+            ("bool_dlq", {"status": "ok", "counts": {"dlq_pending": True}}),
+            ("invalid_json", "{not-json"),
+        ):
+            with self.subTest(case=label):
+                stub_bad, _ = make_heartbeat_server(status_body_override=override)
+                with stub_bad:
+                    res_bad = subprocess.run(
+                        ["bash", str(HEARTBEAT_SCRIPT), "--url", stub_bad.url],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(res_bad.returncode, 0)
+                    self.assertIn("FAIL [2/3]", res_bad.stderr)
+
+    def test_rejects_crlf_and_cleans_tmpdir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for label, extra_env in (
+                ("api_key", {"API_KEY": TEST_KEY + "\r\nX-Evil: 1"}),
+                (
+                    "access_secret",
+                    {
+                        "API_KEY": TEST_KEY,
+                        "SMOKE_CF_ACCESS_CLIENT_ID": TEST_ACCESS_ID,
+                        "SMOKE_CF_ACCESS_CLIENT_SECRET": TEST_ACCESS_SECRET + "\nX-Evil: 1",
+                    },
+                ),
+            ):
+                with self.subTest(case=label):
+                    env = clean_probe_env()
+                    env["TMPDIR"] = tmpdir
+                    env.update(extra_env)
+                    res = subprocess.run(
+                        ["bash", str(HEARTBEAT_SCRIPT), "--url", "http://127.0.0.1:9"],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn("CR or LF", res.stderr)
+                    self.assertEqual(list(Path(tmpdir).iterdir()), [], "trap cleanup EXIT must remove TMP_DIR")
 
 
 if __name__ == "__main__":

@@ -5,7 +5,12 @@ from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler
 import json
+import os
+from pathlib import Path
+import shutil
+import stat
 import subprocess
+import tempfile
 import unittest
 
 from _helpers import (
@@ -18,6 +23,7 @@ from _helpers import (
 
 
 SMOKE_SCRIPT = REPO_ROOT / "scripts" / "smoke-test.sh"
+PROBE_COMMON_LIB = REPO_ROOT / "scripts" / "lib" / "http-probe-common.sh"
 TEST_SMOKE_KEY = "fg_" + "a" * 16 + "_smoke"
 TEST_ACCESS_ID = "cid" + "-123"
 TEST_ACCESS_SECRET = "cs" + "ec-" + "456"
@@ -291,6 +297,270 @@ class SmokeScriptTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(res_bad.returncode, 2)
+
+    def test_write_curl_header_rejects_crlf_before_writing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "headers.curl"
+            for label, payload in (
+                ("cr", "X-Test: a\rb"),
+                ("lf", "X-Test: a\nb"),
+                ("crlf", "X-Test: a\r\nurl = http://evil.invalid"),
+            ):
+                with self.subTest(case=label):
+                    res = subprocess.run(
+                        [
+                            "bash",
+                            "-c",
+                            'source "$1"; write_curl_header "$2" "$3"',
+                            "_",
+                            str(PROBE_COMMON_LIB),
+                            str(cfg),
+                            payload,
+                        ],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn("CR or LF", res.stderr)
+                    self.assertFalse(cfg.exists(), f"{label} should not create/write config file")
+
+            # Existing file contents remain untouched when rejected
+            cfg.write_text('header = "X-Existing: 1"\n', encoding="utf-8")
+            res_existing = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    'source "$1"; write_curl_header "$2" "$3"',
+                    "_",
+                    str(PROBE_COMMON_LIB),
+                    str(cfg),
+                    "X-Bad: val\nheader = \"X-Injected: 1\"",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(res_existing.returncode, 0)
+            self.assertEqual(cfg.read_text(encoding="utf-8"), 'header = "X-Existing: 1"\n')
+
+            # Valid header escapes backslashes and double quotes
+            escaped_cfg = Path(tmp) / "escaped.curl"
+            res_ok = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    'source "$1"; write_curl_header "$2" "$3"',
+                    "_",
+                    str(PROBE_COMMON_LIB),
+                    str(escaped_cfg),
+                    'X-Test: a\\b"c',
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+            self.assertEqual(
+                escaped_cfg.read_text(encoding="utf-8"),
+                'header = "X-Test: a\\\\b\\"c"\n',
+            )
+
+    def test_init_probe_curl_configs_preserves_trap_and_permissions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            work_tmp = Path(tmp) / "owned"
+            work_tmp.mkdir()
+            access_cfg = work_tmp / "access.curl"
+            auth_cfg = work_tmp / "auth.curl"
+            marker = Path(tmp) / "trap_ran"
+            env = clean_probe_env()
+            env["TMPDIR"] = str(work_tmp)
+
+            # Valid call leaves existing EXIT trap intact and creates 0600 files without extra dirs
+            res = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    'source "$1"; trap \'echo ran > "$5"\' EXIT; '
+                    'init_probe_curl_configs "$2" "$3" "$4" "$6" "$7"',
+                    "_",
+                    str(PROBE_COMMON_LIB),
+                    str(access_cfg),
+                    str(auth_cfg),
+                    TEST_SMOKE_KEY,
+                    str(marker),
+                    TEST_ACCESS_ID,
+                    TEST_ACCESS_SECRET,
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertTrue(marker.exists(), "caller EXIT trap must remain intact")
+            self.assertEqual(sorted(p.name for p in work_tmp.iterdir()), ["access.curl", "auth.curl"])
+            self.assertEqual(stat.S_IMODE(access_cfg.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(auth_cfg.stat().st_mode), 0o600)
+
+            # Rejects CR/LF in api_key or access credentials before writing config files
+            for label, key, cid, csec in (
+                ("api_key_lf", TEST_SMOKE_KEY + "\nextra", "", ""),
+                ("access_id_cr", TEST_SMOKE_KEY, TEST_ACCESS_ID + "\rextra", TEST_ACCESS_SECRET),
+                ("access_secret_crlf", TEST_SMOKE_KEY, TEST_ACCESS_ID, TEST_ACCESS_SECRET + "\r\nextra"),
+            ):
+                with self.subTest(case=label):
+                    a_cfg = work_tmp / f"{label}_access.curl"
+                    k_cfg = work_tmp / f"{label}_auth.curl"
+                    res_bad = subprocess.run(
+                        [
+                            "bash",
+                            "-c",
+                            'source "$1"; init_probe_curl_configs "$2" "$3" "$4" "$5" "$6"',
+                            "_",
+                            str(PROBE_COMMON_LIB),
+                            str(a_cfg),
+                            str(k_cfg),
+                            key,
+                            cid,
+                            csec,
+                        ],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(res_bad.returncode, 0)
+                    self.assertFalse(a_cfg.exists())
+                    self.assertFalse(k_cfg.exists())
+
+    def test_validate_worker_url_rules(self) -> None:
+        cases = (
+            ("https://example.workers.dev", "0", 0),
+            ("http://localhost:8787", "0", 0),
+            ("http://127.0.0.1:8787", "0", 0),
+            ("http://[::1]:8787", "0", 0),
+            ("http://example.workers.dev", "0", 2),
+            ("http://example.workers.dev", "1", 0),
+            ("ftp://example.workers.dev", "0", 2),
+            ("", "0", 2),
+        )
+        for url, allow_insecure, expected_rc in cases:
+            with self.subTest(url=url, allow_insecure=allow_insecure):
+                res = subprocess.run(
+                    [
+                        "bash",
+                        "-c",
+                        'source "$1"; validate_worker_url "$2" "$3"',
+                        "_",
+                        str(PROBE_COMMON_LIB),
+                        url,
+                        allow_insecure,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, expected_rc, res.stderr)
+
+    def test_smoke_rejects_crlf_and_cleans_tmpdir(self) -> None:
+        stub, requests_seen = make_smoke_server(require_access=False)
+        with stub, tempfile.TemporaryDirectory() as tmpdir:
+            for label, extra_env in (
+                ("api_key", {"API_KEY": TEST_SMOKE_KEY + "\r\nX-Evil: 1"}),
+                (
+                    "access_id",
+                    {
+                        "API_KEY": TEST_SMOKE_KEY,
+                        "SMOKE_CF_ACCESS_CLIENT_ID": TEST_ACCESS_ID + "\nX-Evil: 1",
+                        "SMOKE_CF_ACCESS_CLIENT_SECRET": TEST_ACCESS_SECRET,
+                    },
+                ),
+            ):
+                with self.subTest(case=label):
+                    env = clean_probe_env()
+                    env["TMPDIR"] = tmpdir
+                    env.update(extra_env)
+                    res = subprocess.run(
+                        ["bash", str(SMOKE_SCRIPT), "--url", stub.url],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn("CR or LF", res.stderr)
+                    self.assertEqual(requests_seen, [], "must fail closed before sending HTTP probes")
+                    self.assertEqual(list(Path(tmpdir).iterdir()), [], "trap cleanup EXIT must remove TMP_DIR")
+
+    def test_passes_without_python3_in_path(self) -> None:
+        required_bins = ("bash", "curl", "grep", "tr", "chmod", "mktemp", "rm", "dirname")
+        with tempfile.TemporaryDirectory() as fake_bin:
+            for tool in required_bins:
+                resolved = shutil.which(tool)
+                self.assertIsNotNone(resolved, f"expected {tool} in host PATH")
+                assert resolved is not None
+                os.symlink(resolved, Path(fake_bin) / tool)
+
+            for mode in ("json", "sse_multi"):
+                with self.subTest(mode=mode):
+                    env = clean_probe_env()
+                    env.pop("BASH_ENV", None)
+                    env.pop("ENV", None)
+                    env["API_KEY"] = TEST_SMOKE_KEY
+                    env["PATH"] = fake_bin
+                    stub, _ = make_smoke_server(mcp_mode=mode, dlq_pending=4)
+                    with stub:
+                        res = subprocess.run(
+                            [str(Path(fake_bin) / "bash"), str(SMOKE_SCRIPT), "--url", stub.url],
+                            env=env,
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                        self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+                        self.assertIn("6/6 checks", res.stdout)
+                        self.assertIn("dlq_pending=unknown", res.stdout)
+
+            # Fallback checkers still reject invalid health/MCP payloads without python3
+            bad_health = Path(fake_bin) / "bad_health.json"
+            bad_health.write_text('{"status":"degraded"}', encoding="utf-8")
+            bad_mcp = Path(fake_bin) / "bad_mcp.json"
+            bad_mcp.write_text('{"jsonrpc":"2.0","id":1,"result":{}}', encoding="utf-8")
+            fallback_env = clean_probe_env()
+            fallback_env.pop("BASH_ENV", None)
+            fallback_env.pop("ENV", None)
+            fallback_env["PATH"] = fake_bin
+            res_health = subprocess.run(
+                [
+                    str(Path(fake_bin) / "bash"),
+                    "-c",
+                    'source "$1"; check_health_json "$2"',
+                    "_",
+                    str(PROBE_COMMON_LIB),
+                    str(bad_health),
+                ],
+                env=fallback_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(res_health.returncode, 0)
+            res_mcp = subprocess.run(
+                [
+                    str(Path(fake_bin) / "bash"),
+                    "-c",
+                    'source "$1"; check_mcp_tools_json "$2"',
+                    "_",
+                    str(PROBE_COMMON_LIB),
+                    str(bad_mcp),
+                ],
+                env=fallback_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(res_mcp.returncode, 0)
 
 
 if __name__ == "__main__":

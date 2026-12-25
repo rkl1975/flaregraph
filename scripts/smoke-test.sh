@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/http-probe-common.sh
+source "${SCRIPT_DIR}/lib/http-probe-common.sh"
+
 usage() {
   cat <<'EOF'
 Usage: smoke-test.sh [options] [WORKER_URL] [API_KEY]
@@ -127,45 +131,15 @@ done
 
 WORKER_URL="${WORKER_URL%/}"
 
-if [[ -z "$WORKER_URL" ]]; then
-  echo "ERROR: WORKER_URL is required (via --url, positional \$1, or WORKER_URL env var)." >&2
-  exit 2
-fi
-
-if [[ ! "$WORKER_URL" =~ ^https?:// ]]; then
-  echo "ERROR: WORKER_URL must start with http:// or https:// (got: ${WORKER_URL})." >&2
-  exit 2
-fi
-
-if [[ "$WORKER_URL" =~ ^http:// ]] \
-  && [[ ! "$WORKER_URL" =~ ^http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/|$) ]] \
-  && [[ "${ALLOW_INSECURE_HTTP:-0}" != "1" ]]; then
-  echo "ERROR: Refusing to send credentials over plaintext http:// to non-localhost URL (set ALLOW_INSECURE_HTTP=1 to override)." >&2
-  exit 2
-fi
-
-if [[ -z "$API_KEY" ]]; then
-  echo "ERROR: API_KEY is required (via --api-key, positional \$2, or API_KEY env var)." >&2
-  exit 2
-fi
-
-case "$API_KEY" in
-  fg_*) ;;
-  *)
-    echo "ERROR: API_KEY must start with 'fg_' (refusing non-fg_ / BOOTSTRAP_ADMIN_TOKEN key)." >&2
-    exit 2
-    ;;
-esac
+validate_worker_url "$WORKER_URL" "${ALLOW_INSECURE_HTTP:-0}" || exit $?
+validate_fg_api_key "$API_KEY" || exit $?
 
 if [[ -n "$MAX_DLQ" ]] && [[ ! "$MAX_DLQ" =~ ^[0-9]+$ ]]; then
   echo "ERROR: MAX_DLQ/--max-dlq must be a non-negative integer (got: ${MAX_DLQ})." >&2
   exit 2
 fi
 
-if [[ -n "$CF_ACCESS_CLIENT_ID" && -z "$CF_ACCESS_CLIENT_SECRET" ]] || [[ -z "$CF_ACCESS_CLIENT_ID" && -n "$CF_ACCESS_CLIENT_SECRET" ]]; then
-  echo "ERROR: CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must both be set together." >&2
-  exit 2
-fi
+validate_cf_access_pair "$CF_ACCESS_CLIENT_ID" "$CF_ACCESS_CLIENT_SECRET" || exit $?
 
 if ! command -v curl >/dev/null 2>&1; then
   echo "ERROR: curl is required but was not found in PATH." >&2
@@ -179,28 +153,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-write_curl_header() {
-  local file="$1"
-  local header="$2"
-  local escaped="${header//\\/\\\\}"
-  escaped="${escaped//\"/\\\"}"
-  printf 'header = "%s"\n' "$escaped" >> "$file"
-}
-
 ACCESS_CONFIG="${TMP_DIR}/access.curl"
 AUTH_CONFIG="${TMP_DIR}/auth.curl"
-(
-  umask 077
-  : > "$ACCESS_CONFIG"
-  : > "$AUTH_CONFIG"
-)
-chmod 600 "$ACCESS_CONFIG" "$AUTH_CONFIG"
-
-if [[ -n "$CF_ACCESS_CLIENT_ID" && -n "$CF_ACCESS_CLIENT_SECRET" ]]; then
-  write_curl_header "$ACCESS_CONFIG" "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}"
-  write_curl_header "$ACCESS_CONFIG" "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}"
-fi
-write_curl_header "$AUTH_CONFIG" "Authorization: Bearer ${API_KEY}"
+init_probe_curl_configs "$ACCESS_CONFIG" "$AUTH_CONFIG" "$API_KEY" "$CF_ACCESS_CLIENT_ID" "$CF_ACCESS_CLIENT_SECRET" || exit $?
 
 url_encode() {
   local raw="$1"
@@ -219,60 +174,6 @@ if [[ -n "$TENANT_ID" ]]; then
   ENCODED_TENANT_ID="$(url_encode "$TENANT_ID")"
   STATUS_PATH="/v1/status?tenant_id=${ENCODED_TENANT_ID}"
 fi
-
-check_health_json() {
-  local body_file="$1"
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$body_file" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], "r", encoding="utf-8") as fh:
-    data = json.load(fh)
-
-if not isinstance(data, dict) or data.get("status") != "ok":
-    sys.exit(1)
-PY
-  else
-    grep -Fq '"status":"ok"' < <(tr -d '[:space:]' < "$body_file")
-  fi
-}
-
-check_mcp_tools_json() {
-  local body_file="$1"
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$body_file" <<'PY'
-import json
-import sys
-
-raw = open(sys.argv[1], "r", encoding="utf-8").read().replace("\r\n", "\n").strip()
-candidates = []
-if raw.startswith("event:") or "\ndata:" in raw or raw.startswith("data:"):
-    for block in raw.split("\n\n"):
-        data_lines = [line[5:].strip() for line in block.splitlines() if line.startswith("data:")]
-        if data_lines:
-            candidates.append("\n".join(data_lines).strip())
-            candidates.extend([dl for dl in data_lines if dl])
-else:
-    candidates.append(raw)
-
-for payload in candidates:
-    if not payload:
-        continue
-    try:
-        data = json.loads(payload)
-    except json.JSONDecodeError:
-        continue
-    tools = data.get("result", {}).get("tools") if isinstance(data, dict) else None
-    if isinstance(tools, list) and len(tools) > 0:
-        sys.exit(0)
-
-sys.exit(1)
-PY
-  else
-    grep -Fq '"tools"' "$body_file"
-  fi
-}
 
 failures=0
 total_checks=6
@@ -309,33 +210,16 @@ else
   failures=$((failures + 1))
 fi
 
-extract_dlq_pending() {
-  local body_file="$1"
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$body_file" <<'PY'
-import json
-import sys
-
-try:
-    with open(sys.argv[1], "r", encoding="utf-8") as fh:
-        data = json.load(fh)
-except Exception:
-    sys.exit(0)
-
-counts = data.get("counts") if isinstance(data, dict) else None
-val = counts.get("dlq_pending") if isinstance(counts, dict) else None
-if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
-    print(val)
-PY
-  fi
-}
-
 # 3. Authenticated GET /v1/status -> 200 (+ DLQ backlog visibility)
 auth_body="${TMP_DIR}/auth_status.body"
 auth_code=""
 if auth_code="$(curl -sS --max-time 15 -o "$auth_body" -w "%{http_code}" -H "Accept: application/json" -K "$ACCESS_CONFIG" -K "$AUTH_CONFIG" "${WORKER_URL}${STATUS_PATH}")"; then
   if [[ "$auth_code" == "200" ]]; then
-    dlq_pending="$(extract_dlq_pending "$auth_body")"
+    status_counts="$(extract_status_counts "$auth_body" || true)"
+    dlq_pending=""
+    if [[ "$status_counts" =~ (^|[[:space:]])dlq_pending=([0-9]+)$ ]]; then
+      dlq_pending="${BASH_REMATCH[2]}"
+    fi
     if [[ -n "$dlq_pending" ]] && [[ -n "$MAX_DLQ" ]] && [[ "$dlq_pending" -gt "$MAX_DLQ" ]]; then
       echo "FAIL [3/${total_checks}]: Authenticated GET ${STATUS_PATH} reported dlq_pending=${dlq_pending} (exceeds --max-dlq ${MAX_DLQ})" >&2
       failures=$((failures + 1))
