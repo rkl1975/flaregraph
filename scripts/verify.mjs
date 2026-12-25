@@ -3,11 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { runNpm } from "./lib/node-cli.mjs";
-import { isSupportedNodeVersion } from "./lib/node-version.mjs";
+import { isSupportedNodeVersion, MIN_NODE_VERSION } from "./lib/node-version.mjs";
 
 if (!isSupportedNodeVersion(process.versions.node)) {
   process.stderr.write(
-    `Node.js ${process.versions.node} is too old (>= 24.19.0 required for OpenSSL 3.5+ hybrid PQC TLSGroup introspection).\n`,
+    `Node.js ${process.versions.node} is too old (>= ${MIN_NODE_VERSION.join(".")} required for OpenSSL 3.5+ hybrid PQC TLSGroup introspection).\n`,
   );
   process.exit(1);
 }

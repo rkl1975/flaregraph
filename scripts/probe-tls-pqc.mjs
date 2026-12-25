@@ -2,7 +2,7 @@
 import path from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
-import { isSupportedNodeVersion } from "./lib/node-version.mjs";
+import { isSupportedNodeVersion, MIN_NODE_VERSION } from "./lib/node-version.mjs";
 import { DEFAULT_EXPECTED_TLS_GROUP, parseCliArgs, probeTlsPqc } from "./lib/tls-probe.mjs";
 
 function printUsage() {
@@ -30,7 +30,7 @@ async function main() {
 
   if (!isSupportedNodeVersion(process.versions.node)) {
     process.stderr.write(
-      `FAIL: Node.js ${process.versions.node} is too old (>= 24.19.0 required for OpenSSL 3.5+ hybrid PQC TLSGroup introspection)\n`,
+      `FAIL: Node.js ${process.versions.node} is too old (>= ${MIN_NODE_VERSION.join(".")} required for OpenSSL 3.5+ hybrid PQC TLSGroup introspection)\n`,
     );
     process.exitCode = 1;
     return;
