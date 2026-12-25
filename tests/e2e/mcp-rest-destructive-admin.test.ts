@@ -2,7 +2,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { ExtractStructuredParams } from "../../src/ai/extraction";
 import type { AIProviderBundle } from "../../src/ai/provider";
 import { toVectorId } from "../../src/vector/client";
-import { runAddEpisodePipeline } from "../../src/workflows/add-episode";
+import { runAddEpisodePipeline } from "../../src/workflows/add-episode-pipeline";
 import { createTestHarness, type TestHarness } from "../helpers/app";
 import {
   DEFAULT_TEST_NOW_ISO,
