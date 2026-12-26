@@ -52,7 +52,6 @@ export interface ResolvedEntityDraft {
   updatedAt: string;
   created: boolean;
   needsEmbed: boolean;
-  existing: EntityRecord | null;
 }
 
 export function assertNonEmptyTrimmedString(value: unknown, field: string): string {
@@ -230,7 +229,6 @@ export async function buildEntityDraft(
     updatedAt: nowIso,
     created: existing === null,
     needsEmbed,
-    existing,
   };
 }
 

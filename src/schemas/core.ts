@@ -41,12 +41,10 @@ export const AddMemorySchema = z
       path: ["episode_body"],
     },
   );
-export type AddMemoryInput = z.infer<typeof AddMemorySchema>;
 
 export const AddMemoryBatchSchema = z.object({
   episodes: z.array(AddMemorySchema).min(1).max(MAX_BATCH_EPISODES),
 });
-export type AddMemoryBatchInput = z.infer<typeof AddMemoryBatchSchema>;
 
 export const SearchFactsSchema = z.object({
   tenant_id: TenantIdSchema.optional(),
@@ -63,7 +61,6 @@ export const SearchFactsSchema = z.object({
   mmr: z.boolean().optional(),
   mmr_lambda: z.number().min(0).max(1).optional(),
 });
-export type SearchFactsInput = z.infer<typeof SearchFactsSchema>;
 
 export const SearchNodesSchema = z.object({
   tenant_id: TenantIdSchema.optional(),
@@ -78,7 +75,6 @@ export const SearchNodesSchema = z.object({
   mmr: z.boolean().optional(),
   mmr_lambda: z.number().min(0).max(1).optional(),
 });
-export type SearchNodesInput = z.infer<typeof SearchNodesSchema>;
 
 export const TripletEntitySchema = z.object({
   uuid: RecordIdSchema.optional(),
@@ -87,7 +83,6 @@ export const TripletEntitySchema = z.object({
   summary: z.string().max(8192).optional(),
   attributes: BoundedJsonAttributesSchema.nullable().optional(),
 });
-export type TripletEntitySchemaInput = z.infer<typeof TripletEntitySchema>;
 
 export const TripletEdgeSchema = z.object({
   uuid: RecordIdSchema.optional(),
@@ -98,7 +93,6 @@ export const TripletEdgeSchema = z.object({
   expired_at: CanonicalIsoTimestampSchema.nullable().optional(),
   attributes: BoundedJsonAttributesSchema.nullable().optional(),
 });
-export type TripletEdgeSchemaInput = z.infer<typeof TripletEdgeSchema>;
 
 export const AddTripletSchema = z.object({
   tenant_id: TenantIdSchema.optional(),
@@ -107,26 +101,22 @@ export const AddTripletSchema = z.object({
   target_entity: TripletEntitySchema,
   edge: TripletEdgeSchema,
 });
-export type AddTripletSchemaInput = z.infer<typeof AddTripletSchema>;
 
 export const GetEpisodesSchema = z.object({
   tenant_id: TenantIdSchema.optional(),
   group_id: GroupIdSchema.optional(),
   last_n: z.number().int().min(1).max(MAX_SEARCH_LIMIT).default(10),
 });
-export type GetEpisodesInput = z.infer<typeof GetEpisodesSchema>;
 
 export const GetEpisodeEntitiesSchema = z.object({
   tenant_id: TenantIdSchema.optional(),
   uuid: RecordIdSchema,
 });
-export type GetEpisodeEntitiesInput = z.infer<typeof GetEpisodeEntitiesSchema>;
 
 export const GetEdgeSchema = z.object({
   tenant_id: TenantIdSchema.optional(),
   uuid: RecordIdSchema,
 });
-export type GetEdgeInput = z.infer<typeof GetEdgeSchema>;
 
 export const DeleteEpisodeSchema = z.object({
   uuid: RecordIdSchema,
@@ -149,9 +139,7 @@ export const RegisterGroupSchema = z.object({
   group_id: GroupIdSchema,
   description: z.string().trim().max(512).optional(),
 });
-export type RegisterGroupInput = z.infer<typeof RegisterGroupSchema>;
 
 export const ListGroupsSchema = z.object({
   tenant_id: TenantIdSchema.optional(),
 });
-export type ListGroupsInput = z.infer<typeof ListGroupsSchema>;

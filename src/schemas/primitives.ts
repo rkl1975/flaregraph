@@ -69,7 +69,6 @@ export const GroupIdSchema = z
     message: `group_id must not exceed ${MAX_IDENTIFIER_UTF8_BYTES} UTF-8 bytes`,
   });
 export const EpisodeSourceSchema = z.enum(["text", "json", "message"]);
-export type EpisodeSource = z.infer<typeof EpisodeSourceSchema>;
 export const NonEmptyStringSchema = z.string().trim().min(1);
 export const RecordIdSchema = z.string().trim().min(1).max(128);
 

@@ -152,17 +152,11 @@ async function resolveVectorIds(
   // Prefix hashed non-canonical IDs with "h" (52 bytes <= 64) so they never share
   // the canonical 32-hex UUID namespace (SEC-002).
   const currentId = formatVectorId(tenantHash16, kind, `h${hashed32}`);
-  const legacySet = new Set<string>();
-  const oldHashedId = formatVectorId(tenantHash16, kind, hashed32);
-  if (oldHashedId !== currentId) {
-    legacySet.add(oldHashedId);
-  }
+  // Legacy IDs never equal currentId because only current IDs carry the "h" prefix.
+  const legacySet = new Set([formatVectorId(tenantHash16, kind, hashed32)]);
   const strippedLower = uuid.replaceAll("-", "").toLowerCase();
   if (COMPACT_UUID_PATTERN.test(strippedLower)) {
-    const legacyCompactId = formatVectorId(tenantHash16, kind, strippedLower);
-    if (legacyCompactId !== currentId) {
-      legacySet.add(legacyCompactId);
-    }
+    legacySet.add(formatVectorId(tenantHash16, kind, strippedLower));
   }
   return {
     currentId,

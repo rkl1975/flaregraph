@@ -129,7 +129,6 @@ export interface ConfirmTokenGateOptions {
   params: Record<string, unknown>;
   dryRun?: boolean;
   confirmToken?: string;
-  secret?: string;
   nowMs?: number;
   getImpact: () => Record<string, unknown> | Promise<Record<string, unknown>>;
 }
@@ -137,7 +136,7 @@ export interface ConfirmTokenGateOptions {
 export async function runConfirmTokenGate(
   options: ConfirmTokenGateOptions,
 ): Promise<IssueConfirmTokenResult | null> {
-  const secret = options.secret ?? options.deps.env.CONFIRM_TOKEN_SECRET;
+  const secret = options.deps.env.CONFIRM_TOKEN_SECRET;
   if (options.dryRun === true) {
     const impact = await options.getImpact();
     return issueConfirmToken({
