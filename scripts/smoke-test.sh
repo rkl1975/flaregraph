@@ -40,6 +40,20 @@ REQUIRE_ACCESS=0
 CF_ACCESS_CLIENT_ID="${SMOKE_CF_ACCESS_CLIENT_ID:-${CF_ACCESS_CLIENT_ID:-}}"
 CF_ACCESS_CLIENT_SECRET="${SMOKE_CF_ACCESS_CLIENT_SECRET:-${CF_ACCESS_CLIENT_SECRET:-}}"
 
+set_positional() {
+  local val="$1"
+  if [[ $pos_idx -eq 0 ]]; then
+    WORKER_URL="$val"
+  elif [[ $pos_idx -eq 1 ]]; then
+    API_KEY="$val"
+  else
+    echo "ERROR: Unexpected positional argument: $val" >&2
+    usage >&2
+    exit 2
+  fi
+  pos_idx=$((pos_idx + 1))
+}
+
 pos_idx=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -102,16 +116,7 @@ while [[ $# -gt 0 ]]; do
     --)
       shift
       while [[ $# -gt 0 ]]; do
-        if [[ $pos_idx -eq 0 ]]; then
-          WORKER_URL="$1"
-        elif [[ $pos_idx -eq 1 ]]; then
-          API_KEY="$1"
-        else
-          echo "ERROR: Unexpected positional argument: $1" >&2
-          usage >&2
-          exit 2
-        fi
-        pos_idx=$((pos_idx + 1))
+        set_positional "$1"
         shift
       done
       ;;
@@ -121,16 +126,7 @@ while [[ $# -gt 0 ]]; do
       exit 2
       ;;
     *)
-      if [[ $pos_idx -eq 0 ]]; then
-        WORKER_URL="$1"
-      elif [[ $pos_idx -eq 1 ]]; then
-        API_KEY="$1"
-      else
-        echo "ERROR: Unexpected positional argument: $1" >&2
-        usage >&2
-        exit 2
-      fi
-      pos_idx=$((pos_idx + 1))
+      set_positional "$1"
       shift
       ;;
   esac
@@ -233,10 +229,7 @@ auth_code=""
 if auth_code="$(curl -sS --max-time 15 -o "$auth_body" -w "%{http_code}" -H "Accept: application/json" -K "$ACCESS_CONFIG" -K "$AUTH_CONFIG" "${WORKER_URL}${STATUS_PATH}")"; then
   if [[ "$auth_code" == "200" ]]; then
     if status_counts="$(extract_status_counts "$auth_body")"; then
-      dlq_pending=""
-      if [[ "$status_counts" =~ (^|[[:space:]])dlq_pending=([^[:space:]]+)$ ]]; then
-        dlq_pending="${BASH_REMATCH[2]}"
-      fi
+      dlq_pending="$(parse_dlq_pending "$status_counts")"
       if [[ "$dlq_pending" == "invalid" ]] || [[ -z "$dlq_pending" ]]; then
         echo "FAIL [3/${total_checks}]: Authenticated GET ${STATUS_PATH} reported invalid dlq_pending (${status_counts})" >&2
         failures=$((failures + 1))
