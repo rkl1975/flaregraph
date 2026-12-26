@@ -71,13 +71,10 @@ export async function addTripletService(
 export async function getEdgeService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  uuidOrInput: unknown,
+  input: unknown,
 ): Promise<EdgeRecord> {
   requireScope(auth, "read");
-  const parsed =
-    typeof uuidOrInput === "string"
-      ? parseInput(GetEdgeSchema, { uuid: uuidOrInput })
-      : parseInput(GetEdgeSchema, uuidOrInput);
+  const parsed = parseInput(GetEdgeSchema, input);
 
   const edge = await getEdgeWithGroupCheck(deps.db, auth, parsed.uuid, parsed.tenant_id);
   if (!edge) {

@@ -335,13 +335,10 @@ export interface GetEpisodeEntitiesResult {
 export async function getEpisodeEntitiesService(
   deps: ServiceRuntimeDeps,
   auth: AuthContext,
-  uuidOrInput: unknown,
+  input: unknown,
 ): Promise<GetEpisodeEntitiesResult> {
   requireScope(auth, "read");
-  const parsed =
-    typeof uuidOrInput === "string"
-      ? parseInput(GetEpisodeEntitiesSchema, { uuid: uuidOrInput })
-      : parseInput(GetEpisodeEntitiesSchema, uuidOrInput);
+  const parsed = parseInput(GetEpisodeEntitiesSchema, input);
 
   const episode = await getEpisodeWithGroupCheck(deps.db, auth, parsed.uuid, parsed.tenant_id);
   if (!episode) {

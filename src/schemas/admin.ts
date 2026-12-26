@@ -24,7 +24,6 @@ export const CreateTenantSchema = z.object({
   embedding_provider: EmbeddingProviderSchema.nullable().optional(),
   decision_provider: DecisionProviderSchema.nullable().optional(),
 });
-export type CreateTenantSchemaInput = z.infer<typeof CreateTenantSchema>;
 
 export const CreateKeySchema = z.strictObject({
   tenant_id: TenantIdSchema.optional(),
@@ -33,7 +32,6 @@ export const CreateKeySchema = z.strictObject({
   allowed_group_ids: z.array(GroupIdSchema).max(MAX_KEY_ALLOWED_GROUPS).nullable().optional(),
   expires_at: z.number().int().positive().nullable().optional(),
 });
-export type CreateKeySchemaInput = z.infer<typeof CreateKeySchema>;
 
 export const RevokeKeySchema = z.object({
   id: RecordIdSchema.optional(),
@@ -49,13 +47,11 @@ export const ListDlqSchema = z.object({
   include_replayed: z.boolean().optional(),
   limit: z.number().int().min(1).max(MAX_DLQ_LIMIT).default(50),
 });
-export type ListDlqInput = z.infer<typeof ListDlqSchema>;
 
 export const ReplayDlqSchema = z.object({
   id: RecordIdSchema,
   tenant_id: TenantIdSchema.optional(),
 });
-export type ReplayDlqInput = z.infer<typeof ReplayDlqSchema>;
 
 export const ImportEpisodeRecordSchema = z.object({
   uuid: RecordIdSchema,
@@ -70,7 +66,6 @@ export const ImportEpisodeRecordSchema = z.object({
   saga_previous_episode_uuid: z.string().nullable().optional(),
   created_at: CanonicalIsoTimestampSchema.optional(),
 });
-export type ImportEpisodeRecord = z.infer<typeof ImportEpisodeRecordSchema>;
 
 export const ImportEntityRecordSchema = z.object({
   uuid: RecordIdSchema,
@@ -84,7 +79,6 @@ export const ImportEntityRecordSchema = z.object({
   created_at: CanonicalIsoTimestampSchema.optional(),
   updated_at: CanonicalIsoTimestampSchema.optional(),
 });
-export type ImportEntityRecord = z.infer<typeof ImportEntityRecordSchema>;
 
 export const ImportEpisodeEntityRecordSchema = z.object({
   group_id: GroupIdSchema.default("main"),
@@ -92,7 +86,6 @@ export const ImportEpisodeEntityRecordSchema = z.object({
   entity_uuid: RecordIdSchema,
   created_at: CanonicalIsoTimestampSchema.optional(),
 });
-export type ImportEpisodeEntityRecord = z.infer<typeof ImportEpisodeEntityRecordSchema>;
 
 export const ImportEdgeRecordSchema = z.object({
   uuid: RecordIdSchema,
@@ -109,7 +102,6 @@ export const ImportEdgeRecordSchema = z.object({
   expired_at: CanonicalIsoTimestampSchema.nullable().optional(),
   attributes: BoundedJsonAttributesSchema.nullable().optional(),
 });
-export type ImportEdgeRecord = z.infer<typeof ImportEdgeRecordSchema>;
 
 export const ImportRecordsSchema = z
   .object({

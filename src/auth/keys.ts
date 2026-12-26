@@ -12,7 +12,6 @@ import { type AuthContext, AuthError } from "./types";
 
 export interface GeneratedApiKey {
   keyId: string;
-  secret: string;
   rawKey: string;
   keyHash: string;
 }
@@ -33,7 +32,7 @@ export async function generateApiKey(pepper: string | undefined): Promise<Genera
 
   const rawKey = `fg_${keyId}_${secret}`;
   const keyHash = await hmacSha256Hex(pepper, rawKey);
-  return { keyId, secret, rawKey, keyHash };
+  return { keyId, rawKey, keyHash };
 }
 
 export async function verifyApiKey(
