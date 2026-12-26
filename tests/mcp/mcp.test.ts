@@ -388,8 +388,20 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
       vector_capacity_warning: boolean;
     }>(harness, adminKey, "get_status", {});
     expect(adminStatus.raw.isError).toBeUndefined();
-    expect(adminStatus.data.vector_count).toBe(3);
+    expect(adminStatus.data.vector_count).toBeUndefined();
     expect(adminStatus.data.vector_capacity_warning).toBe(false);
+
+    const bootstrapToken = harness.env.BOOTSTRAP_ADMIN_TOKEN;
+    if (!bootstrapToken) {
+      throw new Error("Expected BOOTSTRAP_ADMIN_TOKEN in test harness");
+    }
+    const bootstrapStatus = await callMcpTool<{
+      vector_count?: number;
+      vector_capacity_warning: boolean;
+    }>(harness, bootstrapToken, "get_status", { tenant_id: "tenant-alpha" });
+    expect(bootstrapStatus.raw.isError).toBeUndefined();
+    expect(bootstrapStatus.data.vector_count).toBe(3);
+    expect(bootstrapStatus.data.vector_capacity_warning).toBe(false);
   });
 
   it("executes add_memory, get_episodes, get_episode_entities, build_communities, and summarize_saga", async () => {

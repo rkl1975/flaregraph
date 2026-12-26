@@ -18,6 +18,9 @@ cleanup() {
     rm -rf "$GITLEAKS_TMP_DIR"
   fi
 }
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 trap cleanup EXIT
 
 usage() {
@@ -103,7 +106,7 @@ install_gitleaks() {
   archive="${GITLEAKS_TMP_DIR}/${asset}"
 
   echo "Downloading pinned gitleaks v${GITLEAKS_VERSION} (${asset})..."
-  curl -fsSL --proto '=https' --tlsv1.2 -o "$archive" "$url"
+  curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 -o "$archive" "$url"
 
   actual_sha="$(sha256_file "$archive")"
   if [[ "$actual_sha" != "$expected_sha" ]]; then

@@ -2,6 +2,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { generateApiKey, verifyApiKey } from "../../src/auth/keys";
 import type { AuthContext } from "../../src/auth/types";
 import { getEdgeWithGroupCheck, getEpisodeWithGroupCheck } from "../../src/db/scoped-records";
+import { createKeyService } from "../../src/services/admin";
+import type { ServiceRuntimeDeps } from "../../src/services/runtime";
 import {
   DEFAULT_TEST_NOW_ISO,
   DEFAULT_TEST_NOW_MS,
@@ -641,6 +643,131 @@ describe("src/auth + src/middleware/auth: security matrix (cross-tenant isolatio
           })
         ).status,
       ).toBe(503);
+    });
+
+    it("prevents expiring tenant admin keys from minting non-expiring or longer-lived keys", async () => {
+      await seedTenant(baseEnv.DB, {
+        id: "t-exp-mint",
+        name: "Expiry Mint Tenant",
+        createdAt: DEFAULT_TEST_NOW_ISO,
+      });
+      const parentExpiry = DEFAULT_TEST_NOW_MS + 3_600_000;
+      const expiringAdmin = await seedApiKey({
+        tenantId: "t-exp-mint",
+        scopes: ["read", "write", "admin"],
+        allowedGroupIds: null,
+        expiresAt: parentExpiry,
+      });
+      const permanentAdmin = await seedApiKey({
+        tenantId: "t-exp-mint",
+        scopes: ["read", "write", "admin"],
+        allowedGroupIds: null,
+        expiresAt: null,
+      });
+
+      const { request } = createSecurityHarness({ nowMs: () => DEFAULT_TEST_NOW_MS });
+
+      // Denied: omitted expires_at, explicit null, parent + 1, and past timestamp
+      for (const body of [
+        { tenant_id: "t-exp-mint", scopes: ["admin"] },
+        { tenant_id: "t-exp-mint", scopes: ["admin"], expires_at: null },
+        { tenant_id: "t-exp-mint", scopes: ["admin"], expires_at: parentExpiry + 1 },
+      ]) {
+        const res = await request("/v1/admin/keys", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${expiringAdmin.rawKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(body),
+        });
+        expect(res.status, JSON.stringify(body)).toBe(403);
+        expect(await res.json()).toMatchObject({ error: "expiry_exceeded" });
+      }
+
+      const pastRes = await request("/v1/admin/keys", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${permanentAdmin.rawKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          tenant_id: "t-exp-mint",
+          scopes: ["read"],
+          expires_at: DEFAULT_TEST_NOW_MS,
+        }),
+      });
+      expect(pastRes.status).toBe(400);
+
+      // Allowed: expiring admin minting <= parentExpiry; permanent admin minting null
+      for (const exp of [parentExpiry, parentExpiry - 1000]) {
+        const res = await request("/v1/admin/keys", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${expiringAdmin.rawKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ tenant_id: "t-exp-mint", scopes: ["admin"], expires_at: exp }),
+        });
+        expect(res.status).toBe(201);
+      }
+      const permOk = await request("/v1/admin/keys", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${permanentAdmin.rawKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ tenant_id: "t-exp-mint", scopes: ["admin"], expires_at: null }),
+      });
+      expect(permOk.status).toBe(201);
+
+      // Verify production createKeyService directly against the same boundary
+      const serviceDeps = {
+        db: baseEnv.DB,
+        env: baseEnv,
+        nowMs: () => DEFAULT_TEST_NOW_MS,
+      } as unknown as ServiceRuntimeDeps;
+      const expiringAuth = await verifyApiKey(
+        baseEnv.DB,
+        baseEnv.API_KEY_PEPPER,
+        expiringAdmin.rawKey,
+        DEFAULT_TEST_NOW_MS,
+      );
+      const permanentAuth = await verifyApiKey(
+        baseEnv.DB,
+        baseEnv.API_KEY_PEPPER,
+        permanentAdmin.rawKey,
+        DEFAULT_TEST_NOW_MS,
+      );
+      if (!expiringAuth || !permanentAuth) {
+        throw new Error("Expected seeded admin keys to verify");
+      }
+      for (const input of [
+        { tenant_id: "t-exp-mint", scopes: ["admin"] },
+        { tenant_id: "t-exp-mint", scopes: ["admin"], expires_at: null },
+        { tenant_id: "t-exp-mint", scopes: ["admin"], expires_at: parentExpiry + 1 },
+      ]) {
+        await expect(createKeyService(serviceDeps, expiringAuth, input)).rejects.toMatchObject({
+          status: 403,
+          code: "expiry_exceeded",
+        });
+      }
+      await expect(
+        createKeyService(serviceDeps, permanentAuth, {
+          tenant_id: "t-exp-mint",
+          scopes: ["read"],
+          expires_at: DEFAULT_TEST_NOW_MS,
+        }),
+      ).rejects.toMatchObject({
+        status: 400,
+        code: "invalid_input",
+      });
+      const minted = await createKeyService(serviceDeps, expiringAuth, {
+        tenant_id: "t-exp-mint",
+        scopes: ["admin"],
+        expires_at: parentExpiry,
+      });
+      expect(minted.key.expires_at).toBe(parentExpiry);
     });
   });
 });

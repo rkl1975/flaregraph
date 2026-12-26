@@ -10,6 +10,7 @@ export interface AuthContext {
   keyId: string; // "bootstrap" for BOOTSTRAP_ADMIN_TOKEN
   scopes: Scope[];
   allowedGroupIds: string[] | null; // null = all; [] = deny all
+  expiresAt?: number | null; // Unix epoch ms; null = non-expiring
 }
 
 export type AuthErrorStatus = 400 | 401 | 403 | 404 | 409 | 503;

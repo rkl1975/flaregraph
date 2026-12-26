@@ -1,7 +1,11 @@
 import { choice, type Fetch, noul, TypeSafeClient } from "@typesafe-ai/sdk";
+import { limitResponseBody, ResponseBodyTooLargeError } from "../../lib/http";
 import type { AppEnv } from "../../types/env";
 import { AIProviderError, redactConfiguredSecretValues } from "../errors";
 import { buildAllowedAiHosts, safeFetch } from "../ssrf";
+
+const MAX_JEV_RESPONSE_BYTES = 2 * 1024 * 1024;
+
 import { assertNonEmptyOptions, buildChoiceDecision, buildYesNoDecision } from "./shared";
 import type {
   ChoiceDecision,
@@ -46,8 +50,23 @@ export function createJevDecisionProvider(
       );
     }
 
-    const ssrfGuardedFetch: Fetch = (input, init) =>
-      safeFetch(input, init, allowlistedHosts, fetchImpl, providerName);
+    const ssrfGuardedFetch: Fetch = async (input, init) => {
+      const res = await safeFetch(input, init, allowlistedHosts, fetchImpl, providerName);
+      try {
+        return limitResponseBody(res, MAX_JEV_RESPONSE_BYTES);
+      } catch (err) {
+        if (err instanceof ResponseBodyTooLargeError) {
+          throw new AIProviderError(
+            "provider_request_failed",
+            providerName,
+            "Jev decision response exceeded size limit",
+            res.status,
+            { cause: err },
+          );
+        }
+        throw err;
+      }
+    };
 
     return new TypeSafeClient({
       apiKey,

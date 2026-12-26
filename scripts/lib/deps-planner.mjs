@@ -7,6 +7,7 @@ export function parseArgs(argv) {
     apply: false,
     major: false,
     skipVerify: false,
+    syncAllowScripts: false,
     json: false,
     help: false,
   };
@@ -17,6 +18,8 @@ export function parseArgs(argv) {
       opts.major = true;
     } else if (arg === "--skip-verify") {
       opts.skipVerify = true;
+    } else if (arg === "--sync-allow-scripts") {
+      opts.syncAllowScripts = true;
     } else if (arg === "--json") {
       opts.json = true;
     } else if (arg === "-h" || arg === "--help") {

@@ -68,44 +68,39 @@ export async function clearGraphService(
     requestedGroups.length > 0 ? requestedGroups : undefined,
   );
 
-  const buildScopeClause = (): { clause: string; bindings: unknown[] } => {
-    if (targetGroups === null) {
-      return { clause: "tenant_id = ?", bindings: [tenantId] };
-    }
+  const conditions = ["tenant_id = ?"];
+  const scopeBindings: unknown[] = [tenantId];
+  if (targetGroups !== null) {
     const placeholders = targetGroups.map(() => "?").join(", ");
-    return {
-      clause: `tenant_id = ? AND group_id IN (${placeholders})`,
-      bindings: [tenantId, ...targetGroups],
-    };
-  };
-
-  const scope = buildScopeClause();
+    conditions.push(`group_id IN (${placeholders})`);
+    scopeBindings.push(...targetGroups);
+  }
 
   const [edgesRes, entitiesRes, communitiesRes, episodesCount, epEntitiesCount, sagasCount] =
     await Promise.all([
       deps.db
-        .prepare(`SELECT uuid FROM edges WHERE ${scope.clause}`)
-        .bind(...scope.bindings)
+        .prepare(`SELECT uuid FROM edges WHERE ${conditions.join(" AND ")}`)
+        .bind(...scopeBindings)
         .all<{ uuid: string }>(),
       deps.db
-        .prepare(`SELECT uuid FROM entities WHERE ${scope.clause}`)
-        .bind(...scope.bindings)
+        .prepare(`SELECT uuid FROM entities WHERE ${conditions.join(" AND ")}`)
+        .bind(...scopeBindings)
         .all<{ uuid: string }>(),
       deps.db
-        .prepare(`SELECT uuid FROM communities WHERE ${scope.clause}`)
-        .bind(...scope.bindings)
+        .prepare(`SELECT uuid FROM communities WHERE ${conditions.join(" AND ")}`)
+        .bind(...scopeBindings)
         .all<{ uuid: string }>(),
       deps.db
-        .prepare(`SELECT COUNT(*) AS count FROM episodes WHERE ${scope.clause}`)
-        .bind(...scope.bindings)
+        .prepare(`SELECT COUNT(*) AS count FROM episodes WHERE ${conditions.join(" AND ")}`)
+        .bind(...scopeBindings)
         .first<{ count: number }>(),
       deps.db
-        .prepare(`SELECT COUNT(*) AS count FROM episode_entities WHERE ${scope.clause}`)
-        .bind(...scope.bindings)
+        .prepare(`SELECT COUNT(*) AS count FROM episode_entities WHERE ${conditions.join(" AND ")}`)
+        .bind(...scopeBindings)
         .first<{ count: number }>(),
       deps.db
-        .prepare(`SELECT COUNT(*) AS count FROM sagas WHERE ${scope.clause}`)
-        .bind(...scope.bindings)
+        .prepare(`SELECT COUNT(*) AS count FROM sagas WHERE ${conditions.join(" AND ")}`)
+        .bind(...scopeBindings)
         .first<{ count: number }>(),
     ]);
 
@@ -149,12 +144,20 @@ export async function clearGraphService(
   await deleteVectorsIfPresent(deps, tenantId, vectorDeletes);
 
   await deps.db.batch([
-    deps.db.prepare(`DELETE FROM edges WHERE ${scope.clause}`).bind(...scope.bindings),
-    deps.db.prepare(`DELETE FROM episode_entities WHERE ${scope.clause}`).bind(...scope.bindings),
-    deps.db.prepare(`DELETE FROM episodes WHERE ${scope.clause}`).bind(...scope.bindings),
-    deps.db.prepare(`DELETE FROM entities WHERE ${scope.clause}`).bind(...scope.bindings),
-    deps.db.prepare(`DELETE FROM communities WHERE ${scope.clause}`).bind(...scope.bindings),
-    deps.db.prepare(`DELETE FROM sagas WHERE ${scope.clause}`).bind(...scope.bindings),
+    deps.db.prepare(`DELETE FROM edges WHERE ${conditions.join(" AND ")}`).bind(...scopeBindings),
+    deps.db
+      .prepare(`DELETE FROM episode_entities WHERE ${conditions.join(" AND ")}`)
+      .bind(...scopeBindings),
+    deps.db
+      .prepare(`DELETE FROM episodes WHERE ${conditions.join(" AND ")}`)
+      .bind(...scopeBindings),
+    deps.db
+      .prepare(`DELETE FROM entities WHERE ${conditions.join(" AND ")}`)
+      .bind(...scopeBindings),
+    deps.db
+      .prepare(`DELETE FROM communities WHERE ${conditions.join(" AND ")}`)
+      .bind(...scopeBindings),
+    deps.db.prepare(`DELETE FROM sagas WHERE ${conditions.join(" AND ")}`).bind(...scopeBindings),
   ]);
 
   return {

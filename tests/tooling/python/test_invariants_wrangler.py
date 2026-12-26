@@ -123,6 +123,39 @@ class WranglerInvariantTests(DiffBaseTestCase):
             self.assertIn("CF_ACCESS_AUD must be non-empty", errs)
             self.assertIn("CF_ACCESS_TEAM_DOMAIN must be non-empty", errs)
 
+    def test_wrangler_local_enforces_preview_urls_and_prod_workers_dev(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            scaffold_minimal_repo(root)
+            cfg = make_valid_wrangler()
+            cfg["d1_databases"][0]["database_id"] = PROD_UUID
+            cfg["env"]["staging"]["d1_databases"][0]["database_id"] = STAGING_UUID
+            cfg["workers_dev"] = True
+            cfg["preview_urls"] = True
+            cfg["vars"]["CF_ACCESS_ENABLED"] = "false"
+            cfg["env"]["staging"]["workers_dev"] = True
+            cfg["env"]["staging"]["preview_urls"] = False
+            cfg["env"]["staging"]["vars"]["CF_ACCESS_ENABLED"] = "false"
+            (root / "wrangler.local.jsonc").write_text(json.dumps(cfg), encoding="utf-8")
+            errs = "\n".join(LINT.check_wrangler_config(root))
+            self.assertIn("top-level production requires workers_dev: false", errs)
+            self.assertIn("top-level production requires preview_urls: false", errs)
+
+            # Valid staging with workers_dev: true + Access false, prod locked down
+            cfg["workers_dev"] = False
+            cfg["preview_urls"] = False
+            (root / "wrangler.local.jsonc").write_text(json.dumps(cfg), encoding="utf-8")
+            self.assertEqual(LINT.check_wrangler_config(root), [])
+
+            # Access enabled with preview_urls: true must fail
+            cfg["vars"]["CF_ACCESS_ENABLED"] = "true"
+            cfg["vars"]["CF_ACCESS_AUD"] = "aud-123"
+            cfg["vars"]["CF_ACCESS_TEAM_DOMAIN"] = "team.cloudflareaccess.com"
+            cfg["preview_urls"] = True
+            (root / "wrangler.local.jsonc").write_text(json.dumps(cfg), encoding="utf-8")
+            errs_acc = "\n".join(LINT.check_wrangler_config(root))
+            self.assertIn("CF_ACCESS_ENABLED='true' requires preview_urls: false", errs_acc)
+
     def test_workflow_export_parity(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

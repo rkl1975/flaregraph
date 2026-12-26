@@ -108,6 +108,14 @@ class GeminiProbeAndSetupScriptTests(unittest.TestCase):
         script_text = SETUP_DEV_SCRIPT.read_text(encoding="utf-8")
         self.assertNotIn("RETURN", script_text)
         self.assertIn("trap cleanup EXIT", script_text)
+        self.assertIn("trap 'exit 143' TERM", script_text)
+        self.assertIn("--connect-timeout 15 --max-time 120", script_text)
+
+        for script_path in (PROBE_GEMINI_SCRIPT, SETUP_DEV_SCRIPT):
+            txt = script_path.read_text(encoding="utf-8")
+            self.assertIn("trap 'exit 129' HUP", txt, str(script_path))
+            self.assertIn("trap 'exit 130' INT", txt, str(script_path))
+            self.assertIn("trap 'exit 143' TERM", txt, str(script_path))
 
         with tempfile.TemporaryDirectory() as td:
             fake_repo = Path(td) / "repo"

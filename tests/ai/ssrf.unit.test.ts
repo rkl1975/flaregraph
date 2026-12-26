@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AIProviderError } from "../../src/ai/errors";
 import { assertSafeExternalUrl, buildAllowedAiHosts, safeFetch } from "../../src/ai/ssrf";
+import {
+  limitResponseBody,
+  ResponseBodyTooLargeError,
+  readResponseJsonWithLimit,
+  readResponseTextWithLimit,
+} from "../../src/lib/http";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -216,5 +222,42 @@ describe("src/ai/ssrf: SSRF guard", () => {
       provider: "openai",
       message: expect.stringContaining("caller_cancelled"),
     });
+  });
+
+  it("enforces streaming and Content-Length response body byte caps in src/lib/http", async () => {
+    const okRes = new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+    expect(await readResponseJsonWithLimit<{ ok: boolean }>(okRes, 1024)).toEqual({ ok: true });
+
+    const headerTooLarge = new Response("small", {
+      status: 200,
+      headers: { "Content-Length": "99999" },
+    });
+    await expect(readResponseTextWithLimit(headerTooLarge, 64)).rejects.toBeInstanceOf(
+      ResponseBodyTooLargeError,
+    );
+
+    const chunkedStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("a".repeat(40)));
+        controller.enqueue(new TextEncoder().encode("b".repeat(40)));
+        controller.close();
+      },
+    });
+    await expect(
+      readResponseTextWithLimit(new Response(chunkedStream, { status: 200 }), 64),
+    ).rejects.toBeInstanceOf(ResponseBodyTooLargeError);
+
+    const cappedStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("x".repeat(40)));
+        controller.enqueue(new TextEncoder().encode("y".repeat(40)));
+        controller.close();
+      },
+    });
+    const wrapped = limitResponseBody(new Response(cappedStream, { status: 200 }), 64);
+    await expect(wrapped.text()).rejects.toBeInstanceOf(ResponseBodyTooLargeError);
   });
 });

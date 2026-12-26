@@ -55,6 +55,14 @@ class MigrationInvariantTests(DiffBaseTestCase):
             old_base = os.environ.get("FG_DIFF_BASE")
             old_req = os.environ.get("FG_REQUIRE_DIFF_BASE")
             try:
+                os.environ["FG_DIFF_BASE"] = "--output=/tmp/should-not-exist"
+                errs_dash = LINT.check_migration_immutability(root)
+                self.assertTrue(any("Invalid FG_DIFF_BASE" in e for e in errs_dash), errs_dash)
+
+                os.environ["FG_DIFF_BASE"] = "--default=HEAD"
+                errs_dash2 = LINT.check_migration_immutability(root)
+                self.assertTrue(any("Invalid FG_DIFF_BASE" in e for e in errs_dash2), errs_dash2)
+
                 os.environ["FG_DIFF_BASE"] = "deadbeef" * 5
                 os.environ["FG_REQUIRE_DIFF_BASE"] = "1"
                 errs_missing = LINT.check_migration_immutability(root)

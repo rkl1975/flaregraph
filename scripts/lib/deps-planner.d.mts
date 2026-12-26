@@ -2,6 +2,7 @@ export interface UpdateDepsOptions {
   apply: boolean;
   major: boolean;
   skipVerify: boolean;
+  syncAllowScripts: boolean;
   json: boolean;
   help: boolean;
 }

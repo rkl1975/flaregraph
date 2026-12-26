@@ -219,4 +219,61 @@ describe("src/observability: secret redaction & structured logger", () => {
     expect(protoProp.secret).toBe("[REDACTED]");
     expect(redactedProto.b).toBe(2);
   });
+
+  it("redacts quoted/bracketed/braced prefixes, JSON-escaped nested pairs, query params, and all added secret field names", () => {
+    const val = "sec987654321";
+    const textCases: string[] = [
+      `"api_key=${val}"`,
+      `'api_key=${val}'`,
+      `[token=${val}]`,
+      `[api_key="${val}"]`,
+      `"api_key='${val}'"`,
+      `err="x-api-key: ${val}"`,
+      `[x-goog-api-key=${val}]`,
+      `{api_key: ${val}}`,
+      `[authorization: Basic ${val}]`,
+      `"authorization: Token ${val}"`,
+      `{authorization: Basic ${val}}`,
+      `{"nested":"{\\"api_key\\":\\"${val}\\"}"}`,
+      `{"msg":"{\\"token\\":\\"${val}\\"}"}`,
+      `{"msg":"{\\"password\\":\\"${val}\\"}"}`,
+      `{"msg":"{\\"api_key\\": \\"${val}\\"}"}`,
+      `body={\\"api_key\\":\\"${val}\\"}`,
+      `{"msg":"x-api-key: ${val}"}`,
+      JSON.stringify({ err: JSON.stringify({ api_key: val }) }),
+      `https://example.test/cb?access_token=${val}&other=ok`,
+    ];
+    for (const raw of textCases) {
+      const out = redactText(raw);
+      expect(out, `failed to redact ${raw}`).not.toContain(val);
+      expect(out, `missing [REDACTED] for ${raw}`).toContain("[REDACTED]");
+    }
+    expect(redactText(`https://example.test/cb?access_token=${val}&other=ok`)).toContain(
+      "other=ok",
+    );
+
+    const addedNames = [
+      "apiKey",
+      "apikey",
+      "access_token",
+      "refresh_token",
+      "client_secret",
+      "confirmToken",
+      "cf_access_client_secret",
+      "set-cookie",
+      "proxy-authorization",
+      "x-auth-token",
+    ] as const;
+    for (const name of addedNames) {
+      expect(redactText(`${name}=${val}`), `redactText missed ${name}`).not.toContain(val);
+      expect(redactText(JSON.stringify({ [name]: val })), `json missed ${name}`).not.toContain(val);
+      const objOut = redactObject({ [name]: val, keyId: "keep-me" });
+      expect(objOut[name], `redactObject missed ${name}`).toBe("[REDACTED]");
+      expect(objOut.keyId).toBe("keep-me");
+    }
+
+    // Long unclosed quote completes quickly without backtracking hang
+    const longUnclosed = `{"nested":"{\\"api_key\\":\\"${"a".repeat(5000)}`;
+    expect(typeof redactText(longUnclosed)).toBe("string");
+  });
 });

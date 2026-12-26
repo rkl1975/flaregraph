@@ -24,11 +24,15 @@ export async function listTenantRegisteredGroupIds(
   tenantId: string,
   allowedGroups: string[] | null,
 ): Promise<string[]> {
-  const groupClause =
-    allowedGroups !== null ? ` AND group_id IN (${allowedGroups.map(() => "?").join(", ")})` : "";
-  const bindings: unknown[] = allowedGroups !== null ? [tenantId, ...allowedGroups] : [tenantId];
+  const conditions = ["tenant_id = ?"];
+  const bindings: unknown[] = [tenantId];
+  if (allowedGroups !== null) {
+    const placeholders = allowedGroups.map(() => "?").join(", ");
+    conditions.push(`group_id IN (${placeholders})`);
+    bindings.push(...allowedGroups);
+  }
   const res = await db
-    .prepare(`SELECT group_id FROM groups WHERE tenant_id = ?${groupClause} ORDER BY group_id ASC`)
+    .prepare(`SELECT group_id FROM groups WHERE ${conditions.join(" AND ")} ORDER BY group_id ASC`)
     .bind(...bindings)
     .all<{ group_id: string }>();
   return res.results.map((row) => row.group_id);
@@ -123,15 +127,19 @@ export async function listGroupsService(
   const allowedGroups = resolveReadableGroupIds(auth);
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
 
-  const groupClause =
-    allowedGroups !== null ? ` AND group_id IN (${allowedGroups.map(() => "?").join(", ")})` : "";
-  const bindings: unknown[] = allowedGroups !== null ? [tenantId, ...allowedGroups] : [tenantId];
+  const conditions = ["tenant_id = ?"];
+  const bindings: unknown[] = [tenantId];
+  if (allowedGroups !== null) {
+    const placeholders = allowedGroups.map(() => "?").join(", ");
+    conditions.push(`group_id IN (${placeholders})`);
+    bindings.push(...allowedGroups);
+  }
 
   const res = await deps.db
     .prepare(
       `SELECT tenant_id, group_id, description, created_at
          FROM groups
-        WHERE tenant_id = ?${groupClause}
+        WHERE ${conditions.join(" AND ")}
         ORDER BY group_id ASC`,
     )
     .bind(...bindings)

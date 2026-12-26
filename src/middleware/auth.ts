@@ -92,6 +92,7 @@ export function authMiddleware(options?: {
           keyId: "bootstrap",
           scopes: ["read", "write", "admin"],
           allowedGroupIds: null,
+          expiresAt: null,
         });
       } else {
         const authContext = await verifyApiKey(c.env.DB, c.env.API_KEY_PEPPER, token, nowMs);

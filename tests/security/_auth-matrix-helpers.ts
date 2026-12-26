@@ -111,7 +111,18 @@ export function createSecurityHarness(options: HarnessOptions = {}) {
     }>();
 
     const targetTenantId = await resolveTargetTenantId(c.env.DB, auth, body.tenant_id);
-    assertCanMintKey(auth, targetTenantId, body.scopes);
+    const createdAt = options.nowMs?.() ?? DEFAULT_TEST_NOW_MS;
+    const requestedExpiresAt = body.expires_at ?? null;
+    if (requestedExpiresAt !== null && requestedExpiresAt <= createdAt) {
+      throw new AuthError(400, "invalid_input", "expires_at must be in the future");
+    }
+    assertCanMintKey(
+      auth,
+      targetTenantId,
+      body.scopes,
+      body.allowed_group_ids ?? null,
+      requestedExpiresAt,
+    );
 
     const generated = await generateApiKey(c.env.API_KEY_PEPPER);
     const record = await insertApiKey(c.env.DB, {
@@ -120,8 +131,8 @@ export function createSecurityHarness(options: HarnessOptions = {}) {
       keyHash: generated.keyHash,
       scopes: body.scopes,
       allowedGroupIds: body.allowed_group_ids,
-      createdAt: options.nowMs?.() ?? DEFAULT_TEST_NOW_MS,
-      expiresAt: body.expires_at ?? null,
+      createdAt,
+      expiresAt: requestedExpiresAt,
     });
 
     return c.json({ key: generated.rawKey, record }, 201);

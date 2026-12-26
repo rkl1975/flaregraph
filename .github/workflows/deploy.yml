@@ -63,7 +63,10 @@ jobs:
     if: >-
       (
         github.event_name == 'workflow_dispatch' &&
-        (inputs.environment != 'production' || github.ref == 'refs/heads/main')
+        (
+          (inputs.environment == 'production' && github.ref == 'refs/heads/main') ||
+          (inputs.environment == 'staging' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/main'))
+        )
       ) || (
         github.event_name == 'workflow_run' &&
         github.event.workflow_run.event == 'push' &&
@@ -100,6 +103,10 @@ jobs:
               echo "ERROR: Manual production workflow_dispatch is restricted to refs/heads/main." >&2
               exit 1
             fi
+            if [ "$TARGET_ENV" = "staging" ] && [ "${GITHUB_REF:-}" != "refs/heads/staging" ] && [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then
+              echo "ERROR: Manual staging workflow_dispatch is restricted to refs/heads/staging or refs/heads/main." >&2
+              exit 1
+            fi
           elif [ "$SRC_BRANCH" = "main" ]; then
             TARGET_ENV="production"
           elif [ "$SRC_BRANCH" = "staging" ]; then
@@ -114,12 +121,15 @@ jobs:
             exit 1
           fi
           case "$CONFIGURED_WORKER_URL" in
-            https://*) ;;
-            *)
-              echo "ERROR: vars.WORKER_URL must start with https://." >&2
+            *$'\r'*|*$'\n'*|*[[:space:]]*)
+              echo "ERROR: vars.WORKER_URL must not contain CR, LF, or whitespace characters." >&2
               exit 1
               ;;
           esac
+          if ! [[ "$CONFIGURED_WORKER_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^[:space:]]*)?$ ]]; then
+            echo "ERROR: vars.WORKER_URL must be a valid https:// URL without control or whitespace characters." >&2
+            exit 1
+          fi
 
           CLEAN_URL="${CONFIGURED_WORKER_URL%/}"
           HOST_PART="${CLEAN_URL#https://}"
@@ -238,19 +248,31 @@ jobs:
       - name: Run post-deploy smoke test (/v1/status & /mcp)
         env:
           WORKER_URL: ${{ steps.target.outputs.worker_url }}
+          TARGET_ENV: ${{ steps.target.outputs.target_env }}
           SMOKE_TEST_API_KEY: ${{ secrets.SMOKE_TEST_API_KEY }}
           SMOKE_CF_ACCESS_CLIENT_ID: ${{ secrets.SMOKE_CF_ACCESS_CLIENT_ID }}
           SMOKE_CF_ACCESS_CLIENT_SECRET: ${{ secrets.SMOKE_CF_ACCESS_CLIENT_SECRET }}
           SMOKE_ACCESS_REQUIRED: ${{ vars.SMOKE_ACCESS_REQUIRED }}
         run: |
           set -euo pipefail
-          if [ "$SMOKE_ACCESS_REQUIRED" = "true" ]; then
+          SMOKE_ACCESS_REQUIRED_NORM="$(printf '%s' "$SMOKE_ACCESS_REQUIRED" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          case "$SMOKE_ACCESS_REQUIRED_NORM" in
+            ""|"true"|"false") ;;
+            *)
+              echo "ERROR: vars.SMOKE_ACCESS_REQUIRED must be 'true', 'false', or empty." >&2
+              exit 1
+              ;;
+          esac
+          if [ "$SMOKE_ACCESS_REQUIRED_NORM" = "true" ]; then
             if [ -z "$SMOKE_TEST_API_KEY" ] || [ -z "$SMOKE_CF_ACCESS_CLIENT_ID" ] || [ -z "$SMOKE_CF_ACCESS_CLIENT_SECRET" ]; then
               echo "ERROR: SMOKE_ACCESS_REQUIRED is 'true' but SMOKE_TEST_API_KEY or SMOKE_CF_ACCESS_CLIENT_ID/SECRET are missing." >&2
               exit 1
             fi
+          elif [ "$TARGET_ENV" = "production" ] && [ -z "$SMOKE_TEST_API_KEY" ]; then
+            echo "ERROR: SMOKE_TEST_API_KEY is required for production post-deploy smoke tests." >&2
+            exit 1
           elif [ -z "$SMOKE_TEST_API_KEY" ]; then
-            echo "SMOKE_TEST_API_KEY not set in this environment; skipping extended smoke test."
+            echo "SMOKE_TEST_API_KEY not set in non-production environment; skipping extended smoke test."
             exit 0
           fi
           API_KEY="$SMOKE_TEST_API_KEY" bash scripts/smoke-test.sh --url "$WORKER_URL"

@@ -19,8 +19,10 @@ class SqlTenantInvariantTests(DiffBaseTestCase):
             # 1. Passing scoped queries, conditions builder (including safe pushes & parenthesized OR), IN (${placeholders})
             (root / "src" / "good.ts").write_text(
                 "db.prepare(`SELECT uuid FROM episodes WHERE tenant_id = ? AND uuid IN (${placeholders})`);\n"
-                "db.prepare(`DELETE FROM entities WHERE ${scope.clause}`);\n"
                 "db.prepare('SELECT uuid FROM episodes WHERE (group_id = ? OR group_id IS NULL) AND tenant_id = ?');\n"
+                "db.prepare('SELECT e.uuid FROM episodes e JOIN entities n ON n.tenant_id = e.tenant_id AND n.uuid = e.uuid WHERE e.tenant_id = ?');\n"
+                "db.prepare('SELECT e.uuid FROM entities e JOIN entities_fts f ON e.rowid = f.rowid WHERE e.tenant_id = ?');\n"
+                "db.prepare('INSERT INTO ingestion_dlq (id, tenant_id, group_id) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET group_id = excluded.group_id WHERE ingestion_dlq.tenant_id = excluded.tenant_id');\n"
                 "const conditions = ['tenant_id = ?', '(source = ? OR target = ?)'];\n"
                 "conditions.push(`group_id IN (${placeholders})`);\n"
                 "conditions.push('invalid_at IS NULL');\n"
@@ -90,6 +92,12 @@ class SqlTenantInvariantTests(DiffBaseTestCase):
                 "db.prepare('UPDATE OR IGNORE episodes SET name = ? WHERE uuid = ?');",
                 "db.prepare?.('SELECT uuid FROM episodes WHERE uuid = ?');",
                 "db.prepare<Row>('SELECT uuid FROM episodes WHERE uuid = ?');",
+                "db.prepare(`DELETE FROM entities WHERE ${scope.clause}`);",
+                "db.prepare(`SELECT uuid FROM episodes WHERE tenant_id = ? ${fooGroupClause}`);",
+                "db.prepare('INSERT INTO ingestion_dlq (id, tenant_id) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET tenant_id = excluded.tenant_id');",
+                "db.prepare('SELECT e.uuid FROM episodes e LEFT JOIN entities n ON n.uuid = e.uuid WHERE e.tenant_id = ?');",
+                "db['prepare']('SELECT uuid FROM episodes');",
+                "db[\"exec\"]('DELETE FROM episodes');",
             ]
             (root / "src" / "bad.ts").write_text("\n".join(bad_lines) + "\n", encoding="utf-8")
             errs = LINT.check_static_tenant_scoping(root)

@@ -12,11 +12,12 @@ Checks outdated direct dependencies in package.json and optionally applies updat
 By default, runs in dry-run mode and targets minor + patch updates only.
 
 Options:
-  --apply         Update package.json, refresh package-lock.json, sync allowScripts, and verify
-  --major         Include major version bumps (default: minor + patch only)
-  --skip-verify   Skip post-update verification checks (only used with --apply)
-  --json          Print dry-run update plan as JSON
-  -h, --help      Show this help message
+  --apply               Update package.json, refresh package-lock.json (--ignore-scripts), and verify
+  --major               Include major version bumps (default: minor + patch only)
+  --sync-allow-scripts  Explicitly update changed allowScripts pins and run npm rebuild after review
+  --skip-verify         Skip post-update verification checks (only used with --apply)
+  --json                Print dry-run update plan as JSON
+  -h, --help            Show this help message
 `;
 
 function fetchOutdated(cwd) {
@@ -109,8 +110,8 @@ function main() {
   }
   fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`, "utf-8");
 
-  process.stdout.write("\n==> npm install\n");
-  const installRes = runNpm(["install"], rootDir);
+  process.stdout.write("\n==> npm install --ignore-scripts\n");
+  const installRes = runNpm(["install", "--ignore-scripts"], rootDir);
   if (installRes.status !== 0) {
     process.exit(installRes.status ?? 1);
   }
@@ -119,6 +120,14 @@ function main() {
     const lockfile = JSON.parse(fs.readFileSync(lockPath, "utf-8"));
     const { nextAllowScripts, changedPackages } = syncAllowScripts(pkg.allowScripts, lockfile);
     if (changedPackages.length > 0) {
+      const summary = changedPackages.map((c) => `${c.name}: ${c.from} -> ${c.to}`).join(", ");
+      if (!opts.syncAllowScripts) {
+        process.stderr.write(
+          `\nERROR: allowScripts pins need review before running lifecycle scripts (${summary}).\n` +
+            "Review the updated packages, then re-run with --apply --sync-allow-scripts to update pins and rebuild.\n",
+        );
+        process.exit(1);
+      }
       pkg.allowScripts = nextAllowScripts;
       fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`, "utf-8");
       const names = changedPackages.map((c) => c.name);
@@ -146,7 +155,7 @@ function main() {
     ["run", "invariants:test"],
     ["run", "test:unit"],
     ["run", "check:licenses"],
-    ["audit", "--omit=dev"],
+    ["audit", "--audit-level=high"],
   ];
 
   for (const cmdArgs of verifyCommands) {

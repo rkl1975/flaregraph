@@ -65,7 +65,18 @@ export async function createKeyService(
   const parsed = parseInput(CreateKeySchema, input);
   const targetTenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
   const requestedAllowedGroupIds = parsed.allowed_group_ids ?? null;
-  assertCanMintKey(auth, targetTenantId, parsed.scopes, requestedAllowedGroupIds);
+  const requestedExpiresAt = parsed.expires_at ?? null;
+  const createdAt = deps.nowMs?.() ?? Date.now();
+  if (requestedExpiresAt !== null && requestedExpiresAt <= createdAt) {
+    throw new AuthError(400, "invalid_input", "expires_at must be in the future");
+  }
+  assertCanMintKey(
+    auth,
+    targetTenantId,
+    parsed.scopes,
+    requestedAllowedGroupIds,
+    requestedExpiresAt,
+  );
 
   const tenant = await getTenantById(deps.db, targetTenantId);
   if (!tenant) {
@@ -73,7 +84,6 @@ export async function createKeyService(
   }
 
   const generated = await generateApiKey(deps.env.API_KEY_PEPPER);
-  const createdAt = deps.nowMs?.() ?? Date.now();
   const record = await insertApiKey(deps.db, {
     id: generated.keyId,
     tenantId: targetTenantId,
@@ -82,7 +92,7 @@ export async function createKeyService(
     scopes: parsed.scopes,
     allowedGroupIds: parsed.allowed_group_ids ?? null,
     createdAt,
-    expiresAt: parsed.expires_at ?? null,
+    expiresAt: requestedExpiresAt,
   });
 
   return {

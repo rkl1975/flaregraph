@@ -207,6 +207,60 @@ class GitHubActionsInvariantTests(DiffBaseTestCase):
                     self.assertIn("Unpinned 'uses:' reference in .github/workflows/ci.yml:11: actions/checkout@v4", errs_ci)
                     self.assertNotIn("fake/ignored@v1", errs_ci)
 
+    def test_workflow_run_by_trigger_run_expr_injection_and_checkout_persist_credentials(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            scaffold_minimal_repo(root)
+
+            # Non-deploy filename with workflow_run trigger, missing branches/workflows, pull_request_target,
+            # direct ${{ ... }} inside run: (inline + block), and actions/checkout missing persist-credentials: false
+            release_wf = (
+                "name: Release\n"
+                "on:\n"
+                "  workflow_run:\n"
+                '    workflows: ["Other"]\n'
+                "    types: [completed]\n"
+                "permissions:\n"
+                "  contents: read\n"
+                "jobs:\n"
+                "  rel:\n"
+                "    if: github.event.workflow_run.conclusion == 'success'\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                f"      - uses: actions/checkout@{VALID_SHA}\n"
+                "      - run: echo \"${{ github.event.workflow_run.head_branch }}\"\n"
+                "      - run: |\n"
+                "          echo 'uses: fake/ignored@v1'\n"
+                "          echo \"${{ github.head_ref }}\"\n"
+            )
+            (root / ".github" / "workflows" / "release.yml").write_text(release_wf, encoding="utf-8")
+            errs = "\n".join(LINT.check_github_actions(root))
+            self.assertIn("persist-credentials: false", errs)
+            self.assertIn("on.workflow_run.workflows", errs)
+            self.assertIn("on.workflow_run.branches", errs)
+            self.assertIn("run: in .github/workflows/release.yml:14", errs)
+            self.assertIn("run: block in .github/workflows/release.yml:17", errs)
+            self.assertNotIn("fake/ignored@v1", errs)
+
+            # pull_request_target banned in non-deploy workflow too
+            pr_target_wf = (
+                "name: PR\n"
+                "on:\n"
+                "  pull_request_target:\n"
+                "permissions:\n"
+                "  contents: read\n"
+                "jobs:\n"
+                "  check:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                f"      - uses: actions/checkout@{VALID_SHA}\n"
+                "        with:\n"
+                "          persist-credentials: false\n"
+            )
+            (root / ".github" / "workflows" / "pr.yml").write_text(pr_target_wf, encoding="utf-8")
+            errs_pr = "\n".join(LINT.check_github_actions(root))
+            self.assertIn("pull_request_target", errs_pr)
+
 
 if __name__ == "__main__":
     unittest.main()

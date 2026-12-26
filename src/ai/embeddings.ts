@@ -1,8 +1,16 @@
 import { chunkArray } from "../lib/collections";
+import {
+  ResponseBodyTooLargeError,
+  readResponseJsonWithLimit,
+  readResponseTextWithLimit,
+} from "../lib/http";
 import type { AppEnv } from "../types/env";
 import { VECTOR_DIMENSIONS } from "../vector/constants";
 import { AIProviderError, redactConfiguredSecretValues } from "./errors";
 import { buildAllowedAiHosts, safeFetch } from "./ssrf";
+
+const MAX_AI_ERROR_BODY_BYTES = 64 * 1024;
+const MAX_AI_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 export const EXPECTED_EMBEDDING_DIMENSIONS = VECTOR_DIMENSIONS;
 export const MAX_EMBEDDING_TOKENS = 512;
@@ -201,7 +209,11 @@ export function createGeminiEmbeddingProvider(
         );
 
         if (!res.ok) {
-          const errBody = redactConfiguredSecretValues(await res.text().catch(() => ""), [apiKey]);
+          const rawErr = await readResponseTextWithLimit(res, MAX_AI_ERROR_BODY_BYTES).catch(
+            (err) =>
+              err instanceof ResponseBodyTooLargeError ? "[response body exceeded limit]" : "",
+          );
+          const errBody = redactConfiguredSecretValues(rawErr, [apiKey]);
           throw new AIProviderError(
             "provider_request_failed",
             providerName,
@@ -212,12 +224,14 @@ export function createGeminiEmbeddingProvider(
 
         let payload: unknown;
         try {
-          payload = await res.json();
+          payload = await readResponseJsonWithLimit(res, MAX_AI_RESPONSE_BYTES);
         } catch (err) {
           throw new AIProviderError(
             "provider_request_failed",
             providerName,
-            "Gemini batchEmbedContents returned invalid JSON",
+            err instanceof ResponseBodyTooLargeError
+              ? "Gemini batchEmbedContents response exceeded size limit"
+              : "Gemini batchEmbedContents returned invalid JSON",
             res.status,
             { cause: err },
           );
@@ -279,7 +293,11 @@ export function createOpenAIEmbeddingProvider(
         );
 
         if (!res.ok) {
-          const errBody = redactConfiguredSecretValues(await res.text().catch(() => ""), [apiKey]);
+          const rawErr = await readResponseTextWithLimit(res, MAX_AI_ERROR_BODY_BYTES).catch(
+            (err) =>
+              err instanceof ResponseBodyTooLargeError ? "[response body exceeded limit]" : "",
+          );
+          const errBody = redactConfiguredSecretValues(rawErr, [apiKey]);
           throw new AIProviderError(
             "provider_request_failed",
             providerName,
@@ -290,12 +308,14 @@ export function createOpenAIEmbeddingProvider(
 
         let payload: unknown;
         try {
-          payload = await res.json();
+          payload = await readResponseJsonWithLimit(res, MAX_AI_RESPONSE_BYTES);
         } catch (err) {
           throw new AIProviderError(
             "provider_request_failed",
             providerName,
-            "OpenAI embeddings returned invalid JSON",
+            err instanceof ResponseBodyTooLargeError
+              ? "OpenAI embeddings response exceeded size limit"
+              : "OpenAI embeddings returned invalid JSON",
             res.status,
             { cause: err },
           );

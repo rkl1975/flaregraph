@@ -24,10 +24,12 @@ export interface SecretPatternRule {
 }
 
 const PEM_LABEL = "[A-Z0-9 ]{0,32}";
-const PEM_HEADER = `-----BEGIN ${PEM_LABEL}PRIVATE KEY-----`;
-const PEM_FOOTER = `-----END ${PEM_LABEL}PRIVATE KEY-----`;
+const PEM_HEADER = `-----BEGIN ${PEM_LABEL}PRIVATE KEY(?: BLOCK)?-----`;
+const PEM_FOOTER = `-----END ${PEM_LABEL}PRIVATE KEY(?: BLOCK)?-----`;
 const PEM_COMPLETE_BODY = `(?:(?!-----BEGIN )[\\s\\S]){0,16384}?${PEM_FOOTER}`;
-const PEM_TRUNCATED_BODY = `(?:(?:\\\\r|\\\\n|[\\r\\n \\t])+(?!-----BEGIN )[A-Za-z0-9+/=_-]+){0,256}`;
+const PEM_ARMOR_HEADERS =
+  "(?:(?:\\\\r|\\\\n|[\\r\\n])+(?:Proc-Type|DEK-Info|Version|Comment|Charset|Hash):[ \\t]*[A-Za-z0-9,._+()/-]*){0,16}";
+const PEM_TRUNCATED_BODY = `${PEM_ARMOR_HEADERS}(?:(?:\\\\r|\\\\n|[\\r\\n \\t])+(?!-----BEGIN )[A-Za-z0-9+/=_-]+){0,256}`;
 
 function freezeRule(rule: SecretPatternRule): SecretPatternRule {
   return Object.freeze({
@@ -39,9 +41,9 @@ function freezeRule(rule: SecretPatternRule): SecretPatternRule {
 const FLAREGRAPH_API_KEY_RULE = freezeRule({
   id: "flaregraph_api_key",
   category: "flaregraph_api_key",
-  detectPattern: /\bfg_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/,
+  detectPattern: /(?<![A-Za-z0-9])fg_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/,
   redactPattern: {
-    source: "\\bfg_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])",
+    source: "(?<![A-Za-z0-9])fg_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])",
     flags: "g",
   },
   replacement: "fg_[REDACTED]",
@@ -50,9 +52,9 @@ const FLAREGRAPH_API_KEY_RULE = freezeRule({
 const LEGACY_GRAPHITI_API_KEY_RULE = freezeRule({
   id: "legacy_graphiti_api_key",
   category: "legacy_graphiti_api_key",
-  detectPattern: /\bgcf_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/,
+  detectPattern: /(?<![A-Za-z0-9])gcf_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/,
   redactPattern: {
-    source: "\\bgcf_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])",
+    source: "(?<![A-Za-z0-9])gcf_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])",
     flags: "g",
   },
   replacement: "gcf_[REDACTED]",
@@ -61,9 +63,9 @@ const LEGACY_GRAPHITI_API_KEY_RULE = freezeRule({
 const CONFIRM_TOKEN_RULE = freezeRule({
   id: "confirm_token",
   category: "confirm_token",
-  detectPattern: /\bfgct_[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])/,
+  detectPattern: /(?<![A-Za-z0-9])fgct_[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])/,
   redactPattern: {
-    source: "\\bfgct_[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])",
+    source: "(?<![A-Za-z0-9])fgct_[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])",
     flags: "g",
   },
   replacement: "fgct_[REDACTED]",
@@ -72,9 +74,9 @@ const CONFIRM_TOKEN_RULE = freezeRule({
 const LEGACY_CONFIRM_TOKEN_RULE = freezeRule({
   id: "legacy_confirm_token",
   category: "confirm_token",
-  detectPattern: /\bgcfct_[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])/,
+  detectPattern: /(?<![A-Za-z0-9])gcfct_[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])/,
   redactPattern: {
-    source: "\\bgcfct_[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])",
+    source: "(?<![A-Za-z0-9])gcfct_[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])",
     flags: "g",
   },
   replacement: "gcfct_[REDACTED]",
@@ -83,9 +85,9 @@ const LEGACY_CONFIRM_TOKEN_RULE = freezeRule({
 const GOOGLE_API_KEY_RULE = freezeRule({
   id: "google_api_key",
   category: "google_api_key",
-  detectPattern: /\bAIza[0-9A-Za-z_-]{33,}(?![A-Za-z0-9_-])/,
+  detectPattern: /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{33,}(?![A-Za-z0-9_-])/,
   redactPattern: {
-    source: "\\bAIza[0-9A-Za-z_-]{33,}(?![A-Za-z0-9_-])",
+    source: "(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{33,}(?![A-Za-z0-9_-])",
     flags: "g",
   },
   replacement: "AIza[REDACTED]",
@@ -94,9 +96,9 @@ const GOOGLE_API_KEY_RULE = freezeRule({
 const OPENAI_API_KEY_RULE = freezeRule({
   id: "openai_api_key",
   category: "openai_api_key",
-  detectPattern: /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/,
+  detectPattern: /(?<![A-Za-z0-9])sk-(?:proj-)?[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/,
   redactPattern: {
-    source: "\\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])",
+    source: "(?<![A-Za-z0-9])sk-(?:proj-)?[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])",
     flags: "g",
   },
   replacement: "sk-[REDACTED]",
@@ -106,10 +108,10 @@ const GITHUB_APP_INSTALLATION_TOKEN_RULE = freezeRule({
   id: "github_app_token",
   category: "github_token",
   detectPattern:
-    /\bghs_\d+_[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9._-])/,
+    /(?<![A-Za-z0-9])ghs_\d+_[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9._-])/,
   redactPattern: {
     source:
-      "\\bghs_\\d+_[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9._-])",
+      "(?<![A-Za-z0-9])ghs_\\d+_[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9._-])",
     flags: "g",
   },
   replacement: "ghs_[REDACTED]",
@@ -118,9 +120,9 @@ const GITHUB_APP_INSTALLATION_TOKEN_RULE = freezeRule({
 const GITHUB_TOKEN_RULE = freezeRule({
   id: "github_token",
   category: "github_token",
-  detectPattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}(?![A-Za-z0-9])/,
+  detectPattern: /(?<![A-Za-z0-9])(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}(?![A-Za-z0-9])/,
   redactPattern: {
-    source: "\\b((?:ghp|gho|ghu|ghs|ghr))_[A-Za-z0-9]{20,}(?![A-Za-z0-9])",
+    source: "(?<![A-Za-z0-9])((?:ghp|gho|ghu|ghs|ghr))_[A-Za-z0-9]{20,}(?![A-Za-z0-9])",
     flags: "g",
   },
   replacement: "$1_[REDACTED]",
@@ -129,9 +131,9 @@ const GITHUB_TOKEN_RULE = freezeRule({
 const GITHUB_PAT_RULE = freezeRule({
   id: "github_pat",
   category: "github_pat",
-  detectPattern: /\bgithub_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])/,
+  detectPattern: /(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])/,
   redactPattern: {
-    source: "\\bgithub_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])",
+    source: "(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])",
     flags: "g",
   },
   replacement: "github_pat_[REDACTED]",
@@ -140,9 +142,9 @@ const GITHUB_PAT_RULE = freezeRule({
 const AWS_ACCESS_KEY_RULE = freezeRule({
   id: "aws_access_key",
   category: "aws_access_key",
-  detectPattern: /\bAKIA[0-9A-Z]{16}(?![A-Za-z0-9])/,
+  detectPattern: /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])/,
   redactPattern: {
-    source: "\\bAKIA[0-9A-Z]{16}(?![A-Za-z0-9])",
+    source: "(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])",
     flags: "g",
   },
   replacement: "AKIA[REDACTED]",
@@ -162,9 +164,10 @@ const PRIVATE_KEY_RULE = freezeRule({
 const BEARER_TOKEN_RULE = freezeRule({
   id: "bearer_token",
   category: "bearer_token",
-  detectPattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}(?![A-Za-z0-9._~+/=-])/i,
+  detectPattern:
+    /(?<![A-Za-z0-9])Bearer\s+(?:[A-Za-z0-9._~+/=-]{20,}(?::[A-Za-z0-9._~+/=-]+)*|[A-Za-z0-9._~+/=-]{4,}:[A-Za-z0-9._~+/=-]{4,}(?::[A-Za-z0-9._~+/=-]+)*)(?![A-Za-z0-9._~+/=-])/i,
   redactPattern: {
-    source: "\\bBearer\\s+[A-Za-z0-9._~+/=-]+",
+    source: "(?<![A-Za-z0-9])Bearer\\s+[A-Za-z0-9._~+/=-]+(?::[A-Za-z0-9._~+/=-]+)*",
     flags: "gi",
   },
   replacement: "Bearer [REDACTED]",

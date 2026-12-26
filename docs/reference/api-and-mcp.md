@@ -33,7 +33,7 @@ All `/v1/*` and `/mcp` routes require `Authorization: Bearer <token>`. (`GET /he
    - **Scopes:**
      - `read`: Read/search/status endpoints and tools.
      - `write`: Ingestion (`add_memory`), `add_triplet`, `summarize_saga`, and single-item deletes (`delete_episode`, `delete_entity_edge`).
-     - `admin`: Grants all `read` and `write` permissions for the tenant, plus `build_communities` (`POST /v1/communities/build`), `/v1/graph/clear`, `/v1/admin/keys`, `/v1/admin/keys/:id/revoke`, `/v1/admin/dlq`, `/v1/admin/dlq/:id/replay`, `/v1/admin/import`, `/v1/admin/reembed`, and exact `vector_count` in `/v1/status`. Cannot call `POST /v1/admin/tenants` (`403 bootstrap_required`).
+     - `admin`: Grants all `read` and `write` permissions for the tenant, plus `build_communities` (`POST /v1/communities/build`), `/v1/graph/clear`, `/v1/admin/keys`, `/v1/admin/keys/:id/revoke`, `/v1/admin/dlq`, `/v1/admin/dlq/:id/replay`, `/v1/admin/import`, and `/v1/admin/reembed`. Cannot call `POST /v1/admin/tenants` (`403 bootstrap_required`) and does not receive global `vector_count` in `/v1/status` (`bootstrap` only).
    - **`allowed_group_ids`:**
      - `null`: All groups permitted for the tenant.
      - `[]` (empty array): All group-scoped endpoints and tools are denied (`403`).
@@ -137,7 +137,7 @@ Common HTTP status codes (allowlisted extra fields such as `issues`, `hint`, `va
 | Method & Path | Auth Scope | Description |
 | :--- | :--- | :--- |
 | `GET /health` | None | Liveness probe. Returns `200 {"status":"ok"}`. |
-| `GET /v1/status` | `read` or `admin` | Returns tenant D1 counts, `registered_groups`, active AI providers, `vector_capacity_warning` (`true` at `>= 80%` of `VECTOR_CAPACITY_LIMIT`, default `20,000,000` -> warns at `16,000,000`), and `vector_count` (`admin` / `bootstrap` only). Optional `?tenant_id=<id>` for `bootstrap`. |
+| `GET /v1/status` | `read` or `admin` | Returns tenant D1 counts, `registered_groups`, active AI providers, `vector_capacity_warning` (`true` at `>= 80%` of `VECTOR_CAPACITY_LIMIT`, default `20,000,000` -> warns at `16,000,000`), and `vector_count` (`bootstrap` only). Optional `?tenant_id=<id>` for `bootstrap`. |
 
 ### Groups Registry
 

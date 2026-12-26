@@ -19,8 +19,18 @@ class DeployWorkflowTests(unittest.TestCase):
         for line in content.splitlines():
             if any(line.strip().startswith(p) for p in ("group:", "name:")):
                 self.assertNotIn("github.ref", line)
-        # Early workflow_dispatch production main-branch guard in jobs.deploy.if
-        self.assertIn("inputs.environment != 'production' || github.ref == 'refs/heads/main'", content)
+        # Early workflow_dispatch main/staging branch guards in jobs.deploy.if and bash
+        self.assertIn(
+            "(inputs.environment == 'production' && github.ref == 'refs/heads/main')", content
+        )
+        self.assertIn(
+            "(inputs.environment == 'staging' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/main'))",
+            content,
+        )
+        self.assertIn(
+            'if [ "$TARGET_ENV" = "staging" ] && [ "${GITHUB_REF:-}" != "refs/heads/staging" ] && [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then',
+            content,
+        )
         # Do not set environment.url alongside ::add-mask:: (avoids secret-skip warning)
         self.assertNotIn("url: ${{ steps.target.outputs.worker_url }}", content)
         # Pass smoke API key via env var rather than CLI argv
@@ -64,11 +74,24 @@ class DeployWorkflowTests(unittest.TestCase):
         deploy_idx = content.find("npx wrangler deploy -c wrangler.local.jsonc")
         self.assertGreater(mig_idx, 0)
         self.assertLess(mig_idx, deploy_idx)
-        # SMOKE_ACCESS_REQUIRED is checked BEFORE early exit when SMOKE_TEST_API_KEY is empty
-        smoke_req_idx = content.find('if [ "$SMOKE_ACCESS_REQUIRED" = "true" ]; then')
+        # WORKER_URL rejects CR/LF/whitespace before ::add-mask:: and GITHUB_OUTPUT
+        url_check_idx = content.find("vars.WORKER_URL must not contain CR, LF, or whitespace")
+        url_regex_idx = content.find("[[ \"$CONFIGURED_WORKER_URL\" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^[:space:]]*)?$ ]]")
+        mask_idx = content.find('echo "::add-mask::${CLEAN_URL}"')
+        output_idx = content.find('echo "worker_url=${CLEAN_URL}" >> "$GITHUB_OUTPUT"')
+        self.assertGreater(url_check_idx, 0)
+        self.assertGreater(url_regex_idx, url_check_idx)
+        self.assertLess(url_regex_idx, mask_idx)
+        self.assertLess(mask_idx, output_idx)
+        # SMOKE_ACCESS_REQUIRED is normalized and checked BEFORE production/non-prod empty key checks
+        smoke_norm_idx = content.find("SMOKE_ACCESS_REQUIRED_NORM=")
+        smoke_req_idx = content.find('if [ "$SMOKE_ACCESS_REQUIRED_NORM" = "true" ]; then')
+        smoke_prod_idx = content.find('elif [ "$TARGET_ENV" = "production" ] && [ -z "$SMOKE_TEST_API_KEY" ]; then')
         smoke_skip_idx = content.find('elif [ -z "$SMOKE_TEST_API_KEY" ]; then')
-        self.assertGreater(smoke_req_idx, 0)
-        self.assertLess(smoke_req_idx, smoke_skip_idx)
+        self.assertGreater(smoke_norm_idx, 0)
+        self.assertLess(smoke_norm_idx, smoke_req_idx)
+        self.assertLess(smoke_req_idx, smoke_prod_idx)
+        self.assertLess(smoke_prod_idx, smoke_skip_idx)
 
 
 if __name__ == "__main__":

@@ -148,6 +148,8 @@ def make_valid_deploy_yml() -> str:
         "    runs-on: ubuntu-latest\n"
         "    steps:\n"
         f"      - uses: actions/checkout@{VALID_SHA}\n"
+        "        with:\n"
+        "          persist-credentials: false\n"
     )
 
 
