@@ -18,6 +18,23 @@ YAML_FLOW_PERM_RE = re.compile(r"""[{,]\s*['"]?permissions['"]?\s*:\s*['"]?([^'"
 YAML_BLOCK_SCALAR_RE = re.compile(r":\s*[|>](?:[+-]\d?|\d[+-]?)?\s*$")
 
 
+def _scalar_closes_quote(text: str, quote: str) -> bool:
+    """Return True if a YAML quoted scalar segment closes the given quote."""
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if quote == '"' and ch == "\\":
+            i += 2
+            continue
+        if quote == "'" and ch == "'" and i + 1 < len(text) and text[i + 1] == "'":
+            i += 2
+            continue
+        if ch == quote:
+            return True
+        i += 1
+    return False
+
+
 def check_github_actions(root: Path) -> list[str]:
     workflows_dir = root / ".github" / "workflows"
     if not workflows_dir.is_dir():
@@ -40,8 +57,12 @@ def check_github_actions(root: Path) -> list[str]:
         permissions_indent = -1
         block_scalar_indent: int | None = None
         in_run_block_scalar = False
+        in_run_plain_scalar = False
+        run_scalar_indent = -1
+        run_scalar_quote: str | None = None
         in_on = False
         in_on_flow = False
+        on_flow_depth = 0
         on_indent = -1
         on_child_indent: int | None = None
         has_workflow_run_trigger = False
@@ -96,6 +117,24 @@ def check_github_actions(root: Path) -> list[str]:
                 elif in_checkout_with and indent <= checkout_with_indent:
                     in_checkout_with = False
 
+            if in_run_plain_scalar:
+                if run_scalar_quote is not None:
+                    if "${{" in raw_line:
+                        errors.append(
+                            f"[gh-actions] Direct '${{{{ ... }}}}' expression interpolation inside run: scalar in {rel}:{lineno} (use env: indirection)"
+                        )
+                    if _scalar_closes_quote(clean_stripped, run_scalar_quote):
+                        in_run_plain_scalar = False
+                        run_scalar_quote = None
+                    continue
+                if indent > run_scalar_indent:
+                    if "${{" in raw_line:
+                        errors.append(
+                            f"[gh-actions] Direct '${{{{ ... }}}}' expression interpolation inside run: scalar in {rel}:{lineno} (use env: indirection)"
+                        )
+                    continue
+                in_run_plain_scalar = False
+
             if in_on_flow:
                 if re.search(r"\bpull_request_target\b", clean_stripped):
                     errors.append(
@@ -103,8 +142,15 @@ def check_github_actions(root: Path) -> list[str]:
                     )
                 if re.search(r"\bworkflow_run\b", clean_stripped):
                     has_workflow_run_trigger = True
-                if "]" in clean_stripped:
+                on_flow_depth += (
+                    clean_stripped.count("[")
+                    + clean_stripped.count("{")
+                    - clean_stripped.count("]")
+                    - clean_stripped.count("}")
+                )
+                if on_flow_depth <= 0:
                     in_on_flow = False
+                    on_flow_depth = 0
                     in_on = False
 
             if indent == 0:
@@ -112,6 +158,7 @@ def check_github_actions(root: Path) -> list[str]:
                 m_on = re.match(r"""^['"]?on['"]?\s*:(.*)$""", clean_stripped)
                 in_on = bool(m_on)
                 in_on_flow = False
+                on_flow_depth = 0
                 on_indent = indent if in_on else -1
                 on_child_indent = None
                 if m_on:
@@ -122,8 +169,15 @@ def check_github_actions(root: Path) -> list[str]:
                         )
                     if re.search(r"\bworkflow_run\b", inline_on):
                         has_workflow_run_trigger = True
-                    if "[" in inline_on and "]" not in inline_on:
+                    flow_delta = (
+                        inline_on.count("[")
+                        + inline_on.count("{")
+                        - inline_on.count("]")
+                        - inline_on.count("}")
+                    )
+                    if flow_delta > 0:
                         in_on_flow = True
+                        on_flow_depth = flow_delta
             elif in_on and indent > on_indent:
                 if on_child_indent is None:
                     on_child_indent = indent
@@ -214,10 +268,20 @@ def check_github_actions(root: Path) -> list[str]:
             m_run_inline = re.match(r"""^(?:-\s+)?['"]?run['"]?\s*:\s*(.*)$""", clean_stripped)
             if m_run_inline:
                 run_val = m_run_inline.group(1).strip()
-                if not YAML_BLOCK_SCALAR_RE.search(clean) and "${{" in run_val:
-                    errors.append(
-                        f"[gh-actions] Direct '${{{{ ... }}}}' expression interpolation inside run: in {rel}:{lineno} (use env: indirection)"
-                    )
+                if not YAML_BLOCK_SCALAR_RE.search(clean):
+                    if "${{" in run_val:
+                        errors.append(
+                            f"[gh-actions] Direct '${{{{ ... }}}}' expression interpolation inside run: in {rel}:{lineno} (use env: indirection)"
+                        )
+                    seq_m = re.match(r"^(\s*-\s+)", clean)
+                    run_scalar_indent = seq_m.end() if seq_m else indent
+                    if run_val and run_val[0] in ("'", '"'):
+                        if not _scalar_closes_quote(run_val[1:], run_val[0]):
+                            in_run_plain_scalar = True
+                            run_scalar_quote = run_val[0]
+                    else:
+                        in_run_plain_scalar = True
+                        run_scalar_quote = None
 
             if YAML_BLOCK_SCALAR_RE.search(clean):
                 seq_m = re.match(r"^(\s*-\s+)", clean)

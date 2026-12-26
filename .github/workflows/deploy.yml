@@ -121,8 +121,8 @@ jobs:
             exit 1
           fi
           case "$CONFIGURED_WORKER_URL" in
-            *$'\r'*|*$'\n'*|*[[:space:]]*)
-              echo "ERROR: vars.WORKER_URL must not contain CR, LF, or whitespace characters." >&2
+            *$'\r'*|*$'\n'*|*[[:space:]]*|*[[:cntrl:]]*)
+              echo "ERROR: vars.WORKER_URL must not contain CR, LF, whitespace, or control characters." >&2
               exit 1
               ;;
           esac
@@ -255,7 +255,7 @@ jobs:
           SMOKE_ACCESS_REQUIRED: ${{ vars.SMOKE_ACCESS_REQUIRED }}
         run: |
           set -euo pipefail
-          SMOKE_ACCESS_REQUIRED_NORM="$(printf '%s' "$SMOKE_ACCESS_REQUIRED" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          SMOKE_ACCESS_REQUIRED_NORM="$(printf '%s' "$SMOKE_ACCESS_REQUIRED" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
           case "$SMOKE_ACCESS_REQUIRED_NORM" in
             ""|"true"|"false") ;;
             *)

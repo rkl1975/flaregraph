@@ -19,10 +19,7 @@ End-to-end synthetic heartbeat check for a deployed FlareGraph Worker:
      - Polls GET /v1/episodes/<uuid>/entities until extracted entities appear (proves Queue,
        AddEpisodeWorkflow, Extraction, Decisions, D1, and Vectorize all succeed)
      - POST /v1/search/nodes to verify hybrid search returns the marker
-     - Always deletes the synthetic episode in trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap cleanup EXIT
+     - Always deletes the synthetic episode in trap cleanup EXIT
 
 Options:
   --url <url>             Worker base URL (or set WORKER_URL env var)

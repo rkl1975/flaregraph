@@ -234,10 +234,15 @@ describe("src/lib/secret-patterns", () => {
 
     const pgpFull = `${pemBegin} PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\nlQOYBFabc123\n${pemEnd} PGP PRIVATE KEY BLOCK-----`;
     const pgpTrunc = `${pemBegin} PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\nlQOYBFabc123`;
-    for (const sample of [pgpFull, pgpTrunc]) {
+    const pgpRealVersion = `${pemBegin} PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2.2.40\nComment: alice@example.com\n\nlQOYBFsecretBody123456`;
+    const encPemSpaced = `${pemBegin} RSA PRIVATE KEY-----\nProc-Type: 4, ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\n\nMIIEowIBAAKCAQEAs3cr3t`;
+    for (const sample of [pgpFull, pgpTrunc, pgpRealVersion, encPemSpaced]) {
       expect(detectFirst(sample)).toBe("private_key");
       const out = redactAll(sample);
       expect(out).not.toContain("lQOYBFabc123");
+      expect(out).not.toContain("lQOYBFsecretBody123456");
+      expect(out).not.toContain("DEK-Info");
+      expect(out).not.toContain("MIIEowIBAAKCAQEAs3cr3t");
       expect(out).toBe("[REDACTED_PRIVATE_KEY]");
     }
 

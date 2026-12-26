@@ -241,6 +241,9 @@ describe("src/observability: secret redaction & structured logger", () => {
       `body={\\"api_key\\":\\"${val}\\"}`,
       `{"msg":"x-api-key: ${val}"}`,
       JSON.stringify({ err: JSON.stringify({ api_key: val }) }),
+      JSON.stringify({ err: JSON.stringify({ token: `ab"cd${val}` }) }),
+      JSON.stringify({ err: JSON.stringify({ api_key: `ab\\cd${val}` }) }),
+      JSON.stringify({ err: JSON.stringify({ token: `a"b\\c\nd${val}` }) }),
       `https://example.test/cb?access_token=${val}&other=ok`,
     ];
     for (const raw of textCases) {
@@ -248,6 +251,7 @@ describe("src/observability: secret redaction & structured logger", () => {
       expect(out, `failed to redact ${raw}`).not.toContain(val);
       expect(out, `missing [REDACTED] for ${raw}`).toContain("[REDACTED]");
     }
+    expect(redactText(`proxy-authorization=Basic ${val}`)).toBe("proxy-authorization=[REDACTED]");
     expect(redactText(`https://example.test/cb?access_token=${val}&other=ok`)).toContain(
       "other=ok",
     );

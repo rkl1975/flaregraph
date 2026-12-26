@@ -149,6 +149,10 @@ describe("src/auth/cloudflare-access: JWKS cooldown throttling", () => {
       "user@team.cloudflareaccess.com",
       "team.cloudflareaccess.com:8443",
       "localhost",
+      "localhost.",
+      "team.local.",
+      "internal",
+      "metadata",
       "127.0.0.1",
       "[::1]",
     ]) {

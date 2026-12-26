@@ -101,21 +101,25 @@ function main() {
 
   process.stdout.write(formatReport(plan, opts));
 
-  if (!opts.apply || plan.eligible.length === 0) {
+  if (!opts.apply) {
     process.exit(0);
   }
 
-  for (const item of plan.eligible) {
-    pkg[item.section][item.name] = item.nextRange;
-  }
-  fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`, "utf-8");
+  const hasEligible = plan.eligible.length > 0;
+  if (hasEligible) {
+    for (const item of plan.eligible) {
+      pkg[item.section][item.name] = item.nextRange;
+    }
+    fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`, "utf-8");
 
-  process.stdout.write("\n==> npm install --ignore-scripts\n");
-  const installRes = runNpm(["install", "--ignore-scripts"], rootDir);
-  if (installRes.status !== 0) {
-    process.exit(installRes.status ?? 1);
+    process.stdout.write("\n==> npm install --ignore-scripts\n");
+    const installRes = runNpm(["install", "--ignore-scripts"], rootDir);
+    if (installRes.status !== 0) {
+      process.exit(installRes.status ?? 1);
+    }
   }
 
+  let syncedAllowScripts = false;
   if (pkg.allowScripts && fs.existsSync(lockPath)) {
     const lockfile = JSON.parse(fs.readFileSync(lockPath, "utf-8"));
     const { nextAllowScripts, changedPackages } = syncAllowScripts(pkg.allowScripts, lockfile);
@@ -139,7 +143,12 @@ function main() {
       if (rebuildRes.status !== 0) {
         process.exit(rebuildRes.status ?? 1);
       }
+      syncedAllowScripts = true;
     }
+  }
+
+  if (!hasEligible && !syncedAllowScripts) {
+    process.exit(0);
   }
 
   if (opts.skipVerify) {

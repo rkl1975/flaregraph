@@ -261,6 +261,29 @@ class GitHubActionsInvariantTests(DiffBaseTestCase):
             errs_pr = "\n".join(LINT.check_github_actions(root))
             self.assertIn("pull_request_target", errs_pr)
 
+            # Multiline flow-mapping on: { ... } and multiline quoted/plain run: scalars
+            multiline_wf = (
+                "name: Multi\n"
+                "on: {\n"
+                "  pull_request_target: {}\n"
+                "}\n"
+                "permissions:\n"
+                "  contents: read\n"
+                "jobs:\n"
+                "  m:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                '      - run: "echo\n'
+                '          ${{ github.head_ref }}"\n'
+                "      - run: echo\n"
+                "          ${{ github.ref_name }}\n"
+            )
+            (root / ".github" / "workflows" / "multi.yml").write_text(multiline_wf, encoding="utf-8")
+            errs_multi = "\n".join(LINT.check_github_actions(root))
+            self.assertIn("pull_request_target", errs_multi)
+            self.assertIn("multi.yml:12", errs_multi)
+            self.assertIn("multi.yml:14", errs_multi)
+
 
 if __name__ == "__main__":
     unittest.main()

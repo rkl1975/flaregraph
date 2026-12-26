@@ -28,7 +28,7 @@ const PEM_HEADER = `-----BEGIN ${PEM_LABEL}PRIVATE KEY(?: BLOCK)?-----`;
 const PEM_FOOTER = `-----END ${PEM_LABEL}PRIVATE KEY(?: BLOCK)?-----`;
 const PEM_COMPLETE_BODY = `(?:(?!-----BEGIN )[\\s\\S]){0,16384}?${PEM_FOOTER}`;
 const PEM_ARMOR_HEADERS =
-  "(?:(?:\\\\r|\\\\n|[\\r\\n])+(?:Proc-Type|DEK-Info|Version|Comment|Charset|Hash):[ \\t]*[A-Za-z0-9,._+()/-]*){0,16}";
+  "(?:(?:\\\\r|\\\\n|[\\r\\n])+(?:Proc-Type|DEK-Info|Version|Comment|Charset|Hash):[ \\tA-Za-z0-9,._+()/@:;-]*){0,16}";
 const PEM_TRUNCATED_BODY = `${PEM_ARMOR_HEADERS}(?:(?:\\\\r|\\\\n|[\\r\\n \\t])+(?!-----BEGIN )[A-Za-z0-9+/=_-]+){0,256}`;
 
 function freezeRule(rule: SecretPatternRule): SecretPatternRule {

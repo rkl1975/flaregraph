@@ -201,6 +201,34 @@ describe("src/services/dlq: replay authorization hardening", () => {
     expect(agentRes.res.status).toBe(409);
     expect(agentRes.data.error).toBe("dlq_payload_redacted");
 
+    // 1b. Missing episode row + redacted createdByKeyId -> 409 dlq_payload_redacted
+    const dlqRedactedKeyId = await recordIngestionDlq(baseEnv.DB, {
+      tenantId: "t-queue",
+      groupId: "personal",
+      workflowId: "wf-sec-keyid",
+      episodeUuid: "ep-missing-keyid",
+      stepName: "persist-episode",
+      error: new Error("Failed before persist"),
+      payload: {
+        tenantId: "t-queue",
+        groupId: "personal",
+        episodeUuid: "ep-missing-keyid",
+        name: "Clean Name",
+        source: "text",
+        content: "Clean body text",
+        createdByKeyId: "token: secretval",
+        referenceTime: "2026-01-01T00:00:00.000Z",
+      },
+    });
+    const keyIdRes = await restRequest<{ error: string }>(
+      harness.app,
+      envWithWf,
+      `/v1/admin/dlq/${dlqRedactedKeyId.id}/replay`,
+      { method: "POST", token: adminKey.rawKey },
+    );
+    expect(keyIdRes.res.status).toBe(409);
+    expect(keyIdRes.data.error).toBe("dlq_payload_redacted");
+
     // 2. Authoritative episode EXISTS, but entityTypes key "token" was redacted -> 409 dlq_payload_redacted
     const epUuid = "ep-with-redacted-hints";
     await baseEnv.DB.prepare(

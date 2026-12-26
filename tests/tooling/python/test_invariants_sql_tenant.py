@@ -95,6 +95,7 @@ class SqlTenantInvariantTests(DiffBaseTestCase):
                 "db.prepare(`DELETE FROM entities WHERE ${scope.clause}`);",
                 "db.prepare(`SELECT uuid FROM episodes WHERE tenant_id = ? ${fooGroupClause}`);",
                 "db.prepare('INSERT INTO ingestion_dlq (id, tenant_id) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET tenant_id = excluded.tenant_id');",
+                "db.prepare('INSERT INTO ingestion_dlq (id, tenant_id) SELECT id, tenant_id FROM ingestion_dlq WHERE tenant_id = ? ON CONFLICT(id) DO UPDATE SET tenant_id = excluded.tenant_id');",
                 "db.prepare('SELECT e.uuid FROM episodes e LEFT JOIN entities n ON n.uuid = e.uuid WHERE e.tenant_id = ?');",
                 "db['prepare']('SELECT uuid FROM episodes');",
                 "db[\"exec\"]('DELETE FROM episodes');",

@@ -81,6 +81,18 @@ function toSagaPromptEpisode(ep: SagaEpisodeRow, idx: number, content: string): 
   };
 }
 
+function safeSliceEnd(text: string, maxLen: number): number {
+  if (maxLen <= 0 || maxLen >= text.length) {
+    return Math.max(0, Math.min(maxLen, text.length));
+  }
+  const prev = text.charCodeAt(maxLen - 1);
+  const next = text.charCodeAt(maxLen);
+  if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+    return maxLen - 1;
+  }
+  return maxLen;
+}
+
 function truncateContentToJsonLength(rawContent: string, maxJsonEncodedChars: number): string {
   if (JSON.stringify(rawContent).length <= maxJsonEncodedChars) {
     return rawContent;
@@ -92,16 +104,16 @@ function truncateContentToJsonLength(rawContent: string, maxJsonEncodedChars: nu
   let high = rawContent.length;
   let best = 0;
   while (low <= high) {
-    const mid = Math.floor((low + high) / 2);
+    const mid = safeSliceEnd(rawContent, Math.floor((low + high) / 2));
     const candidate = `${rawContent.slice(0, mid)}${SAGA_TRUNCATION_SUFFIX}`;
     if (JSON.stringify(candidate).length <= maxJsonEncodedChars) {
       best = mid;
-      low = mid + 1;
+      low = mid === Math.floor((low + high) / 2) ? mid + 1 : mid + 2;
     } else {
-      high = mid - 1;
+      high = Math.floor((low + high) / 2) - 1;
     }
   }
-  return `${rawContent.slice(0, best)}${SAGA_TRUNCATION_SUFFIX}`;
+  return `${rawContent.slice(0, safeSliceEnd(rawContent, best))}${SAGA_TRUNCATION_SUFFIX}`;
 }
 
 function buildSagaPrompt(
@@ -250,7 +262,8 @@ export async function summarizeSaga(
     system: SAGA_SUMMARY_SYSTEM_PROMPT,
     prompt: boundedPrompt,
   });
-  const summary = generated.trim().slice(0, SAGA_SUMMARY_MAX_CHARS);
+  const trimmedSummary = generated.trim();
+  const summary = trimmedSummary.slice(0, safeSliceEnd(trimmedSummary, SAGA_SUMMARY_MAX_CHARS));
   const updatedAt = (deps.now ? deps.now() : new Date()).toISOString();
 
   await deps.db

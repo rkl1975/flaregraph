@@ -356,11 +356,11 @@ def _analyze_sql_unit(
     for sub in subqueries:
         errors.extend(_analyze_sql_unit(sub, local_ctes, verified_builders))
 
-    # 6. Plain INSERT ... VALUES (...) without SELECT only needs ON CONFLICT DO UPDATE guard check
+    # 6. INSERT always checks ON CONFLICT DO UPDATE guard; VALUES-only INSERT returns immediately
     if re.match(r"^INSERT\b", stripped_subs, re.IGNORECASE):
+        errors.extend(_check_insert_on_conflict_guard(body, stripped_subs))
         m_ins_sel = re.search(r"\bSELECT\b", stripped_subs, re.IGNORECASE)
         if not m_ins_sel:
-            errors.extend(_check_insert_on_conflict_guard(body, stripped_subs))
             return errors
         stripped_subs = stripped_subs[m_ins_sel.start() :]
 

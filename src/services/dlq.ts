@@ -258,7 +258,9 @@ export async function replayDlqService(
       containsRedactionMarker(rawPayload.saga) ||
       containsRedactionMarker(rawPayload.sagaPreviousEpisodeUuid) ||
       containsRedactionMarker(rawPayload.source) ||
-      containsRedactionMarker(rawPayload.referenceTime)
+      containsRedactionMarker(rawPayload.referenceTime) ||
+      containsRedactionMarker(rawPayload.createdByKeyId) ||
+      (!existing.episode_uuid && containsRedactionMarker(rawPayload.episodeUuid))
     ) {
       throw new ServiceError(
         409,
@@ -281,15 +283,16 @@ export async function replayDlqService(
     );
   }
 
-  const replayParams = buildReplayParamsFromDlq(
-    claimed,
-    parseRawDlqPayload(claimed.payload),
-    episodeRow,
-    nowMs,
-    auth.keyId,
-  );
+  let replayParams: AddEpisodeParams;
   let instance: WorkflowInstance;
   try {
+    replayParams = buildReplayParamsFromDlq(
+      claimed,
+      parseRawDlqPayload(claimed.payload),
+      episodeRow,
+      nowMs,
+      auth.keyId,
+    );
     instance = await workflowBinding.create({ params: replayParams });
   } catch (err) {
     await releaseDlqEntryClaim(deps.db, targetTenantId, parsed.id, nowMs);

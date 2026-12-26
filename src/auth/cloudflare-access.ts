@@ -92,6 +92,8 @@ function normalizeTeamDomain(rawDomain: string | undefined): string {
     parsed.search !== "" ||
     parsed.hash !== "" ||
     host === "localhost" ||
+    host.endsWith(".") ||
+    !host.includes(".") ||
     host.endsWith(".localhost") ||
     host.endsWith(".local") ||
     host.endsWith(".internal") ||
@@ -156,6 +158,7 @@ async function fetchJwksForDomain(
   }
 
   if (response.status >= 300 && response.status < 400) {
+    void response.body?.cancel().catch(() => {});
     throw new AuthError(
       503,
       "cf_access_jwks_unavailable",
@@ -164,6 +167,7 @@ async function fetchJwksForDomain(
   }
 
   if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
     throw new AuthError(
       503,
       "cf_access_jwks_unavailable",

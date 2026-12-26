@@ -386,6 +386,12 @@ export async function addTriplet(
             (rec) => !(rec.kind === "f" && rec.uuid === edgeUuid),
           );
         }
+      } else {
+        throw new ServiceError(
+          409,
+          "edge_conflict",
+          `Concurrent delete detected while writing edge '${edgeUuid}'`,
+        );
       }
     }
   }

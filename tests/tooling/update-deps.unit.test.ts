@@ -42,6 +42,7 @@ describe("scripts/lib/deps-planner.mjs", () => {
     );
     expect(scriptSource).toContain('["install", "--ignore-scripts"]');
     expect(scriptSource).toContain("!opts.syncAllowScripts");
+    expect(scriptSource).toContain("if (!hasEligible && !syncedAllowScripts)");
     expect(scriptSource).toContain('["audit", "--audit-level=high"]');
     expect(scriptSource).not.toContain("--omit=dev");
   });

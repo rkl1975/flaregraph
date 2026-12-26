@@ -37,7 +37,7 @@ const NAMED_SECRET_NAMES = [
 ].join("|");
 
 const JSON_ESCAPED_SECRET_PAIR_PATTERN = new RegExp(
-  `(\\\\")(${NAMED_SECRET_NAMES})(\\\\"\\s*:\\s*\\\\")((?:\\\\\\\\["\\\\/bfnrt]|\\\\\\\\u[0-9a-fA-F]{4}|[^"\\\\\\r\\n])*)(\\\\")`,
+  String.raw`(\\")(${NAMED_SECRET_NAMES})(\\"\s*:\s*\\")((?:\\\\\\\\|\\\\\\"|\\\\[bfnrt/]|\\\\u[0-9a-fA-F]{4}|[^"\\\r\n])*)(\\")`,
   "gi",
 );
 
@@ -55,7 +55,7 @@ const AUTHORIZATION_HEADER_PATTERN =
   /(^|[\s,&?;({"'[])(authorization|proxy-authorization)(\s*[=:]\s*)(?:[A-Za-z][A-Za-z0-9._-]{0,31}[ \t]+(?:\[REDACTED\]|[^\s"',;\r\n&\]}]+)|[^\s"',;\r\n&\]}]+)/gi;
 
 const HEADER_OR_PARAM_SECRET_PATTERN = new RegExp(
-  `(^|[\\s,&?;({"'\\[])(${NAMED_SECRET_NAMES})(\\s*[=:]\\s*)(?:Bearer\\s+(?:\\[REDACTED\\]|[A-Za-z0-9._~+/=:-]+)|Basic\\s+(?:\\[REDACTED\\]|[A-Za-z0-9+/=]+)|[^\\s"',;\\r\\n&\\]}]+(?:;\\s*[^=\\s"',;\\r\\n\\]}]+=[^\\s"',;\\r\\n;\\]}]+)*)`,
+  `(^|[\\s,&?;({"'\\[])(${NAMED_SECRET_NAMES})(\\s*[=:]\\s*)(?:\\[REDACTED\\]|Bearer\\s+(?:\\[REDACTED\\]|[A-Za-z0-9._~+/=:-]+)|Basic\\s+(?:\\[REDACTED\\]|[A-Za-z0-9+/=]+)|[^\\s"',;\\r\\n&\\]}]+(?:;\\s*[^=\\s"',;\\r\\n\\]}]+=[^\\s"',;\\r\\n;\\]}]+)*)`,
   "gi",
 );
 
