@@ -37,7 +37,6 @@ const PEM_FOOTER_RE = new RegExp(PEM_FOOTER);
 const PEM_ARMOR_LINE_RE =
   /^(?:Proc-Type|DEK-Info|Version|Comment|Charset|Hash):[ \tA-Za-z0-9,._+()/@:;-]*$/i;
 const PEM_BODY_LINE_RE = /^[A-Za-z0-9+/=_-]+$/;
-const PEM_NEWLINE_DELIM_RE = /^(?:\\+[rn]|[\r\n])+/;
 
 // Allow JSON-escaped whitespace sequences (\n, \t, \r, \b, \f, \uXXXX) directly
 // before non-PEM tokens so normalized JSON episodes and logs cannot bypass scanning.
@@ -153,11 +152,11 @@ const AWS_SECRET_ACCESS_KEY_RULE = freezeRule({
   id: "aws_secret_access_key",
   category: "aws_secret_access_key",
   detectPattern: new RegExp(
-    `${LEAD}aws_secret_access_key\\s*[=:]\\s*["']?[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])`,
+    `${LEAD}aws_secret_access_key["']?\\s*[=:]\\s*["']?[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])`,
     "i",
   ),
   redactPattern: {
-    source: `${LEAD}(aws_secret_access_key\\s*[=:]\\s*["']?)[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])`,
+    source: `${LEAD}(aws_secret_access_key["']?\\s*[=:]\\s*["']?)[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])`,
     flags: "gi",
   },
   replacement: "$1[REDACTED]",
@@ -278,27 +277,74 @@ export function createRedactRegExp(rule: SecretPatternRule): RegExp {
   return new RegExp(rule.redactPattern.source, rule.redactPattern.flags);
 }
 
+function matchSinglePemNewlineDelimLength(input: string, pos: number, limit: number): number {
+  if (pos >= limit) {
+    return 0;
+  }
+  const ch = input[pos];
+  if (ch === "\r") {
+    return pos + 1 < limit && input[pos + 1] === "\n" ? 2 : 1;
+  }
+  if (ch === "\n") {
+    return 1;
+  }
+  if (ch === "\\") {
+    let p = pos;
+    while (p < limit && input[p] === "\\") {
+      p += 1;
+    }
+    const slashCount = p - pos;
+    if (p < limit && input[p] === "n") {
+      return slashCount + 1;
+    }
+    if (p < limit && input[p] === "r") {
+      let afterR = p + 1;
+      let q = afterR;
+      while (q < limit && input[q] === "\\") {
+        q += 1;
+      }
+      if (q > afterR && q < limit && input[q] === "n") {
+        afterR = q + 1;
+      }
+      return afterR - pos;
+    }
+  }
+  return 0;
+}
+
+function matchPemNewlineDelimLength(input: string, pos: number, limit: number): number {
+  let cursor = pos;
+  while (cursor < limit) {
+    const step = matchSinglePemNewlineDelimLength(input, cursor, limit);
+    if (step === 0) {
+      break;
+    }
+    cursor += step;
+  }
+  return cursor - pos;
+}
+
 function findNextPemDelimEnd(
   input: string,
   from: number,
+  limit = input.length,
 ): { nextLineStart: number; lineEnd: number } {
   let idx = from;
-  while (idx < input.length) {
-    const ch = input[idx];
-    if (ch === "\r" || ch === "\n") {
-      const m = PEM_NEWLINE_DELIM_RE.exec(input.slice(idx, idx + 32));
-      const step = m ? m[0].length : 1;
+  while (idx < limit) {
+    const step = matchPemNewlineDelimLength(input, idx, limit);
+    if (step > 0) {
       return { lineEnd: idx, nextLineStart: idx + step };
     }
-    if (ch === "\\") {
-      const m = PEM_NEWLINE_DELIM_RE.exec(input.slice(idx, idx + 32));
-      if (m) {
-        return { lineEnd: idx, nextLineStart: idx + m[0].length };
+    if (input[idx] === "\\") {
+      // Skip consecutive backslashes in one O(n) pass so long runs never re-scan quadratically.
+      while (idx < limit && input[idx] === "\\") {
+        idx += 1;
       }
+      continue;
     }
     idx += 1;
   }
-  return { lineEnd: input.length, nextLineStart: input.length };
+  return { lineEnd: limit, nextLineStart: limit };
 }
 
 /**
@@ -343,18 +389,16 @@ export function redactPemBlocks(input: string): string {
     let pos = headerEnd;
     let inBody = false;
     while (pos < searchSliceEnd) {
-      const delimMatch = PEM_NEWLINE_DELIM_RE.exec(
-        input.slice(pos, Math.min(searchSliceEnd, pos + 32)),
-      );
-      if (!delimMatch) {
+      const delimLen = matchPemNewlineDelimLength(input, pos, searchSliceEnd);
+      if (delimLen === 0) {
         break;
       }
-      const lineStart = pos + delimMatch[0].length;
+      const lineStart = pos + delimLen;
       if (lineStart >= searchSliceEnd) {
         pos = lineStart;
         break;
       }
-      const { lineEnd, nextLineStart } = findNextPemDelimEnd(input, lineStart);
+      const { lineEnd, nextLineStart } = findNextPemDelimEnd(input, lineStart, searchSliceEnd);
       const boundedEnd = Math.min(lineEnd, searchSliceEnd);
       const rawLine = input.slice(lineStart, boundedEnd);
       const trimmedLine = rawLine.trim();

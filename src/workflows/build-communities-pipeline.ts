@@ -44,8 +44,7 @@ export async function runBuildCommunitiesPipeline(
 
   const clusterResult = await deps.step.do(
     "cluster-graph",
-    (): Promise<ClusterGraphResult> =>
-      executeClusterGraphStep(deps.db, deps.vectorize, params, nowFn),
+    (): Promise<ClusterGraphResult> => executeClusterGraphStep(deps.db, deps.vectorize, params),
   );
 
   if (clusterResult.communityUuids.length === 0) {
@@ -59,18 +58,18 @@ export async function runBuildCommunitiesPipeline(
   }
 
   let summarizedCount = 0;
-  const batches = chunkArray(clusterResult.communityUuids, COMMUNITY_SUMMARIZE_BATCH_SIZE);
+  const batches = chunkArray(clusterResult.clusters, COMMUNITY_SUMMARIZE_BATCH_SIZE);
 
   for (let batchIdx = 0; batchIdx < batches.length; batchIdx++) {
-    const batchUuids = batches[batchIdx] ?? [];
-    if (batchUuids.length === 0) {
+    const batchClusters = batches[batchIdx] ?? [];
+    if (batchClusters.length === 0) {
       continue;
     }
 
     const batchRes = await deps.step.do(
       `summarize-community-batch-${batchIdx}`,
       (): Promise<SummarizeCommunityBatchResult> =>
-        executeSummarizeCommunityBatchStep(deps, params, batchUuids, nowFn),
+        executeSummarizeCommunityBatchStep(deps, params, batchClusters, nowFn),
     );
 
     summarizedCount += batchRes.updatedCount;

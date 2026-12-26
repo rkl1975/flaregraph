@@ -235,6 +235,7 @@ describe("src/workflows/build-communities: BuildCommunitiesWorkflow & runBuildCo
 
     const clusterStepOutput = steps[0]?.result as Record<string, unknown>;
     expect(Object.keys(clusterStepOutput).sort()).toEqual([
+      "clusters",
       "communityUuids",
       "previousCommunityUuids",
       "totalCommunities",
@@ -885,6 +886,18 @@ describe("src/workflows/build-communities: BuildCommunitiesWorkflow & runBuildCo
       .bind("tenant-m4-comm", oldCommUuid)
       .first<{ name: string; summary: string }>();
     expect(preservedRow).toEqual({ name: "Preserved Community", summary: "Keep me" });
+    const emptyRows = await testEnv.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM communities WHERE tenant_id = ? AND group_id = 'g-keep' AND text_sha256 = ''",
+    )
+      .bind("tenant-m4-comm")
+      .first<{ cnt: number }>();
+    expect(emptyRows?.cnt).toBe(0);
+    const totalRows = await testEnv.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM communities WHERE tenant_id = ? AND group_id = 'g-keep'",
+    )
+      .bind("tenant-m4-comm")
+      .first<{ cnt: number }>();
+    expect(totalRows?.cnt).toBe(1);
     const preservedVecId = await toVectorId("tenant-m4-comm", "c", oldCommUuid);
     expect(await mockVec.getByIds([preservedVecId])).toHaveLength(1);
   });

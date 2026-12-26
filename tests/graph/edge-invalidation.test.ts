@@ -1290,6 +1290,55 @@ describe("src/graph/edge-invalidation: resolveAndInvalidateEdgeBatch", () => {
     );
     expect(laterRes.stats.preClosed).toBe(0);
 
+    // SEC-006: valid_at > 2100 falling back to referenceTime=2026-01-01 must NOT pre-close against a 2026-06-01 edge
+    const epHist = "f6000000-0000-0000-0000-000000000003";
+    const midEdgeUuid = "f6000000-0000-0000-0000-000000000013";
+    await seedEpisodeRow(testEnv.DB, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      episodeUuid: epHist,
+      content: "Historical vs future check",
+      referenceTime: "2026-01-01T00:00:00.000Z",
+    });
+    await seedEdgeRow(testEnv.DB, vectorize, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      uuid: midEdgeUuid,
+      sourceUuid: aliceUuid,
+      targetUuid: acmeUuid,
+      name: "WORKS_AT",
+      fact: "Alice works at Acme in June 2026",
+      episodeUuid: epHist,
+      validAt: "2026-06-01T00:00:00.000Z",
+    });
+    const farFutureRes = await resolveAndInvalidateEdgeBatch(
+      {
+        db: testEnv.DB,
+        vectorize,
+        embedding: alwaysYesAi.ai.embedding,
+        decision: alwaysYesAi.ai.decision,
+      },
+      {
+        tenantId: "tenant-a",
+        groupId: "main",
+        episodeUuid: epHist,
+        referenceTime: "2026-01-01T00:00:00.000Z",
+        nowIso: "2026-12-06T12:00:00.000Z",
+        nameToUuid: { alice: aliceUuid, acme: acmeUuid },
+        facts: [
+          {
+            source_entity_name: "Alice",
+            target_entity_name: "Acme",
+            name: "WORKS_AT",
+            fact: "Alice teleports in 9999",
+            valid_at: "9999-12-31T00:00:00.000Z",
+          },
+        ],
+      },
+    );
+    expect(farFutureRes.stats.preClosed).toBe(0);
+    expect(farFutureRes.invalidatedUuids).toEqual([]);
+
     // SEC-008: shared decision budget caps 100 same-pair facts at 100 decision calls
     const budget = { remaining: 100 };
     const manyFacts = Array.from({ length: 100 }, (_, i) => ({

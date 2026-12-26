@@ -200,13 +200,15 @@ export function syncAllowScripts(allowScripts, lockfile) {
     if (installedVersion && installedVersion !== version) {
       const nextKey = `${name}@${installedVersion}`;
       nextAllowScripts[nextKey] = allowed;
-      seenPins.add(nextKey);
-      if (allowed) {
+      if (allowed === true) {
+        seenPins.add(nextKey);
         changedPackages.push({ name, from: version, to: installedVersion });
       }
     } else {
       nextAllowScripts[key] = allowed;
-      seenPins.add(key);
+      if (allowed === true) {
+        seenPins.add(key);
+      }
     }
   }
 

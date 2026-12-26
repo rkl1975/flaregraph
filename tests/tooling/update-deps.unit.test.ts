@@ -194,5 +194,14 @@ describe("scripts/lib/deps-planner.mjs", () => {
         version: "0.28.9",
       },
     ]);
+
+    // Explicit false pin in allowScripts must still be reported as unpinned when lockfile has hasInstallScript: true (SEC-022)
+    const deniedResult = syncAllowScripts(
+      { "esbuild@0.28.2": false },
+      { packages: { "node_modules/esbuild": { version: "0.28.2", hasInstallScript: true } } },
+    );
+    expect(deniedResult.unpinnedPackages).toEqual([
+      { name: "esbuild", path: "node_modules/esbuild", version: "0.28.2" },
+    ]);
   });
 });

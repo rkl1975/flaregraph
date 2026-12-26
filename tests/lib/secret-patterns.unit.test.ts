@@ -331,6 +331,11 @@ describe("src/lib/secret-patterns", () => {
     const cases: Array<[string, string, string]> = [
       [awsTemp, "aws_access_key", `ASIA${"123"}`],
       [awsSecret, "aws_secret_access_key", "aws_secret_access_key=tooshort"],
+      [
+        `{"aws_secret_access_key":"${"a1B2/+=c".repeat(5)}"}`,
+        "aws_secret_access_key",
+        '{"aws_secret_access_key":"short"}',
+      ],
       [slackTok, "slack_token", slackNeg],
       [stripeLive, "stripe_live_key", `sk_test_${"A1b2C3d4".repeat(3)}`],
       [stripeRk, "stripe_live_key", `rk_test_${"Z9y8X7w6".repeat(3)}`],
@@ -369,5 +374,12 @@ describe("src/lib/secret-patterns", () => {
       const redTrunc = redactAll(truncated);
       expect(redTrunc, `truncated depth=${depth}`).not.toContain("SECRETKEYLINE");
     }
+
+    // Depth-5 / 40-backslash truncated PEM must not hit any slice cap (SEC-021)
+    const slash40 = "\\".repeat(40);
+    const deepTrunc = `${pemBegin("RSA ")}${slash40}n${bodyLines[0]}${slash40}n${bodyLines[1]}`;
+    const redDeep = redactAll(deepTrunc);
+    expect(redDeep).not.toContain("SECRETKEYLINE");
+    expect(redDeep).toContain("[REDACTED_PRIVATE_KEY]");
   });
 });

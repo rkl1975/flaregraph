@@ -354,12 +354,24 @@ def check_deploy_workflow_guards(rel: Path, content: str) -> list[str]:
                         continue
                     and_terms = [_unwrap_parens(t) for t in _split_top_level_op(b_clean, "&&")]
                     if any(dispatch_re.match(t) for t in and_terms):
-                        if not re.search(
-                            r"github\.ref\s*==\s*['\"]refs/heads/(?:main|staging)['\"]",
-                            b_clean,
-                        ):
+                        def _restricts_github_ref(expr: str) -> bool:
+                            e = _unwrap_parens(expr)
+                            if re.match(
+                                r"^github\.ref\s*==\s*['\"]refs/heads/(?:main|staging)['\"]$",
+                                e,
+                            ):
+                                return True
+                            or_parts = _split_top_level_op(e, "||")
+                            if len(or_parts) > 1:
+                                return all(_restricts_github_ref(p) for p in or_parts)
+                            and_parts = _split_top_level_op(e, "&&")
+                            if len(and_parts) > 1:
+                                return any(_restricts_github_ref(p) for p in and_parts)
+                            return False
+
+                        if not _restricts_github_ref(b_clean):
                             errors.append(
-                                f"[deploy-guard] jobs.{job_name}.if workflow_dispatch branch in {rel} must restrict github.ref"
+                                f"[deploy-guard] jobs.{job_name}.if workflow_dispatch branch in {rel} must restrict github.ref as a top-level AND term"
                             )
                         continue
                     for label, pattern in required_guards:
@@ -368,7 +380,12 @@ def check_deploy_workflow_guards(rel: Path, content: str) -> list[str]:
                                 f"[deploy-guard] jobs.{job_name}.if in {rel} missing required workflow_run guard: {label}"
                             )
 
-    if not re.search(r"gh\s+api[^\n]*git/ref/heads/", content):
+    uncommented_lines = [
+        strip_yaml_inline_comment(line)
+        for line in content.splitlines()
+        if not line.lstrip().startswith("#")
+    ]
+    if not any(re.search(r"gh\s+api[^\n]*git/ref/heads/", line) for line in uncommented_lines):
         errors.append(
             f"[deploy-guard] {rel} missing required gh api branch freshness check (git/ref/heads/)"
         )

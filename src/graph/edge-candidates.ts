@@ -255,6 +255,18 @@ export async function evaluateTemporalInvalidation(params: {
     if (isYearBeyondMax(candidate.valid_at)) {
       continue;
     }
+    const candidateValidAtStr =
+      normalizeExtractedTimestamp(candidate.valid_at) ??
+      normalizeExtractedTimestamp(candidate.created_at) ??
+      nowIso;
+    const candidateValidAtMs = parseIsoTimestampMs(
+      candidateValidAtStr,
+      candidate.created_at,
+      nowIso,
+    );
+    if (candidateValidAtMs > futureCeilingMs) {
+      continue;
+    }
     if (params.decisionBudget && params.decisionBudget.remaining <= 0) {
       break;
     }
@@ -301,7 +313,7 @@ export async function evaluateTemporalInvalidation(params: {
       if (!newIsFuture) {
         toInvalidateUuids.push(candidate.uuid);
       }
-    } else if (existingValidAtMs <= futureCeilingMs) {
+    } else if (!params.skipInvalidation && existingValidAtMs <= futureCeilingMs) {
       // Out-of-order historical fact (new.valid_at < existing.valid_at):
       // keep the newer existing edge active, and pre-close the historical fact.
       // Never let a future-dated existing edge pre-close an incoming fact (SEC-006).

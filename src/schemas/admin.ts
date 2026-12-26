@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  BoundedJsonAttributesSchema,
   CanonicalIsoTimestampSchema,
   DecisionProviderSchema,
   EmbeddingProviderSchema,
@@ -79,7 +80,7 @@ export const ImportEntityRecordSchema = z.object({
   labels: z.array(NonEmptyStringSchema.max(64)).max(20).default(["Entity"]),
   summary: z.string().max(8192).default(""),
   text_sha256: NonEmptyStringSchema.optional(),
-  attributes: z.record(z.string(), z.unknown()).nullable().optional(),
+  attributes: BoundedJsonAttributesSchema.nullable().optional(),
   created_at: CanonicalIsoTimestampSchema.optional(),
   updated_at: CanonicalIsoTimestampSchema.optional(),
 });
@@ -106,7 +107,7 @@ export const ImportEdgeRecordSchema = z.object({
   valid_at: CanonicalIsoTimestampSchema.nullable().optional(),
   invalid_at: CanonicalIsoTimestampSchema.nullable().optional(),
   expired_at: CanonicalIsoTimestampSchema.nullable().optional(),
-  attributes: z.record(z.string(), z.unknown()).nullable().optional(),
+  attributes: BoundedJsonAttributesSchema.nullable().optional(),
 });
 export type ImportEdgeRecord = z.infer<typeof ImportEdgeRecordSchema>;
 

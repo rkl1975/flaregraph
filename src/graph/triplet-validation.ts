@@ -2,7 +2,15 @@ import { AuthError } from "../auth/types";
 import type { EdgeRecord, EntityRecord } from "../db/types";
 import { canonicalJson } from "../lib/canonical-json";
 import { parseJsonStringArray } from "../lib/collections";
-import { computeEntityTextSha256, normalizeEntityName } from "./text";
+import {
+  computeEntityTextSha256,
+  MAX_ATTRIBUTES_KEYS,
+  MAX_ENTITY_LABEL_CHARS,
+  MAX_ENTITY_LABELS,
+  normalizeEntityName,
+} from "./text";
+
+const MAX_ATTRIBUTES_SERIALIZED_CHARS = 8192;
 
 export interface TripletEntityInput {
   uuid?: string;
@@ -90,9 +98,23 @@ function assertOptionalLabels(value: unknown, field: string): string[] | undefin
       throw new AuthError(400, "invalid_input", `${field} entries must be non-empty strings`);
     }
     const trimmed = item.trim();
+    if (trimmed.length > MAX_ENTITY_LABEL_CHARS) {
+      throw new AuthError(
+        400,
+        "invalid_input",
+        `${field} entries must not exceed ${MAX_ENTITY_LABEL_CHARS} chars`,
+      );
+    }
     if (!normalized.includes(trimmed)) {
       normalized.push(trimmed);
     }
+  }
+  if (normalized.length > MAX_ENTITY_LABELS) {
+    throw new AuthError(
+      400,
+      "invalid_input",
+      `${field} must not exceed ${MAX_ENTITY_LABELS} entries`,
+    );
   }
   return normalized;
 }
@@ -107,7 +129,34 @@ export function assertOptionalAttributes(
   if (typeof value !== "object" || Array.isArray(value)) {
     throw new AuthError(400, "invalid_input", `${field} must be a plain object or null`);
   }
-  return value as Record<string, unknown>;
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (keys.length > MAX_ATTRIBUTES_KEYS) {
+    throw new AuthError(
+      400,
+      "invalid_input",
+      `${field} must not exceed ${MAX_ATTRIBUTES_KEYS} keys`,
+    );
+  }
+  for (const key of keys) {
+    if (key.length > 64) {
+      throw new AuthError(400, "invalid_input", `${field} keys must not exceed 64 chars`);
+    }
+  }
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(record);
+  } catch {
+    throw new AuthError(400, "invalid_input", `${field} must be JSON-serializable`);
+  }
+  if (serialized.length > MAX_ATTRIBUTES_SERIALIZED_CHARS) {
+    throw new AuthError(
+      400,
+      "invalid_input",
+      `${field} must not exceed ${MAX_ATTRIBUTES_SERIALIZED_CHARS} serialized chars`,
+    );
+  }
+  return record;
 }
 
 function attributesJsonEqual(a: string | null, b: string | null): boolean {

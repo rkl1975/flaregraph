@@ -187,6 +187,28 @@ class WranglerInvariantTests(DiffBaseTestCase):
             errs_acc = "\n".join(LINT.check_wrangler_config(root))
             self.assertIn("CF_ACCESS_ENABLED='true' requires preview_urls: false", errs_acc)
 
+            # Null routes, empty route string, bare host vs path wildcard, and default :443 port overlap (SEC-009)
+            cfg["preview_urls"] = False
+            cfg["routes"] = [{"pattern": "api.example.com"}]
+            cfg["env"]["staging"]["routes"] = None
+            (root / "wrangler.local.jsonc").write_text(json.dumps(cfg), encoding="utf-8")
+            self.assertIn("must explicitly set 'routes'", "\n".join(LINT.check_wrangler_config(root)))
+
+            del cfg["env"]["staging"]["routes"]
+            cfg["env"]["staging"]["route"] = ""
+            (root / "wrangler.local.jsonc").write_text(json.dumps(cfg), encoding="utf-8")
+            self.assertIn("must explicitly set 'routes'", "\n".join(LINT.check_wrangler_config(root)))
+
+            del cfg["env"]["staging"]["route"]
+            cfg["env"]["staging"]["routes"] = [{"pattern": "api.example.com/v1/*"}]
+            (root / "wrangler.local.jsonc").write_text(json.dumps(cfg), encoding="utf-8")
+            self.assertIn("must not overlap", "\n".join(LINT.check_wrangler_config(root)))
+
+            cfg["routes"] = [{"pattern": "api.example.com:443/*"}]
+            cfg["env"]["staging"]["routes"] = [{"pattern": "api.example.com/*"}]
+            (root / "wrangler.local.jsonc").write_text(json.dumps(cfg), encoding="utf-8")
+            self.assertIn("must not overlap", "\n".join(LINT.check_wrangler_config(root)))
+
     def test_workflow_export_parity(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

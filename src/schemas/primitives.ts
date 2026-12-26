@@ -12,6 +12,27 @@ export const MAX_DLQ_LIMIT = 200;
 export const MAX_EPISODE_BODY_CHARS = 32_768;
 export const MAX_SCHEMA_TYPE_ENTRIES = 20;
 export const MAX_SCHEMA_TYPE_VALUE_CHARS = 100;
+export const MAX_JSON_ATTRIBUTES_KEYS = 50;
+export const MAX_JSON_ATTRIBUTE_KEY_CHARS = 64;
+export const MAX_JSON_ATTRIBUTES_CHARS = 8192;
+
+export const BoundedJsonAttributesSchema = z
+  .record(z.string().max(MAX_JSON_ATTRIBUTE_KEY_CHARS), z.unknown())
+  .refine(
+    (rec) => {
+      if (Object.keys(rec).length > MAX_JSON_ATTRIBUTES_KEYS) {
+        return false;
+      }
+      try {
+        return JSON.stringify(rec).length <= MAX_JSON_ATTRIBUTES_CHARS;
+      } catch {
+        return false;
+      }
+    },
+    {
+      message: `attributes must not exceed ${MAX_JSON_ATTRIBUTES_KEYS} keys or ${MAX_JSON_ATTRIBUTES_CHARS} serialized chars`,
+    },
+  );
 
 export const BoundedTypeHintRecordSchema = z
   .record(

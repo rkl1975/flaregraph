@@ -20,7 +20,13 @@ const MAX_COMMUNITY_ENTITY_SUMMARY_CHARS = 2_000;
 const MAX_COMMUNITY_FACT_NAME_CHARS = 256;
 const MAX_COMMUNITY_FACT_CHARS = 2_000;
 
+export type PlannedCommunity = {
+  uuid: string;
+  memberUuids: string[];
+};
+
 export type ClusterGraphResult = {
+  clusters: PlannedCommunity[];
   communityUuids: string[];
   previousCommunityUuids: string[];
   totalCommunities: number;
@@ -247,7 +253,6 @@ export async function executeClusterGraphStep(
   db: D1Database,
   vectorize: TenantVectorizeClient,
   params: BuildCommunitiesParams,
-  nowFn: () => Date,
 ): Promise<ClusterGraphResult> {
   const entitiesRes = await db
     .prepare("SELECT uuid FROM entities WHERE tenant_id = ? AND group_id = ? ORDER BY uuid ASC")
@@ -289,42 +294,22 @@ export async function executeClusterGraphStep(
         .bind(params.tenantId, params.groupId)
         .run();
     }
-    return { communityUuids: [], previousCommunityUuids: [], totalCommunities: 0 };
+    return { clusters: [], communityUuids: [], previousCommunityUuids: [], totalCommunities: 0 };
   }
 
-  const nowIso = nowFn().toISOString();
+  // Defer D1 inserts until summarization + embedding + Vectorize succeed so failed
+  // rebuilds never strand empty placeholder communities or advance updated_at (SEC-007).
+  const plannedClusters: PlannedCommunity[] = [];
   const communityUuids: string[] = [];
-  const statements: D1PreparedStatement[] = [];
 
-  for (let idx = 0; idx < clusters.length; idx++) {
-    const members = clusters[idx] ?? [];
+  for (const members of clusters) {
     const communityUuid = crypto.randomUUID();
     communityUuids.push(communityUuid);
-
-    statements.push(
-      db
-        .prepare(
-          `INSERT INTO communities (
-            tenant_id, uuid, group_id, name, summary, member_entity_uuids, text_sha256, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .bind(
-          params.tenantId,
-          communityUuid,
-          params.groupId,
-          `Community ${idx + 1}`,
-          "",
-          JSON.stringify(members),
-          "",
-          nowIso,
-          nowIso,
-        ),
-    );
+    plannedClusters.push({ uuid: communityUuid, memberUuids: members });
   }
 
-  await runD1Batches(db, statements);
-
   return {
+    clusters: plannedClusters,
     communityUuids,
     previousCommunityUuids,
     totalCommunities: communityUuids.length,
@@ -370,34 +355,48 @@ export async function executeSummarizeCommunityBatchStep(
     embedding: EmbeddingProvider;
   },
   params: BuildCommunitiesParams,
-  batchUuids: readonly string[],
+  batch: readonly (string | PlannedCommunity)[],
   nowFn: () => Date,
 ): Promise<SummarizeCommunityBatchResult> {
-  const placeholders = batchUuids.map(() => "?").join(", ");
-  const communitiesRes = await deps.db
-    .prepare(
-      `SELECT uuid, member_entity_uuids
-         FROM communities
-        WHERE tenant_id = ?
-          AND group_id = ?
-          AND uuid IN (${placeholders})`,
-    )
-    .bind(params.tenantId, params.groupId, ...batchUuids)
-    .all<CommunityMemberRow>();
+  const stringUuids = batch.filter((item): item is string => typeof item === "string");
+  const communityByUuid = new Map<string, CommunityMemberRow>();
+  if (stringUuids.length > 0) {
+    const placeholders = stringUuids.map(() => "?").join(", ");
+    const communitiesRes = await deps.db
+      .prepare(
+        `SELECT uuid, member_entity_uuids
+           FROM communities
+          WHERE tenant_id = ?
+            AND group_id = ?
+            AND uuid IN (${placeholders})`,
+      )
+      .bind(params.tenantId, params.groupId, ...stringUuids)
+      .all<CommunityMemberRow>();
+    for (const row of communitiesRes.results) {
+      communityByUuid.set(row.uuid, row);
+    }
+  }
 
-  const communityByUuid = new Map(communitiesRes.results.map((row) => [row.uuid, row]));
   const orderedCommunities: Array<{ uuid: string; memberUuids: string[] }> = [];
   const uniqueMembers = new Set<string>();
 
-  for (const uuid of batchUuids) {
-    const row = communityByUuid.get(uuid);
-    if (!row) {
-      continue;
-    }
-    const memberUuids = parseDistinctJsonStringArray(row.member_entity_uuids);
-    orderedCommunities.push({ uuid: row.uuid, memberUuids });
-    for (const memberUuid of memberUuids) {
-      uniqueMembers.add(memberUuid);
+  for (const item of batch) {
+    if (typeof item === "string") {
+      const row = communityByUuid.get(item);
+      if (!row) {
+        continue;
+      }
+      const memberUuids = parseDistinctJsonStringArray(row.member_entity_uuids);
+      orderedCommunities.push({ uuid: row.uuid, memberUuids });
+      for (const memberUuid of memberUuids) {
+        uniqueMembers.add(memberUuid);
+      }
+    } else {
+      const memberUuids = Array.from(new Set(item.memberUuids));
+      orderedCommunities.push({ uuid: item.uuid, memberUuids });
+      for (const memberUuid of memberUuids) {
+        uniqueMembers.add(memberUuid);
+      }
     }
   }
 
@@ -428,6 +427,7 @@ export async function executeSummarizeCommunityBatchStep(
     uuid: string;
     name: string;
     summary: string;
+    memberEntityUuidsJson: string;
     textSha256: string;
     embedText: string;
   }> = [];
@@ -459,6 +459,7 @@ export async function executeSummarizeCommunityBatchStep(
       uuid: community.uuid,
       name: generated.name,
       summary: generated.summary,
+      memberEntityUuidsJson: JSON.stringify(community.memberUuids),
       textSha256,
       embedText,
     });
@@ -488,20 +489,30 @@ export async function executeSummarizeCommunityBatchStep(
   const updateStatements = summarized.map((item) =>
     deps.db
       .prepare(
-        `UPDATE communities
-            SET name = ?, summary = ?, text_sha256 = ?, updated_at = ?
-          WHERE tenant_id = ?
-            AND uuid = ?
-            AND group_id = ?`,
+        `INSERT INTO communities (
+          tenant_id, uuid, group_id, name, summary, member_entity_uuids, text_sha256, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant_id, uuid) DO UPDATE SET
+          name = excluded.name,
+          summary = excluded.summary,
+          member_entity_uuids = excluded.member_entity_uuids,
+          text_sha256 = excluded.text_sha256,
+          updated_at = excluded.updated_at,
+          group_id = CASE
+            WHEN communities.group_id = excluded.group_id THEN communities.group_id
+            ELSE NULL
+          END`,
       )
       .bind(
-        item.name,
-        item.summary,
-        item.textSha256,
-        updatedAt,
         params.tenantId,
         item.uuid,
         params.groupId,
+        item.name,
+        item.summary,
+        item.memberEntityUuidsJson,
+        item.textSha256,
+        updatedAt,
+        updatedAt,
       ),
   );
 

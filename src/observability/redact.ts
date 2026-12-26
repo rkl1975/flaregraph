@@ -2,7 +2,8 @@ import { createRedactRegExp, redactPemBlocks, SECRET_REDACT_RULES } from "../lib
 
 const QUERY_KEY_PATTERN = /([?&](?:key|api_key|apikey|access_token|refresh_token)=)[^&\s"'#]+/gi;
 const URL_USERINFO_PATTERN = /(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi;
-const BARE_BASIC_AUTH_PATTERN = /(^|[\s,;({"'[])Basic[ \t]+[A-Za-z0-9+/=]{8,}(?![A-Za-z0-9+/=])/g;
+const BARE_BASIC_AUTH_PATTERN =
+  /(^|[\s,;({"'[])Basic[ \t]+(?=[A-Za-z0-9+/=]*[0-9+/=])[A-Za-z0-9+/=]{8,}(?![A-Za-z0-9+/=])/g;
 
 const NAMED_SECRET_NAMES = [
   "authorization",
@@ -33,6 +34,7 @@ const NAMED_SECRET_NAMES = [
   "gemini_api_key",
   "openai_compat_api_key",
   "openai_api_key",
+  "aws_secret_access_key",
   "api_key_pepper",
   "api_key",
   "apiKey",
@@ -64,6 +66,7 @@ const NORMALIZED_SECRET_EXACT = new Set([
   "tokens",
   "token",
   "secret",
+  "awssecretaccesskey",
   "apikeypepper",
   "apikey",
   "pepper",
@@ -86,29 +89,34 @@ const NON_SECRET_NORMALIZED_KEYS = new Set([
 
 const SENSITIVE_KEY_SUFFIXES = ["password", "secret", "apikey", "privatekey", "token", "pepper"];
 
-// Matches env/prefixed identifiers such as DB_PASSWORD, CLOUDFLARE_API_TOKEN, etc.
-const KEY_PATTERN = `(?:[A-Za-z][A-Za-z0-9_-]{0,48}[_-])?(?:${NAMED_SECRET_NAMES})`;
+// Matches delimited and camelCase-prefixed identifiers such as DB_PASSWORD, CLOUDFLARE_API_TOKEN, dbPassword, oauthClientSecret.
+const KEY_PATTERN = `(?:[A-Za-z][A-Za-z0-9_-]{0,48})?(?:${NAMED_SECRET_NAMES})`;
 
 const QUOTED_SECRET_PAIR_PATTERN = new RegExp(
-  `(["'])(${KEY_PATTERN})\\1(\\s*:\\s*)("(?:\\\\.|[^"\\\\\\r\\n])*"|'(?:\\\\.|[^'\\\\\\r\\n])*'|\\[(?:[^\\]\\r\\n]{0,4096})\\]|\\{(?:[^}\\r\\n]{0,4096})\\}|-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?|"(?:\\\\.|[^"\\\\\\r\\n])*$|'(?:\\\\.|[^'\\\\\\r\\n])*$)`,
+  `(["'])(${KEY_PATTERN})\\1(\\s*:\\s*)("(?:\\\\.|[^"\\\\\\r\\n])*"|'(?:\\\\.|[^'\\\\\\r\\n])*'|-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?|"(?:\\\\.|[^"\\\\\\r\\n])*$|'(?:\\\\.|[^'\\\\\\r\\n])*$)`,
   "gi",
 );
 
 const UNQUOTED_KEY_QUOTED_VALUE_PATTERN = new RegExp(
-  `(^|[\\s,&?;({"'\\[])(${KEY_PATTERN})(\\s*[=:]\\s*)("(?:\\\\.|[^"\\\\\\r\\n])*"|'(?:\\\\.|[^'\\\\\\r\\n])*'|\\[(?:[^\\]\\r\\n]{0,4096})\\]|\\{(?:[^}\\r\\n]{0,4096})\\}|"(?:\\\\.|[^"\\\\\\r\\n])*$|'(?:\\\\.|[^'\\\\\\r\\n])*$)`,
+  `(^|[\\s,&?;({"'\\[])(${KEY_PATTERN})(\\s*[=:]\\s*)("(?:\\\\.|[^"\\\\\\r\\n])*"|'(?:\\\\.|[^'\\\\\\r\\n])*'|"(?:\\\\.|[^"\\\\\\r\\n])*$|'(?:\\\\.|[^'\\\\\\r\\n])*$)`,
+  "gi",
+);
+
+const BALANCED_CONTAINER_KEY_PATTERN = new RegExp(
+  `(["']?)(${KEY_PATTERN})\\1([ \\t]*[=:][ \\t]*)([\\[{])`,
   "gi",
 );
 
 const AUTHORIZATION_HEADER_PATTERN =
-  /(^|[\s,&?;({"'[])(authorization|proxy-authorization)(\s*[=:]\s*)[^\r\n;&}]+/gi;
+  /(^|[\s,&?;({"'[])(authorization|proxy-authorization)([ \t]*[=:][ \t]*)[^\r\n;&}]+/gi;
 
 const HEADER_OR_PARAM_SECRET_PATTERN = new RegExp(
-  `(^|[\\s,&?;({"'\\[])(${KEY_PATTERN})(\\s*[=:]\\s*)(?:\\[REDACTED\\]|Bearer\\s+(?:\\[REDACTED\\]|[A-Za-z0-9._~+/=:-]+)|Basic\\s+(?:\\[REDACTED\\]|[A-Za-z0-9+/=]+)|[^\\s"',;\\r\\n&\\]}]+(?:;\\s*[^=\\s"',;\\r\\n\\]}]+=[^\\s"',;\\r\\n;\\]}]+)*)`,
+  `(^|[\\s,&?;({"'\\[])(${KEY_PATTERN})([ \\t]*[=:][ \\t]*)(?:\\[REDACTED\\]|Bearer\\s+(?:\\[REDACTED\\]|[A-Za-z0-9._~+/=:-]+)|Basic\\s+(?:\\[REDACTED\\]|[A-Za-z0-9+/=]+)|[^\\s"',;\\r\\n&\\]}]+(?:;\\s*[^=\\s"',;\\r\\n\\]}]+=[^\\s"',;\\r\\n;\\]}]+)*)`,
   "gi",
 );
 
 const ESCAPED_QUOTE_KEY_PATTERN = new RegExp(
-  String.raw`(\\+)"(${KEY_PATTERN})(\\+)"\s*:\s*(\\+)"`,
+  String.raw`(\\+)"(${KEY_PATTERN})(\\+)"\s*:\s*(?:(\\+)"|([\[{])|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?))`,
   "gi",
 );
 
@@ -124,8 +132,129 @@ function isSensitiveObjectKey(key: string): boolean {
 }
 
 /**
- * Redacts JSON-escaped secret string pairs at arbitrary backslash nesting depth
- * (1x, 2x, 3x+ stringified JSON) in linear time without backtracking regexes.
+ * Scans a balanced JSON/JS array or object starting at `start` (`[` or `{`) in
+ * linear time, respecting quoted strings and optional outer backslash-escaped
+ * quotes. Returns the exclusive end index after the matching closer, or the
+ * safe truncation point if unterminated.
+ */
+function scanBalancedContainerEnd(input: string, start: number, outerSlashes = 0): number {
+  const stack: string[] = [input[start] === "[" ? "]" : "}"];
+  let idx = start + 1;
+  let inQuote: string | null = null;
+  let inEscapedQuoteSlashes = 0;
+
+  while (idx < input.length && stack.length > 0) {
+    const ch = input[idx];
+    if (outerSlashes === 0) {
+      if (inQuote !== null) {
+        if (ch === "\\") {
+          idx += 2;
+          continue;
+        }
+        if (ch === inQuote) {
+          inQuote = null;
+        }
+        idx += 1;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        inQuote = ch;
+        idx += 1;
+        continue;
+      }
+    } else if (ch === '"') {
+      let slashes = 0;
+      let k = idx - 1;
+      while (k >= start && input[k] === "\\") {
+        slashes += 1;
+        k -= 1;
+      }
+      if (slashes === outerSlashes - 1 && inEscapedQuoteSlashes === 0) {
+        // Outer string quote ended (truncated nested JSON); stop before outer quote.
+        return idx - slashes;
+      }
+      if (inEscapedQuoteSlashes > 0) {
+        if (slashes < inEscapedQuoteSlashes) {
+          return idx - slashes;
+        }
+        if ((slashes - inEscapedQuoteSlashes) % (2 * (inEscapedQuoteSlashes + 1)) === 0) {
+          inEscapedQuoteSlashes = 0;
+        }
+      } else if (slashes >= outerSlashes) {
+        inEscapedQuoteSlashes = slashes;
+      }
+      idx += 1;
+      continue;
+    }
+
+    if (inQuote === null && inEscapedQuoteSlashes === 0) {
+      if (ch === "[") {
+        stack.push("]");
+      } else if (ch === "{") {
+        stack.push("}");
+      } else if (ch === "]" || ch === "}") {
+        if (stack[stack.length - 1] === ch) {
+          stack.pop();
+        } else {
+          return idx;
+        }
+      }
+    }
+    idx += 1;
+  }
+
+  return idx;
+}
+
+/**
+ * Redacts balanced unescaped `[...]` and `{...}` values under sensitive keys
+ * (handling nested objects and arrays containing `]` or `}` inside strings).
+ */
+function redactBalancedSensitiveValues(input: string): string {
+  if (!input.includes("[") && !input.includes("{")) {
+    return input;
+  }
+  BALANCED_CONTAINER_KEY_PATTERN.lastIndex = 0;
+  let result = "";
+  let cursor = 0;
+
+  while (cursor < input.length) {
+    BALANCED_CONTAINER_KEY_PATTERN.lastIndex = cursor;
+    const match = BALANCED_CONTAINER_KEY_PATTERN.exec(input);
+    if (!match) {
+      result += input.slice(cursor);
+      break;
+    }
+    const keyQuote = match[1] ?? "";
+    const keyName = match[2] ?? "";
+    const sep = match[3] ?? ":";
+    const openIdx = match.index + match[0].length - 1;
+    if (!isSensitiveObjectKey(keyName)) {
+      result += input.slice(cursor, openIdx + 1);
+      cursor = openIdx + 1;
+      continue;
+    }
+    const prevCh = match.index > 0 ? input[match.index - 1] : "";
+    if (keyQuote === "" && prevCh && /[A-Za-z0-9_-]/.test(prevCh)) {
+      result += input.slice(cursor, openIdx + 1);
+      cursor = openIdx + 1;
+      continue;
+    }
+    const endIdx = scanBalancedContainerEnd(input, openIdx, 0);
+    result += input.slice(cursor, match.index);
+    const replacement = keyQuote
+      ? `${keyQuote}${keyName}${keyQuote}${sep}"[REDACTED]"`
+      : `${keyName}${sep}[REDACTED]`;
+    result += replacement;
+    cursor = endIdx;
+  }
+
+  return result;
+}
+
+/**
+ * Redacts JSON-escaped secret string, array, object, and numeric pairs at
+ * arbitrary backslash nesting depth (1x, 2x, 3x+ stringified JSON) in linear time.
  */
 function redactNestedJsonEscapedPairs(input: string): string {
   if (!input.includes('\\"')) {
@@ -142,19 +271,40 @@ function redactNestedJsonEscapedPairs(input: string): string {
       result += input.slice(cursor);
       break;
     }
-    const openQuoteEnd = match.index + match[0].length;
+    const keyQuoteSlashes = match[1] ?? "\\";
     const keyName = match[2] ?? "";
-    const valQuoteSlashes = match[4] ?? "\\";
+    const valQuoteSlashes = match[4];
+    const containerStart = match[5];
+    const numericVal = match[6];
+    const matchEnd = match.index + match[0].length;
     if (!isSensitiveObjectKey(keyName)) {
-      result += input.slice(cursor, openQuoteEnd);
-      cursor = openQuoteEnd;
+      result += input.slice(cursor, matchEnd);
+      cursor = matchEnd;
       continue;
     }
 
-    const closingQuote = `${valQuoteSlashes}"`;
-    const slashesLen = valQuoteSlashes.length;
-    result += input.slice(cursor, openQuoteEnd);
-    let pos = openQuoteEnd;
+    if (containerStart) {
+      const openIdx = matchEnd - 1;
+      const endIdx = scanBalancedContainerEnd(input, openIdx, keyQuoteSlashes.length);
+      result += input.slice(cursor, openIdx);
+      result += `${keyQuoteSlashes}"[REDACTED]${keyQuoteSlashes}"`;
+      cursor = endIdx;
+      continue;
+    }
+
+    if (numericVal !== undefined) {
+      const valStart = matchEnd - numericVal.length;
+      result += input.slice(cursor, valStart);
+      result += `${keyQuoteSlashes}"[REDACTED]${keyQuoteSlashes}"`;
+      cursor = matchEnd;
+      continue;
+    }
+
+    const activeValSlashes = valQuoteSlashes ?? "\\";
+    const closingQuote = `${activeValSlashes}"`;
+    const slashesLen = activeValSlashes.length;
+    result += input.slice(cursor, matchEnd);
+    let pos = matchEnd;
     let handled = false;
     while (pos < input.length) {
       const quoteIdx = input.indexOf('"', pos);
@@ -166,7 +316,7 @@ function redactNestedJsonEscapedPairs(input: string): string {
       }
       let totalSlashes = 0;
       let k = quoteIdx - 1;
-      while (k >= openQuoteEnd && input[k] === "\\") {
+      while (k >= matchEnd && input[k] === "\\") {
         totalSlashes += 1;
         k -= 1;
       }
@@ -200,6 +350,7 @@ export function redactText(input: string): string {
     redacted = redacted.replace(createRedactRegExp(rule), rule.replacement);
   }
   redacted = redactNestedJsonEscapedPairs(redacted);
+  redacted = redactBalancedSensitiveValues(redacted);
   return redacted
     .replace(
       QUOTED_SECRET_PAIR_PATTERN,

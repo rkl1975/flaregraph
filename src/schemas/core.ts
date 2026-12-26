@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  BoundedJsonAttributesSchema,
   BoundedTypeHintRecordSchema,
   CanonicalIsoTimestampSchema,
   EpisodeSourceSchema,
@@ -84,7 +85,7 @@ export const TripletEntitySchema = z.object({
   name: NonEmptyStringSchema.max(512),
   labels: z.array(NonEmptyStringSchema.max(64)).max(20).optional(),
   summary: z.string().max(8192).optional(),
-  attributes: z.record(z.string(), z.unknown()).nullable().optional(),
+  attributes: BoundedJsonAttributesSchema.nullable().optional(),
 });
 export type TripletEntitySchemaInput = z.infer<typeof TripletEntitySchema>;
 
@@ -95,7 +96,7 @@ export const TripletEdgeSchema = z.object({
   valid_at: CanonicalIsoTimestampSchema.nullable().optional(),
   invalid_at: CanonicalIsoTimestampSchema.nullable().optional(),
   expired_at: CanonicalIsoTimestampSchema.nullable().optional(),
-  attributes: z.record(z.string(), z.unknown()).nullable().optional(),
+  attributes: BoundedJsonAttributesSchema.nullable().optional(),
 });
 export type TripletEdgeSchemaInput = z.infer<typeof TripletEdgeSchema>;
 

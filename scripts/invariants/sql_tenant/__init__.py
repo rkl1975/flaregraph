@@ -59,31 +59,74 @@ def check_static_tenant_scoping(root: Path) -> list[str]:
         text = path.read_text(encoding="utf-8", errors="ignore")
         scan_text = _strip_js_comments_preserve_newlines(text)
 
+        # Collect simple local DB aliases (e.g. `const d = env.DB;` / `const d = db;`) (SEC-010).
+        db_alias_names: set[str] = {"db", "d1", "database"}
+        for am in re.finditer(
+            r"\b(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([A-Za-z0-9_.\[\]]+)\s*;",
+            scan_text,
+        ):
+            rhs = am.group(2).lower()
+            if rhs.endswith("db") or rhs.endswith(".db") or rhs in {"d1", "database"} or rhs.endswith(".d1") or rhs.endswith(".database"):
+                db_alias_names.add(am.group(1).lower())
+
+        def _is_db_receiver(recv_raw: str) -> bool:
+            r = recv_raw.lower()
+            base = r.split(".")[-1]
+            return (
+                r.endswith("db")
+                or r.endswith(".db")
+                or base in db_alias_names
+                or r in {"d1", "database"}
+                or r.endswith(".d1")
+                or r.endswith(".database")
+            )
+
         # Reject indirect destructured prepare/exec references (SEC-010).
-        for dm in re.finditer(r"\{[^}]*\b(prepare|exec)\b[^}]*\}\s*=", scan_text):
+        for dm in re.finditer(r"\{[^}]*\b(prepare|exec)\b[^}]*\}\s*=\s*([^;\n]+)", scan_text):
             d_lineno = scan_text.count("\n", 0, dm.start()) + 1
-            if dm.group(1) == "prepare" or re.search(
-                r"\b(?:db|d1|database)\b", scan_text[dm.end() : dm.end() + 40], re.IGNORECASE
-            ):
+            rhs = dm.group(2).strip()
+            rhs_is_regex = bool(
+                rhs.startswith("/")
+                or re.search(r"\b(?:RegExp|regex|regexp|pattern)\b", rhs, re.IGNORECASE)
+            )
+            if dm.group(1) == "prepare" or (not rhs_is_regex):
                 errors.append(
                     f"[tenant-scope] {rel}:{d_lineno}: Indirect destructured {dm.group(1)} reference"
                 )
+
+        # Reject JS-escaped bracket property access like db["\u0070repare"](...) or computed db[expr](...) on DB receivers (SEC-010).
+        for bm in re.finditer(
+            r"([A-Za-z0-9_.\])]+)\s*(?:!\s*)?(?:\?\.)?\[\s*([^\]\n]+?)\s*\]",
+            scan_text,
+        ):
+            b_recv = bm.group(1)
+            b_key = bm.group(2).strip()
+            b_lineno = scan_text.count("\n", 0, bm.start()) + 1
+            if len(b_key) >= 2 and b_key[0] == b_key[-1] and b_key[0] in {"'", '"', "`"}:
+                decoded_key = _decode_js_escapes(b_key[1:-1])
+                if decoded_key in {"prepare", "exec"} and (
+                    decoded_key == "prepare" or _is_db_receiver(b_recv)
+                ):
+                    if "\\u" in b_key or "\\x" in b_key:
+                        errors.append(
+                            f"[tenant-scope] {rel}:{b_lineno}: Indirect escaped bracket .{decoded_key} reference"
+                        )
+            elif _is_db_receiver(b_recv):
+                # Allow plain numeric indexing like rows[0]; reject computed method lookup calls db[m](...)
+                after_bracket = scan_text[bm.end() : bm.end() + 12].lstrip()
+                if after_bracket.startswith("("):
+                    errors.append(
+                        f"[tenant-scope] {rel}:{b_lineno}: Indirect computed bracket call on DB receiver"
+                    )
 
         # Reject non-call property references to .prepare / .exec (e.g. db.prepare.bind(db)) (SEC-010).
         for pm in re.finditer(
             r"([A-Za-z0-9_.\])]+)\s*(?:!\s*)?(?:\?\.\s*(prepare|exec)\b|\.\s*(prepare|exec)\b|(?:\?\.)?\[\s*['\"`](prepare|exec)['\"`]\s*\])(?!\s*(?:<[^()]*>\s*)?(?:\?\.\s*)?\()",
             scan_text,
         ):
-            recv = pm.group(1).lower()
+            recv = pm.group(1)
             meth = pm.group(2) or pm.group(3) or pm.group(4)
-            is_db = (
-                recv.endswith("db")
-                or recv.endswith(".db")
-                or recv in {"d1", "database"}
-                or recv.endswith(".d1")
-                or recv.endswith(".database")
-            )
-            if meth == "prepare" or is_db:
+            if meth == "prepare" or _is_db_receiver(recv):
                 p_lineno = scan_text.count("\n", 0, pm.start()) + 1
                 errors.append(
                     f"[tenant-scope] {rel}:{p_lineno}: Indirect .{meth} reference"

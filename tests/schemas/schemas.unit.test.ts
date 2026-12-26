@@ -137,5 +137,28 @@ describe("src/schemas: payload and hint bounds", () => {
     ).toBe(false);
     expect(ClearGraphSchema.safeParse({ groupId: "g1" }).success).toBe(false);
     expect(ClearGraphSchema.safeParse({ group_id: "g1", dry_run: true }).success).toBe(true);
+
+    // Triplet and import attributes caps (SEC-007 / SEC-018)
+    const bigAttrs = { blob: "x".repeat(8200) };
+    expect(TripletEntitySchema.safeParse({ name: "A", attributes: bigAttrs }).success).toBe(false);
+    expect(
+      TripletEdgeSchema.safeParse({ name: "R", fact: "f", attributes: bigAttrs }).success,
+    ).toBe(false);
+    expect(
+      ImportEntityRecordSchema.safeParse({ uuid: "u1", name: "A", attributes: bigAttrs }).success,
+    ).toBe(false);
+    expect(
+      ImportEdgeRecordSchema.safeParse({
+        uuid: "e1",
+        source_node_uuid: "u1",
+        target_node_uuid: "u2",
+        name: "R",
+        fact: "f",
+        attributes: bigAttrs,
+      }).success,
+    ).toBe(false);
+    expect(
+      TripletEntitySchema.safeParse({ name: "A", attributes: { nested: { ok: true } } }).success,
+    ).toBe(true);
   });
 });

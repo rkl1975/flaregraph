@@ -303,6 +303,17 @@ describe("src/observability: secret redaction & structured logger", () => {
       `Authorization: AWS4-HMAC-SHA256 Credential=${secretVal}`,
       `Basic dXNlcjpwYXNzMTIzNDU=`,
       `https://alice:${secretVal}@example.com/path`,
+      `dbPassword=${secretVal}`,
+      `oauthClientSecret=${secretVal}`,
+      `{"aws_secret_access_key":"${"a1B2/+=c".repeat(5)}"}`,
+      JSON.stringify({ outer: JSON.stringify({ api_key: 1234567890 }) }).replace(
+        "1234567890",
+        secretVal.slice(0, 10).replace(/\D/g, "9"),
+      ),
+      JSON.stringify({ outer: JSON.stringify({ api_key: [secretVal] }) }),
+      JSON.stringify({ outer: JSON.stringify({ api_key: { x: secretVal } }) }),
+      `{"api_key":{"a":{"b":"${secretVal}"}}}`,
+      `{"tokens":["a]b","${secretVal}"]}`,
     ];
 
     for (const raw of cases) {
@@ -310,7 +321,16 @@ describe("src/observability: secret redaction & structured logger", () => {
       expect(out, `failed to redact ${raw}`).not.toContain(secretVal);
       expect(out, `missing [REDACTED] for ${raw}`).toContain("[REDACTED]");
     }
+    expect(redactText(`{"aws_secret_access_key":"${"a1B2/+=c".repeat(5)}"}`)).not.toContain(
+      "a1B2/+=c",
+    );
+    expect(
+      redactObject({ aws_secret_access_key: "a1B2/+=c".repeat(5) }).aws_secret_access_key,
+    ).toBe("[REDACTED]");
     expect(redactText("Basic dXNlcjpwYXNzMTIzNDU=")).not.toContain("dXNlcjpwYXNzMTIzNDU=");
+    expect(redactText("Basic authentication failed")).toBe("Basic authentication failed");
+    expect(redactText("Basic configuration")).toBe("Basic configuration");
+    expect(redactText("Authorization: \nnext")).toBe("Authorization: \nnext");
     expect(redactText("secret=1234567890")).not.toContain("1234567890");
 
     // Secret strings used as object keys in redactObject() are redacted too

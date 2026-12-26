@@ -111,6 +111,9 @@ class SqlTenantInvariantTests(DiffBaseTestCase):
                 "const { prepare } = db; prepare('SELECT * FROM episodes');",
                 "const bound = db.prepare.bind(db); bound('SELECT * FROM episodes');",
                 "db /* bypass */.prepare('SELECT * FROM episodes');",
+                "const m = 'prepare'; db[m]('SELECT * FROM episodes');",
+                'db["\\u0070repare"]("SELECT * FROM episodes");',
+                "const d = env.DB; const { exec } = d;",
             ]
             (root / "src" / "bad.ts").write_text("\n".join(bad_lines) + "\n", encoding="utf-8")
             errs = LINT.check_static_tenant_scoping(root)
