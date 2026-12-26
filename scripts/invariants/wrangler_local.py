@@ -15,7 +15,6 @@ from .wrangler_common import (
     _check_access_lock_for_env,
     diff_key_sets,
     extract_binding_map,
-    extract_binding_names,
 )
 
 

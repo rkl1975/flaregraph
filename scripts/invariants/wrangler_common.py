@@ -42,13 +42,6 @@ def diff_key_sets(expected: set[str], actual: set[str]) -> tuple[list[str], list
     return (sorted(expected - actual), sorted(actual - expected))
 
 
-def extract_binding_names(items: Any) -> list[str]:
-    """Return sorted binding names from a list of binding dicts."""
-    if not isinstance(items, list):
-        return []
-    return sorted(str(item.get("binding", "")) for item in items if isinstance(item, dict))
-
-
 def extract_binding_map(items: Any) -> dict[str, dict[str, Any]]:
     """Return a binding-name to entry-dict map for valid dict entries."""
     if not isinstance(items, list):
