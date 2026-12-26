@@ -1,6 +1,6 @@
 import type { EmbeddingProvider } from "../ai/embeddings";
 import { AuthError } from "../auth/types";
-import { ServiceError } from "../services/errors";
+import { entityHashStamp } from "../db/hash-stamps";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
 import {
   createEntityUpsertStatement,
@@ -8,7 +8,14 @@ import {
   fetchEntitiesByNormalizedNames,
 } from "./entity-store";
 import type { ExtractedFact } from "./extraction-schema";
-import { computeEntityTextSha256, getOwnString, normalizeEntityName, setOwnString } from "./text";
+import {
+  computeEntityTextSha256,
+  entityEmbedText,
+  getOwnString,
+  normalizeEntityName,
+  setOwnString,
+} from "./text";
+import { rethrowIfGroupConflict } from "./write-helpers";
 
 export interface ResolveMissingFactEntitiesDeps {
   db: D1Database;
@@ -84,7 +91,7 @@ export async function resolveMissingFactEntities(
 
   if (pendingExistingRows.length > 0) {
     const pendingVectors = await deps.embedding.embed(
-      pendingExistingRows.map((item) => `${item.name}\n${item.summary}`),
+      pendingExistingRows.map((item) => entityEmbedText(item.name, item.summary)),
     );
     embeddingsComputed += pendingExistingRows.length;
     for (let i = 0; i < pendingExistingRows.length; i++) {
@@ -113,7 +120,7 @@ export async function resolveMissingFactEntities(
   }
 
   if (stillMissing.length > 0) {
-    const embedTexts = stillMissing.map((item) => `${item.name}\n`);
+    const embedTexts = stillMissing.map((item) => entityEmbedText(item.name, ""));
     const vectors = await deps.embedding.embed(embedTexts);
     embeddingsComputed += stillMissing.length;
 
@@ -173,15 +180,10 @@ export async function resolveMissingFactEntities(
     try {
       await deps.db.batch(d1Statements);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/NOT NULL constraint failed:\s*(?:entities|edges)\.group_id/i.test(msg)) {
-        throw new ServiceError(
-          409,
-          "group_conflict",
-          "Concurrent cross-group conflict detected while creating fallback entities",
-        );
-      }
-      throw err;
+      rethrowIfGroupConflict(
+        err,
+        "Concurrent cross-group conflict detected while creating fallback entities",
+      );
     }
   }
   if (vectorsToUpsert.length > 0) {
@@ -190,11 +192,7 @@ export async function resolveMissingFactEntities(
   if (pendingHashStamps.length > 0) {
     await deps.db.batch(
       pendingHashStamps.map((stamp) =>
-        deps.db
-          .prepare(
-            "UPDATE entities SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
-          )
-          .bind(stamp.textSha256, input.tenantId, input.groupId, stamp.uuid),
+        entityHashStamp(deps.db, input.tenantId, input.groupId, stamp.uuid, stamp.textSha256),
       ),
     );
   }

@@ -2,6 +2,8 @@ import type { EmbeddingProvider } from "../ai/embeddings";
 import { assertUtf8MaxBytes } from "../auth/scopes";
 import { MAX_IDENTIFIER_BYTES } from "../auth/types";
 import { runD1Batches } from "../db/batch";
+import { edgeHashStamp, entityHashStamp } from "../db/hash-stamps";
+import { edgeEmbedText, entityEmbedText } from "../graph/text";
 import { sha256Hex } from "../lib/crypto";
 import type { ReembedGraphKind, ReembedGraphParams, WorkflowStepLike } from "../types/workflows";
 import type { TenantVectorizeClient, VectorKind, VectorUpsertRecord } from "../vector/client";
@@ -208,13 +210,9 @@ export async function runReembedGraphPipeline(
             .all<EntityReembedRow>();
           return query.results ?? [];
         },
-        formatText: (row) => `${row.name}\n${row.summary}`,
+        formatText: (row) => entityEmbedText(row.name, row.summary),
         prepareHashUpdate: (uuid, nextHash) =>
-          deps.db
-            .prepare(
-              "UPDATE entities SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
-            )
-            .bind(nextHash, params.tenantId, params.groupId, uuid),
+          entityHashStamp(deps.db, params.tenantId, params.groupId, uuid, nextHash),
       },
       startKindIdx === 0 ? startCursor : "",
     );
@@ -242,13 +240,9 @@ export async function runReembedGraphPipeline(
             .all<EdgeReembedRow>();
           return query.results ?? [];
         },
-        formatText: (row) => `${row.name}\n${row.fact}`,
+        formatText: (row) => edgeEmbedText(row.name, row.fact),
         prepareHashUpdate: (uuid, nextHash) =>
-          deps.db
-            .prepare(
-              "UPDATE edges SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
-            )
-            .bind(nextHash, params.tenantId, params.groupId, uuid),
+          edgeHashStamp(deps.db, params.tenantId, params.groupId, uuid, nextHash),
       },
       startKindIdx === 1 ? startCursor : "",
     );

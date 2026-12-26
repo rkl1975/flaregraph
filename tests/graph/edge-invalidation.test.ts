@@ -1,5 +1,4 @@
-import { env } from "cloudflare:workers";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { EdgeRecord } from "../../src/db/types";
 import { resolveAndInvalidateEdgeBatch } from "../../src/graph/edge-invalidation";
 import { resolveEntityBatch } from "../../src/graph/entity-resolution";
@@ -7,14 +6,50 @@ import { computeEdgeTextSha256 } from "../../src/graph/text";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
 import { VECTOR_DIMENSIONS } from "../../src/vector/constants";
 import { createMockDecisionProvider, createMockEmbeddingProvider } from "../helpers/ai";
-import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
-import type { TestAppEnv } from "../helpers/env";
+import { seedTenant } from "../helpers/db";
 import { MockVectorize } from "../helpers/mock-vectorize";
 import { makeBasisVector, makeWeightedVector } from "../helpers/vectors";
-import { makeMockAi, seedEntityRow, seedEpisodeRow } from "../workflows/fixtures";
+import { makeMockAi, seedEntityRow, seedEpisodeRow, setupGraphSuite } from "../workflows/fixtures";
 
-const testEnv = env as unknown as TestAppEnv;
 const NOW_ISO = "2026-12-06T12:00:00.000Z";
+
+async function seedAliceAcme(
+  db: D1Database,
+  vectorize: TenantVectorizeClient,
+  input: {
+    tenantId?: string;
+    groupId?: string;
+    aliceUuid: string;
+    acmeUuid: string;
+    episode?: { uuid: string; content: string; referenceTime?: string };
+    extraEntities?: ReadonlyArray<{ uuid: string; name: string }>;
+  },
+): Promise<void> {
+  const tenantId = input.tenantId ?? "tenant-a";
+  const groupId = input.groupId ?? "main";
+  if (input.episode) {
+    await seedEpisodeRow(db, {
+      tenantId,
+      groupId,
+      episodeUuid: input.episode.uuid,
+      content: input.episode.content,
+      referenceTime: input.episode.referenceTime,
+    });
+  }
+  const entities: ReadonlyArray<{ uuid: string; name: string }> = [
+    { uuid: input.aliceUuid, name: "Alice" },
+    { uuid: input.acmeUuid, name: "Acme" },
+    ...(input.extraEntities ?? []),
+  ];
+  for (const entity of entities) {
+    await seedEntityRow(db, vectorize, {
+      tenantId,
+      groupId,
+      uuid: entity.uuid,
+      name: entity.name,
+    });
+  }
+}
 
 async function seedEdgeRow(
   db: D1Database,
@@ -77,65 +112,32 @@ describe("src/graph/edge-invalidation: resolveAndInvalidateEdgeBatch", () => {
   let mockIndex: MockVectorize;
   let vectorize: TenantVectorizeClient;
 
-  beforeAll(async () => {
-    expect(testEnv.TEST_MIGRATIONS).toBeDefined();
-    await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
+  const suite = setupGraphSuite((ctx) => {
+    mockIndex = ctx.mockIndex;
+    vectorize = ctx.vectorize;
   });
-
-  beforeEach(async () => {
-    mockIndex = new MockVectorize({ indexedMetadataKeys: ["tenant_id", "group_id", "kind"] });
-    vectorize = new TenantVectorizeClient(mockIndex);
-
-    await resetAllTables(testEnv.DB);
-    await seedTenant(testEnv.DB, { id: "tenant-a", name: "Tenant A" });
-    await seedTenant(testEnv.DB, { id: "tenant-b", name: "Tenant B" });
-  });
+  const testEnv = suite.env;
 
   it("inserts edges with 0 decision calls when zero candidates exist and upserts fact vector", async () => {
     const episodeUuid = "10000000-0000-0000-0000-000000000001";
     const aliceUuid = "e1000000-0000-0000-0000-000000000001";
     const acmeUuid = "e1000000-0000-0000-0000-000000000002";
 
-    await seedEpisodeRow(testEnv.DB, {
-      tenantId: "tenant-a",
-      groupId: "main",
-      episodeUuid,
-      content: "Alice founded Acme.",
-    });
-    await seedEntityRow(testEnv.DB, vectorize, {
-      tenantId: "tenant-a",
-      groupId: "main",
-      uuid: aliceUuid,
-      name: "Alice",
-    });
-    await seedEntityRow(testEnv.DB, vectorize, {
-      tenantId: "tenant-a",
-      groupId: "main",
-      uuid: acmeUuid,
-      name: "Acme",
+    await seedAliceAcme(testEnv.DB, vectorize, {
+      aliceUuid,
+      acmeUuid,
+      episode: { uuid: episodeUuid, content: "Alice founded Acme." },
     });
 
     // Cross-tenant fact with identical vector must never count as a candidate
     const tenantBAlice = "eb000000-0000-0000-0000-000000000001";
     const tenantBAcme = "eb000000-0000-0000-0000-000000000002";
     const tenantBEp = "10000000-0000-0000-0000-000000000099";
-    await seedEpisodeRow(testEnv.DB, {
+    await seedAliceAcme(testEnv.DB, vectorize, {
       tenantId: "tenant-b",
-      groupId: "main",
-      episodeUuid: tenantBEp,
-      content: "Tenant B fact",
-    });
-    await seedEntityRow(testEnv.DB, vectorize, {
-      tenantId: "tenant-b",
-      groupId: "main",
-      uuid: tenantBAlice,
-      name: "Alice",
-    });
-    await seedEntityRow(testEnv.DB, vectorize, {
-      tenantId: "tenant-b",
-      groupId: "main",
-      uuid: tenantBAcme,
-      name: "Acme",
+      aliceUuid: tenantBAlice,
+      acmeUuid: tenantBAcme,
+      episode: { uuid: tenantBEp, content: "Tenant B fact" },
     });
     await seedEdgeRow(testEnv.DB, vectorize, {
       tenantId: "tenant-b",
@@ -267,31 +269,15 @@ describe("src/graph/edge-invalidation: resolveAndInvalidateEdgeBatch", () => {
       content: "Alice works at Acme.",
       referenceTime: existingValidAt,
     });
-    await seedEpisodeRow(testEnv.DB, {
-      tenantId: "tenant-a",
-      groupId: "main",
-      episodeUuid: newEpisodeUuid,
-      content: "Alice left Acme and now works at Globex.",
-      referenceTime: newValidAt,
-    });
-
-    await seedEntityRow(testEnv.DB, vectorize, {
-      tenantId: "tenant-a",
-      groupId: "main",
-      uuid: aliceUuid,
-      name: "Alice",
-    });
-    await seedEntityRow(testEnv.DB, vectorize, {
-      tenantId: "tenant-a",
-      groupId: "main",
-      uuid: acmeUuid,
-      name: "Acme",
-    });
-    await seedEntityRow(testEnv.DB, vectorize, {
-      tenantId: "tenant-a",
-      groupId: "main",
-      uuid: globexUuid,
-      name: "Globex",
+    await seedAliceAcme(testEnv.DB, vectorize, {
+      aliceUuid,
+      acmeUuid,
+      episode: {
+        uuid: newEpisodeUuid,
+        content: "Alice left Acme and now works at Globex.",
+        referenceTime: newValidAt,
+      },
+      extraEntities: [{ uuid: globexUuid, name: "Globex" }],
     });
 
     // Different entity pair (Alice -> Acme vs Alice -> Globex), matched via Vectorize score >= 0.80
@@ -389,24 +375,14 @@ describe("src/graph/edge-invalidation: resolveAndInvalidateEdgeBatch", () => {
       content: "Alice works at Acme.",
       referenceTime: validAt,
     });
-    await seedEpisodeRow(testEnv.DB, {
-      tenantId: "tenant-a",
-      groupId: "main",
-      episodeUuid: newEpisodeUuid,
-      content: "Correction: Alice works at Acme part time.",
-      referenceTime: validAt,
-    });
-    await seedEntityRow(testEnv.DB, vectorize, {
-      tenantId: "tenant-a",
-      groupId: "main",
-      uuid: aliceUuid,
-      name: "Alice",
-    });
-    await seedEntityRow(testEnv.DB, vectorize, {
-      tenantId: "tenant-a",
-      groupId: "main",
-      uuid: acmeUuid,
-      name: "Acme",
+    await seedAliceAcme(testEnv.DB, vectorize, {
+      aliceUuid,
+      acmeUuid,
+      episode: {
+        uuid: newEpisodeUuid,
+        content: "Correction: Alice works at Acme part time.",
+        referenceTime: validAt,
+      },
     });
     await seedEdgeRow(testEnv.DB, vectorize, {
       tenantId: "tenant-a",
@@ -600,30 +576,15 @@ describe("src/graph/edge-invalidation: resolveAndInvalidateEdgeBatch", () => {
     const firstValidAt = "2026-01-10T00:00:00.000Z";
     const secondValidAt = "2026-06-15T00:00:00.000Z";
 
-    await seedEpisodeRow(testEnv.DB, {
-      tenantId: "tenant-a",
-      groupId: "main",
-      episodeUuid,
-      content: "Alice left Acme and joined Globex.",
-      referenceTime: secondValidAt,
-    });
-    await seedEntityRow(testEnv.DB, vectorize, {
-      tenantId: "tenant-a",
-      groupId: "main",
-      uuid: aliceUuid,
-      name: "Alice",
-    });
-    await seedEntityRow(testEnv.DB, vectorize, {
-      tenantId: "tenant-a",
-      groupId: "main",
-      uuid: acmeUuid,
-      name: "Acme",
-    });
-    await seedEntityRow(testEnv.DB, vectorize, {
-      tenantId: "tenant-a",
-      groupId: "main",
-      uuid: globexUuid,
-      name: "Globex",
+    await seedAliceAcme(testEnv.DB, vectorize, {
+      aliceUuid,
+      acmeUuid,
+      episode: {
+        uuid: episodeUuid,
+        content: "Alice left Acme and joined Globex.",
+        referenceTime: secondValidAt,
+      },
+      extraEntities: [{ uuid: globexUuid, name: "Globex" }],
     });
 
     const sharedFactVector = makeBasisVector(33);
@@ -701,26 +662,19 @@ describe("src/graph/edge-invalidation: resolveAndInvalidateEdgeBatch", () => {
     const firstValidAt = "2026-06-15T00:00:00.000Z";
     const secondValidAt = "2026-01-10T00:00:00.000Z";
 
-    await seedEpisodeRow(testEnv.DB, {
-      tenantId: "tenant-a",
-      groupId: "main",
-      episodeUuid,
-      content: "Alice works at Globex; previously she worked at Acme. Alice advises Initech.",
-      referenceTime: firstValidAt,
+    await seedAliceAcme(testEnv.DB, vectorize, {
+      aliceUuid,
+      acmeUuid,
+      episode: {
+        uuid: episodeUuid,
+        content: "Alice works at Globex; previously she worked at Acme. Alice advises Initech.",
+        referenceTime: firstValidAt,
+      },
+      extraEntities: [
+        { uuid: globexUuid, name: "Globex" },
+        { uuid: initechUuid, name: "Initech" },
+      ],
     });
-    for (const [uuid, name] of [
-      [aliceUuid, "Alice"],
-      [acmeUuid, "Acme"],
-      [globexUuid, "Globex"],
-      [initechUuid, "Initech"],
-    ] as const) {
-      await seedEntityRow(testEnv.DB, vectorize, {
-        tenantId: "tenant-a",
-        groupId: "main",
-        uuid,
-        name,
-      });
-    }
 
     const sharedFactVector = makeBasisVector(33);
     const orthogonalFactVector = makeBasisVector(34);
@@ -1028,24 +982,14 @@ describe("src/graph/edge-invalidation: resolveAndInvalidateEdgeBatch", () => {
     const acmeUuid = "e9100000-0000-0000-0000-000000000002";
     const refIso = "2026-05-10T00:00:00.000Z";
 
-    await seedEpisodeRow(testEnv.DB, {
-      tenantId: "tenant-a",
-      groupId: "main",
-      episodeUuid,
-      content: "Timestamp and prototype safety check",
-      referenceTime: refIso,
-    });
-    await seedEntityRow(testEnv.DB, vectorize, {
-      tenantId: "tenant-a",
-      groupId: "main",
-      uuid: aliceUuid,
-      name: "Alice",
-    });
-    await seedEntityRow(testEnv.DB, vectorize, {
-      tenantId: "tenant-a",
-      groupId: "main",
-      uuid: acmeUuid,
-      name: "Acme",
+    await seedAliceAcme(testEnv.DB, vectorize, {
+      aliceUuid,
+      acmeUuid,
+      episode: {
+        uuid: episodeUuid,
+        content: "Timestamp and prototype safety check",
+        referenceTime: refIso,
+      },
     });
 
     const { ai } = makeMockAi({
@@ -1174,24 +1118,14 @@ describe("src/graph/edge-invalidation: resolveAndInvalidateEdgeBatch", () => {
       content: "Alice works at Acme",
       referenceTime: "2026-06-01T00:00:00.000Z",
     });
-    await seedEpisodeRow(testEnv.DB, {
-      tenantId: "tenant-a",
-      groupId: "main",
-      episodeUuid: epFuture,
-      content: "Future fact",
-      referenceTime: "2026-12-06T12:00:00.000Z",
-    });
-    await seedEntityRow(testEnv.DB, vectorize, {
-      tenantId: "tenant-a",
-      groupId: "main",
-      uuid: aliceUuid,
-      name: "Alice",
-    });
-    await seedEntityRow(testEnv.DB, vectorize, {
-      tenantId: "tenant-a",
-      groupId: "main",
-      uuid: acmeUuid,
-      name: "Acme",
+    await seedAliceAcme(testEnv.DB, vectorize, {
+      aliceUuid,
+      acmeUuid,
+      episode: {
+        uuid: epFuture,
+        content: "Future fact",
+        referenceTime: "2026-12-06T12:00:00.000Z",
+      },
     });
     await seedEdgeRow(testEnv.DB, vectorize, {
       tenantId: "tenant-a",

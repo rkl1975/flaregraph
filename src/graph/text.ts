@@ -21,12 +21,20 @@ export function normalizeEntityName(name: string): string {
   return name.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
+export function entityEmbedText(name: string, summary: string): string {
+  return `${name}\n${summary}`;
+}
+
+export function edgeEmbedText(name: string, fact: string): string {
+  return `${name}\n${fact}`;
+}
+
 export async function computeEntityTextSha256(name: string, summary: string): Promise<string> {
-  return sha256Hex(`${name}\n${summary}`);
+  return sha256Hex(entityEmbedText(name, summary));
 }
 
 export async function computeEdgeTextSha256(name: string, fact: string): Promise<string> {
-  return sha256Hex(`${name}\n${fact}`);
+  return sha256Hex(edgeEmbedText(name, fact));
 }
 
 export {

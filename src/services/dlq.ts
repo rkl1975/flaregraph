@@ -11,7 +11,7 @@ import type { IngestionDlqRecord } from "../db/types";
 import { ListDlqSchema, ReplayDlqSchema } from "../schemas/admin";
 import { BoundedTypeHintRecordSchema } from "../schemas/primitives";
 import type { AddEpisodeParams } from "../types/workflows";
-import { parseInput, ServiceError } from "./errors";
+import { assertNoEpisodeConflict, parseInput, ServiceError } from "./errors";
 import { requireWorkflowBinding, type ServiceRuntimeDeps } from "./runtime";
 
 export interface ListDlqResult {
@@ -240,11 +240,7 @@ export async function replayDlqService(
       .first<AuthoritativeEpisodeRow>();
     if (episodeRow && episodeRow.group_id !== existing.group_id) {
       assertGroupAllowed(auth, episodeRow.group_id);
-      throw new ServiceError(
-        409,
-        "episode_group_conflict",
-        `Episode '${candidateEpisodeUuid}' already exists in group '${episodeRow.group_id}'`,
-      );
+      assertNoEpisodeConflict(candidateEpisodeUuid, episodeRow.group_id, existing.group_id, true);
     }
   }
 

@@ -25,6 +25,31 @@ export class ServiceError extends Error {
   }
 }
 
+export function assertNoEpisodeConflict(
+  uuid: string,
+  existingGroupId: string,
+  incomingGroupId: string,
+  contentMatches: boolean,
+  options?: { exposeExistingGroup?: boolean },
+): void {
+  if (existingGroupId !== incomingGroupId) {
+    throw new ServiceError(
+      409,
+      "episode_group_conflict",
+      options?.exposeExistingGroup === false
+        ? "Cannot overwrite existing episode in a different group"
+        : `Episode '${uuid}' already exists in group '${existingGroupId}'`,
+    );
+  }
+  if (!contentMatches) {
+    throw new ServiceError(
+      409,
+      "episode_conflict",
+      `Episode '${uuid}' already exists with different content`,
+    );
+  }
+}
+
 export interface ValidationIssue {
   path: string;
   code: string;

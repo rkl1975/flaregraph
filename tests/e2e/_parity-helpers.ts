@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { expect } from "vitest";
+import { beforeAll, beforeEach, expect } from "vitest";
 import type { DecisionProvider } from "../../src/ai/decisions";
 import { type EmbeddingProvider, EXPECTED_EMBEDDING_DIMENSIONS } from "../../src/ai/embeddings";
 import { AIProviderError } from "../../src/ai/errors";
@@ -8,15 +8,51 @@ import type { AIProviderBundle } from "../../src/ai/provider";
 import { createMockAIProviders } from "../helpers/ai";
 import {
   callMcpTool as callMcpToolHelper,
+  createTestHarness,
   type McpToolResponsePayload,
   restRequest as restRequestHelper,
   type TestHarness,
 } from "../helpers/app";
-import { DEFAULT_TEST_NOW_ISO } from "../helpers/db";
+import {
+  DEFAULT_TEST_NOW_ISO,
+  DEFAULT_TEST_NOW_MS,
+  ensureTestMigrations,
+  resetAllTables,
+} from "../helpers/db";
 import type { TestAppEnv } from "../helpers/env";
 import { normalizeUnitVector } from "../helpers/vectors";
 
 export const baseEnv = env as unknown as TestAppEnv;
+
+export interface E2eSuiteContext {
+  harness: TestHarness;
+}
+
+/**
+ * Registers `beforeAll` (D1 migrations) and `beforeEach` (reset tables and create
+ * a fresh E2E `TestHarness` wired with `createE2EMockAIProviders()`).
+ */
+export function setupE2eSuite(onEach?: (harness: TestHarness) => void): E2eSuiteContext {
+  const ctx: E2eSuiteContext = {
+    harness: null as unknown as TestHarness,
+  };
+
+  beforeAll(async () => {
+    await ensureTestMigrations(baseEnv.DB, baseEnv.TEST_MIGRATIONS);
+  });
+
+  beforeEach(async () => {
+    await resetAllTables(baseEnv.DB);
+    ctx.harness = createTestHarness({
+      baseEnv,
+      nowMs: DEFAULT_TEST_NOW_MS,
+      ai: createE2EMockAIProviders(),
+    });
+    onEach?.(ctx.harness);
+  });
+
+  return ctx;
+}
 
 /**
  * Deterministic 768-dim topic-aligned embedding helper:

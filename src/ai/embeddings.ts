@@ -4,6 +4,7 @@ import { VECTOR_DIMENSIONS } from "../vector/constants";
 import { AIProviderError } from "./errors";
 import { postProviderJson } from "./http";
 import { buildAllowedAiHosts } from "./ssrf";
+import { requireWorkersAiBinding, runWorkersAi } from "./workers-ai";
 
 const MAX_AI_RESPONSE_BYTES = 4 * 1024 * 1024;
 
@@ -123,33 +124,10 @@ export function createWorkersAiEmbeddingProvider(env: AppEnv): EmbeddingProvider
     providerName,
     model,
     async embed(texts: string[]): Promise<number[][]> {
-      if (!env.AI || typeof env.AI.run !== "function") {
-        throw new AIProviderError(
-          "provider_misconfigured",
-          providerName,
-          "Workers AI binding (AI) is not configured",
-        );
-      }
+      requireWorkersAiBinding(env);
 
       return runInBatches(texts, async (batch) => {
-        let result: unknown;
-        try {
-          result = await env.AI.run(model as "@cf/baai/bge-base-en-v1.5", {
-            text: batch,
-          });
-        } catch (err) {
-          if (err instanceof AIProviderError) {
-            throw err;
-          }
-          throw new AIProviderError(
-            "provider_request_failed",
-            providerName,
-            `Workers AI embedding failed: ${err instanceof Error ? err.message : String(err)}`,
-            undefined,
-            { cause: err },
-          );
-        }
-
+        const result = await runWorkersAi(env, model, { text: batch }, "embedding");
         const data = (result as { data?: unknown } | null | undefined)?.data;
         return validateEmbeddingVectors(data, batch.length, providerName);
       });

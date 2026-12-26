@@ -89,7 +89,7 @@ Out-of-order historical episodes are inserted safely: if an incoming fact has an
 
 ### Multi-Tenant & Group Isolation
 - Every D1 table and query is strictly scoped by `tenant_id` (derived from the authenticated API key) and `group_id` (canonical lowercase slug `^[a-z0-9_][a-z0-9._-]{0,63}$`).
-- Vectorize IDs use a fixed 51-byte deterministic format for canonical lowercase hyphenated UUIDs (`<sha256_16hex(tenant_id)>:<kind>:<uuid_32hex>`) and a disjoint 52-byte hashed namespace (`<sha256_16hex(tenant_id)>:<kind>:h<sha256_32hex(uuid)>`) for non-canonical record UUID strings, with string metadata indexes on `tenant_id`, `group_id`, and `kind`. Separating the namespaces ensures non-canonical IDs can never collide with canonical UUIDs. Legacy unprefixed hashed and compact UUID vector IDs are removed during upsert/delete only when their stored metadata belongs to the same record.
+- Vectorize IDs use a fixed 51-byte deterministic format for canonical lowercase hyphenated UUIDs (`<sha256_16hex(tenant_id)>:<kind>:<uuid_32hex>`) and a disjoint 52-byte hashed namespace (`<sha256_16hex(tenant_id)>:<kind>:h<sha256_32hex(uuid)>`) for non-canonical record UUID strings, with string metadata indexes on `tenant_id`, `group_id`, and `kind`. Separating the namespaces ensures non-canonical IDs can never collide with canonical UUIDs.
 - Once a tenant registers at least one group via `register_group` or `POST /v1/groups` (inserting the first group row requires `admin` scope or an unrestricted key), writes to unregistered `group_id`s fail fast with `400 unknown_group` and return the valid registered list so agents can self-correct.
 
 ---

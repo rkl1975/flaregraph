@@ -1,6 +1,7 @@
 import { assertGroupAllowed, requireScope, resolveReadableGroupIds } from "../auth/scopes";
 import { type AuthContext, AuthError } from "../auth/types";
 import { runD1Batches } from "../db/batch";
+import { edgeHashStamp, entityHashStamp } from "../db/hash-stamps";
 import {
   buildImportUpsertStatements,
   fetchExistingGroupsByUuid,
@@ -11,7 +12,14 @@ import {
 } from "../db/import-statements";
 import { getTenantById, resolveTargetTenantId } from "../db/tenants";
 import type { TenantRecord } from "../db/types";
-import { computeEdgeTextSha256, computeEntityTextSha256, normalizeEntityName } from "../graph/text";
+import {
+  computeEdgeTextSha256,
+  computeEntityTextSha256,
+  edgeEmbedText,
+  entityEmbedText,
+  normalizeEntityName,
+} from "../graph/text";
+import { rethrowIfGroupConflict } from "../graph/write-helpers";
 import { sha256Hex } from "../lib/crypto";
 import { type ImportRecordsInput, ImportRecordsSchema } from "../schemas/admin";
 import { detectSecretInUnknownValue } from "../security/ingest-hygiene";
@@ -203,7 +211,7 @@ async function prepareAndEmbedImportBatch(
           kind: "e",
           uuid: e.uuid,
           groupId: e.group_id,
-          text: `${e.name}\n${e.summary}`,
+          text: entityEmbedText(e.name, e.summary),
         });
         pendingHashStamps.push({
           table: "entities",
@@ -233,7 +241,7 @@ async function prepareAndEmbedImportBatch(
           kind: "f",
           uuid: edge.uuid,
           groupId: edge.group_id,
-          text: `${edge.name}\n${edge.fact}`,
+          text: edgeEmbedText(edge.name, edge.fact),
         });
         pendingHashStamps.push({
           table: "edges",
@@ -338,15 +346,7 @@ export async function importRecordsService(
   try {
     await deps.db.batch(statements);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (/NOT NULL constraint failed:\s*(?:episodes|entities|edges)\.group_id/i.test(msg)) {
-      throw new ServiceError(
-        409,
-        "group_conflict",
-        "Concurrent cross-group conflict detected during import",
-      );
-    }
-    throw err;
+    rethrowIfGroupConflict(err, "Concurrent cross-group conflict detected during import");
   }
 
   let upsertedVectorCount = 0;
@@ -358,16 +358,8 @@ export async function importRecordsService(
   if (prepared.pendingHashStamps.length > 0) {
     const stampStatements = prepared.pendingHashStamps.map((stamp) =>
       stamp.table === "entities"
-        ? deps.db
-            .prepare(
-              "UPDATE entities SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
-            )
-            .bind(stamp.finalSha, targetTenantId, stamp.groupId, stamp.uuid)
-        : deps.db
-            .prepare(
-              "UPDATE edges SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
-            )
-            .bind(stamp.finalSha, targetTenantId, stamp.groupId, stamp.uuid),
+        ? entityHashStamp(deps.db, targetTenantId, stamp.groupId, stamp.uuid, stamp.finalSha)
+        : edgeHashStamp(deps.db, targetTenantId, stamp.groupId, stamp.uuid, stamp.finalSha),
     );
     await runD1Batches(deps.db, stampStatements);
   }

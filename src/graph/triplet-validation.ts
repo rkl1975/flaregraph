@@ -4,6 +4,7 @@ import { canonicalJson } from "../lib/canonical-json";
 import { parseJsonStringArray } from "../lib/collections";
 import {
   computeEntityTextSha256,
+  entityEmbedText,
   MAX_ATTRIBUTES_KEYS,
   MAX_ENTITY_LABEL_CHARS,
   MAX_ENTITY_LABELS,
@@ -211,7 +212,7 @@ export async function buildEntityDraft(
         ? existing.attributes
         : null;
 
-  const text = `${name}\n${summary}`;
+  const text = entityEmbedText(name, summary);
   const textSha256 = await computeEntityTextSha256(name, summary);
   const needsEmbed = existing === null || existing.text_sha256 !== textSha256;
 
