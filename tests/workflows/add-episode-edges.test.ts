@@ -1,36 +1,21 @@
-import { env } from "cloudflare:workers";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { listIngestionDlq } from "../../src/db/dlq";
 import { EDGE_RESOLUTION_BATCH_SIZE } from "../../src/graph/edge-invalidation";
-import { TenantVectorizeClient } from "../../src/vector/client";
+import type { TenantVectorizeClient } from "../../src/vector/client";
 import { runAddEpisodePipeline } from "../../src/workflows/add-episode-pipeline";
-import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
-import type { TestAppEnv } from "../helpers/env";
-import { MockVectorize } from "../helpers/mock-vectorize";
 import { makeBasisVector } from "../helpers/vectors";
 import { createRecordingStep } from "../helpers/workflows";
-import { makeMockAi, seedEpisodeRow } from "./fixtures";
+import { makeMockAi, seedEpisodeRow, setupGraphSuite } from "./fixtures";
 
-const testEnv = env as unknown as TestAppEnv;
 const NOW_ISO = "2026-12-06T12:00:00.000Z";
 
 describe("src/workflows/add-episode-pipeline: edge chunking, saga append, cross-group overwrite, and record-dlq", () => {
-  let mockIndex: MockVectorize;
   let vectorize: TenantVectorizeClient;
 
-  beforeAll(async () => {
-    expect(testEnv.TEST_MIGRATIONS).toBeDefined();
-    await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
+  const suite = setupGraphSuite((ctx) => {
+    vectorize = ctx.vectorize;
   });
-
-  beforeEach(async () => {
-    mockIndex = new MockVectorize({ indexedMetadataKeys: ["tenant_id", "group_id", "kind"] });
-    vectorize = new TenantVectorizeClient(mockIndex);
-
-    await resetAllTables(testEnv.DB);
-    await seedTenant(testEnv.DB, { id: "tenant-a", name: "Tenant A" });
-    await seedTenant(testEnv.DB, { id: "tenant-b", name: "Tenant B" });
-  });
+  const testEnv = suite.env;
 
   it("auto-resolves/creates missing fact entities (Audit #9) without FK failure and chunks > 10 facts in workflow", async () => {
     const episodeUuid = "40000000-0000-0000-0000-000000000001";

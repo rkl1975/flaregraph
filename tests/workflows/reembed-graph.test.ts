@@ -14,7 +14,11 @@ import { makeApiKeyAuth } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
 import type { TestAppEnv } from "../helpers/env";
 import { MockVectorize } from "../helpers/mock-vectorize";
-import { createRecordingStep } from "../helpers/workflows";
+import {
+  createRecordingStep,
+  createWorkflowInstance,
+  runWorkflowEntrypoint,
+} from "../helpers/workflows";
 
 const testEnv = env as unknown as TestAppEnv;
 
@@ -250,19 +254,14 @@ describe("src/workflows/reembed-graph: feature-flagged bulk re-embedding Workflo
 
     expect(testEnv.TEST_MIGRATIONS).toBeDefined();
 
-    const missingDbWorkflow = Object.assign(
-      Object.create(ReembedGraphWorkflow.prototype) as ReembedGraphWorkflow,
-      {
-        env: {
-          ...testEnv,
-          DB: undefined as unknown as D1Database,
-          VECTORIZE: new MockVectorize(),
-        } as unknown as AppEnv,
-      },
-    );
-    await expect(
-      missingDbWorkflow.run(event, step as unknown as import("cloudflare:workers").WorkflowStep),
-    ).rejects.toSatisfy(
+    const missingDbWorkflow = createWorkflowInstance(ReembedGraphWorkflow, {
+      env: {
+        ...testEnv,
+        DB: undefined as unknown as D1Database,
+        VECTORIZE: new MockVectorize(),
+      } as unknown as AppEnv,
+    });
+    await expect(runWorkflowEntrypoint(missingDbWorkflow, event, step)).rejects.toSatisfy(
       (error: unknown) =>
         error instanceof AuthError &&
         error.status === 503 &&
@@ -273,19 +272,14 @@ describe("src/workflows/reembed-graph: feature-flagged bulk re-embedding Workflo
     const prepareSpy = vi.fn(() => {
       throw new Error("DB.prepare should not be called when VECTORIZE is missing");
     });
-    const missingVecWorkflow = Object.assign(
-      Object.create(ReembedGraphWorkflow.prototype) as ReembedGraphWorkflow,
-      {
-        env: {
-          ...testEnv,
-          DB: { prepare: prepareSpy } as unknown as D1Database,
-          VECTORIZE: undefined as unknown as VectorizeIndex,
-        } as unknown as AppEnv,
-      },
-    );
-    await expect(
-      missingVecWorkflow.run(event, step as unknown as import("cloudflare:workers").WorkflowStep),
-    ).rejects.toSatisfy(
+    const missingVecWorkflow = createWorkflowInstance(ReembedGraphWorkflow, {
+      env: {
+        ...testEnv,
+        DB: { prepare: prepareSpy } as unknown as D1Database,
+        VECTORIZE: undefined as unknown as VectorizeIndex,
+      } as unknown as AppEnv,
+    });
+    await expect(runWorkflowEntrypoint(missingVecWorkflow, event, step)).rejects.toSatisfy(
       (error: unknown) =>
         error instanceof AuthError &&
         error.status === 503 &&

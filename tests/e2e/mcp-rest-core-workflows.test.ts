@@ -1,37 +1,23 @@
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { GRAPHITI_MCP_TOOL_NAMES, type GraphitiMcpToolName } from "../../src/mcp/tools";
 import { runAddEpisodePipeline } from "../../src/workflows/add-episode-pipeline";
 import { runBuildCommunitiesPipeline } from "../../src/workflows/build-communities-pipeline";
-import { createTestHarness, MCP_ACCEPT_HEADER, type TestHarness } from "../helpers/app";
-import {
-  DEFAULT_TEST_NOW_ISO,
-  DEFAULT_TEST_NOW_MS,
-  ensureTestMigrations,
-  resetAllTables,
-} from "../helpers/db";
+import { MCP_ACCEPT_HEADER, type TestHarness } from "../helpers/app";
+import { DEFAULT_TEST_NOW_ISO, DEFAULT_TEST_NOW_MS } from "../helpers/db";
 import { createRecordingStep } from "../helpers/workflows";
 import {
   baseEnv,
   bootstrapTenantAndKeys,
   callMcpTool,
-  createE2EMockAIProviders,
   restRequest,
+  setupE2eSuite,
 } from "./_parity-helpers";
 
 describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity (Core Workflows)", () => {
   let harness: TestHarness;
 
-  beforeAll(async () => {
-    await ensureTestMigrations(baseEnv.DB, baseEnv.TEST_MIGRATIONS);
-  });
-
-  beforeEach(async () => {
-    await resetAllTables(baseEnv.DB);
-    harness = createTestHarness({
-      baseEnv,
-      nowMs: DEFAULT_TEST_NOW_MS,
-      ai: createE2EMockAIProviders(),
-    });
+  setupE2eSuite((nextHarness) => {
+    harness = nextHarness;
   });
 
   it("1 & 7: bootstraps tenant + mints scoped keys via BOOTSTRAP_ADMIN_TOKEN, serves /health, and enforces 405 Allow: POST + security headers on GET/DELETE /mcp", async () => {

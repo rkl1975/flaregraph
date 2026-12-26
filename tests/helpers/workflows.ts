@@ -169,3 +169,37 @@ export function createStubWorkflowBindings(): StubWorkflowBindings {
     },
   };
 }
+
+export interface TestWorkflowEvent<TParams> {
+  payload: TParams;
+  timestamp: Date;
+  instanceId: string;
+  workflowName: string;
+}
+
+/**
+ * Instantiates a WorkflowEntrypoint subclass with test bindings or method overrides
+ * without running the Cloudflare runtime constructor.
+ */
+export function createWorkflowInstance<TWorkflow extends object>(
+  workflowClass: { prototype: TWorkflow },
+  overrides: Record<string, unknown>,
+): TWorkflow {
+  return Object.assign(Object.create(workflowClass.prototype) as TWorkflow, overrides);
+}
+
+/**
+ * Invokes a WorkflowEntrypoint `run(event, step)` method with a pure `WorkflowStepLike`
+ * runner, avoiding repeated `cloudflare:workers` `WorkflowStep` casts in test suites.
+ */
+export function runWorkflowEntrypoint<
+  TParams,
+  TResult,
+  TEvent extends TestWorkflowEvent<TParams> = TestWorkflowEvent<TParams>,
+>(
+  workflow: { run: (event: TEvent, step: never) => Promise<TResult> },
+  event: TestWorkflowEvent<TParams>,
+  step: WorkflowStepLike,
+): Promise<TResult> {
+  return workflow.run(event as TEvent, step as never);
+}

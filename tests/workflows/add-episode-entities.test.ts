@@ -1,12 +1,11 @@
-import { env } from "cloudflare:workers";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { AuthError } from "../../src/auth/types";
 import { revokeApiKey } from "../../src/db/api-keys";
 import { listIngestionDlq } from "../../src/db/dlq";
 import { ENTITY_RESOLUTION_BATCH_SIZE } from "../../src/graph/entity-resolution";
 import type { AppEnv } from "../../src/types/env";
 import type { AddEpisodeParams } from "../../src/types/workflows";
-import { TenantVectorizeClient } from "../../src/vector/client";
+import type { TenantVectorizeClient } from "../../src/vector/client";
 import { AddEpisodeWorkflow } from "../../src/workflows/add-episode";
 import { runAddEpisodePipeline } from "../../src/workflows/add-episode-pipeline";
 import {
@@ -14,32 +13,28 @@ import {
   buildExtractionUserPrompt,
 } from "../../src/workflows/add-episode-steps";
 import { mintTestKey } from "../helpers/auth";
-import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
-import type { TestAppEnv } from "../helpers/env";
 import { MockVectorize } from "../helpers/mock-vectorize";
 import { makeBasisVector } from "../helpers/vectors";
-import { createRecordingStep } from "../helpers/workflows";
-import { makeMockAi, seedEntityRow, seedEpisodeRow, WORKFLOW_TEST_NOW_ISO } from "./fixtures";
-
-const testEnv = env as unknown as TestAppEnv;
+import {
+  createRecordingStep,
+  createWorkflowInstance,
+  runWorkflowEntrypoint,
+} from "../helpers/workflows";
+import {
+  makeMockAi,
+  seedEntityRow,
+  seedEpisodeRow,
+  setupGraphSuite,
+  WORKFLOW_TEST_NOW_ISO,
+} from "./fixtures";
 
 describe("src/workflows/add-episode: AddEpisodeWorkflow orchestration", () => {
-  let mockIndex: MockVectorize;
   let vectorize: TenantVectorizeClient;
 
-  beforeAll(async () => {
-    expect(testEnv.TEST_MIGRATIONS).toBeDefined();
-    await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
+  const suite = setupGraphSuite((ctx) => {
+    vectorize = ctx.vectorize;
   });
-
-  beforeEach(async () => {
-    mockIndex = new MockVectorize({ indexedMetadataKeys: ["tenant_id", "group_id", "kind"] });
-    vectorize = new TenantVectorizeClient(mockIndex);
-
-    await resetAllTables(testEnv.DB);
-    await seedTenant(testEnv.DB, { id: "tenant-a", name: "Tenant A" });
-    await seedTenant(testEnv.DB, { id: "tenant-b", name: "Tenant B" });
-  });
+  const testEnv = suite.env;
 
   it("deduplicates matching content_sha256 for a different episodeUuid with 0 AI calls, while allowing same episodeUuid retry/replay", async () => {
     const content = "Alice joined Acme Corp on 2026-01-15.";
@@ -871,19 +866,14 @@ describe("src/workflows/add-episode: AddEpisodeWorkflow orchestration", () => {
 
     expect(testEnv.TEST_MIGRATIONS).toBeDefined();
 
-    const missingDbWorkflow = Object.assign(
-      Object.create(AddEpisodeWorkflow.prototype) as AddEpisodeWorkflow,
-      {
-        env: {
-          ...testEnv,
-          DB: undefined as unknown as D1Database,
-          VECTORIZE: new MockVectorize(),
-        } as unknown as AppEnv,
-      },
-    );
-    await expect(
-      missingDbWorkflow.run(event, step as unknown as import("cloudflare:workers").WorkflowStep),
-    ).rejects.toSatisfy(
+    const missingDbWorkflow = createWorkflowInstance(AddEpisodeWorkflow, {
+      env: {
+        ...testEnv,
+        DB: undefined as unknown as D1Database,
+        VECTORIZE: new MockVectorize(),
+      } as unknown as AppEnv,
+    });
+    await expect(runWorkflowEntrypoint(missingDbWorkflow, event, step)).rejects.toSatisfy(
       (error: unknown) =>
         error instanceof AuthError &&
         error.status === 503 &&
@@ -891,18 +881,13 @@ describe("src/workflows/add-episode: AddEpisodeWorkflow orchestration", () => {
         error.message === "DB binding is not configured",
     );
 
-    const missingVecWorkflow = Object.assign(
-      Object.create(AddEpisodeWorkflow.prototype) as AddEpisodeWorkflow,
-      {
-        env: {
-          ...testEnv,
-          VECTORIZE: undefined as unknown as VectorizeIndex,
-        } as unknown as AppEnv,
-      },
-    );
-    await expect(
-      missingVecWorkflow.run(event, step as unknown as import("cloudflare:workers").WorkflowStep),
-    ).rejects.toSatisfy(
+    const missingVecWorkflow = createWorkflowInstance(AddEpisodeWorkflow, {
+      env: {
+        ...testEnv,
+        VECTORIZE: undefined as unknown as VectorizeIndex,
+      } as unknown as AppEnv,
+    });
+    await expect(runWorkflowEntrypoint(missingVecWorkflow, event, step)).rejects.toSatisfy(
       (error: unknown) =>
         error instanceof AuthError &&
         error.status === 503 &&
