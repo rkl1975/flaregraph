@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { AIProviderError } from "../errors";
-import type { ChoiceDecision, DecideChoiceParams, DecideYesNoParams, YesNoDecision } from "./types";
+import type {
+  ChoiceDecision,
+  DecideChoiceParams,
+  DecideYesNoParams,
+  DecisionProvider,
+  YesNoDecision,
+} from "./types";
 
 export const YES_NO_SCHEMA = z.object({
   yesProbability: z.number().min(0).max(1),
@@ -134,5 +140,47 @@ export function buildChoiceClassifierPrompt<K extends string>(
       input: params.input,
       options: params.options,
     }),
+  };
+}
+
+export interface SchemaDecisionParams<T> {
+  system: string;
+  user: string;
+  schemaName: string;
+  schema: z.ZodType<T>;
+}
+
+export function createSchemaDecisionProvider(
+  providerName: string,
+  model: string,
+  runSchema: <T>(params: SchemaDecisionParams<T>) => Promise<T>,
+): DecisionProvider {
+  return {
+    providerName,
+    model,
+    async decideYesNo(params: DecideYesNoParams): Promise<YesNoDecision> {
+      const { system, user } = buildYesNoClassifierPrompt(params);
+      const parsed = await runSchema({
+        system,
+        user,
+        schemaName: "yes_no_decision",
+        schema: YES_NO_SCHEMA,
+      });
+      return buildYesNoDecision(parsed.yesProbability, providerName);
+    },
+    async decideChoice<K extends string>(
+      params: DecideChoiceParams<K>,
+    ): Promise<ChoiceDecision<K>> {
+      const optionKeys = assertNonEmptyOptions(params.options, providerName);
+      const schema = buildChoiceSchema(optionKeys);
+      const { system, user } = buildChoiceClassifierPrompt(params);
+      const parsed = await runSchema({
+        system,
+        user,
+        schemaName: "choice_decision",
+        schema,
+      });
+      return buildChoiceDecision(parsed.choice, parsed.probabilities, optionKeys, providerName);
+    },
   };
 }

@@ -5,23 +5,11 @@ import { postProviderJson } from "../http";
 import { buildAllowedAiHosts } from "../ssrf";
 
 import { parseStructuredOutput, toOpenAIJsonSchema } from "../structured-output";
+import { createSchemaDecisionProvider } from "./shared";
 import {
-  assertNonEmptyOptions,
-  buildChoiceClassifierPrompt,
-  buildChoiceDecision,
-  buildChoiceSchema,
-  buildYesNoClassifierPrompt,
-  buildYesNoDecision,
-  YES_NO_SCHEMA,
-} from "./shared";
-import {
-  type ChoiceDecision,
   DEFAULT_DECISION_MAX_OUTPUT_TOKENS,
-  type DecideChoiceParams,
-  type DecideYesNoParams,
   type DecisionProvider,
   type DecisionProviderOptions,
-  type YesNoDecision,
 } from "./types";
 
 const MAX_AI_RESPONSE_BYTES = 2 * 1024 * 1024;
@@ -83,34 +71,5 @@ export function createOpenAIDecisionProvider(
     return parseStructuredOutput(content, params.schema, providerName);
   }
 
-  return {
-    providerName,
-    model,
-    async decideYesNo(params: DecideYesNoParams): Promise<YesNoDecision> {
-      const { system, user } = buildYesNoClassifierPrompt(params);
-
-      const parsed = await callOpenAISchema({
-        system,
-        user,
-        schemaName: "yes_no_decision",
-        schema: YES_NO_SCHEMA,
-      });
-      return buildYesNoDecision(parsed.yesProbability, providerName);
-    },
-    async decideChoice<K extends string>(
-      params: DecideChoiceParams<K>,
-    ): Promise<ChoiceDecision<K>> {
-      const optionKeys = assertNonEmptyOptions(params.options, providerName);
-      const schema = buildChoiceSchema(optionKeys);
-      const { system, user } = buildChoiceClassifierPrompt(params);
-
-      const parsed = await callOpenAISchema({
-        system,
-        user,
-        schemaName: "choice_decision",
-        schema,
-      });
-      return buildChoiceDecision(parsed.choice, parsed.probabilities, optionKeys, providerName);
-    },
-  };
+  return createSchemaDecisionProvider(providerName, model, callOpenAISchema);
 }
