@@ -1,14 +1,16 @@
 import { chunkArray } from "../lib/collections";
+import { D1_MAX_IN_PARAMS, sqlPlaceholders } from "./batch";
 
 /**
  * Trust-boundary contract:
  * These D1 lookup and upsert statement builders assume callers have already enforced
- * `requireScope(auth, "admin")`, `resolveServiceTenantId`, and `assertGroupAllowed`
+ * `requireScope(auth, "admin")`, `resolveTargetTenantId`, and `assertGroupAllowed`
  * for the target tenant and every record's `group_id` (including referenced records).
  * Table selection is restricted to closed TypeScript string literal unions.
  */
 
-const D1_IMPORT_IN_CHUNK_SIZE = 40;
+// Single IN clause plus 1 extra binding (tenant_id) stays below D1's 100-parameter limit.
+const D1_IMPORT_IN_CHUNK_SIZE = D1_MAX_IN_PARAMS;
 
 export type ImportGroupLookupTable = "episodes" | "entities" | "edges";
 export type ImportHashLookupTable = "entities" | "edges";
@@ -82,7 +84,7 @@ export async function fetchExistingGroupsByUuid(
   }
   const uniqueUuids = Array.from(new Set(uuids));
   for (const chunk of chunkArray(uniqueUuids, D1_IMPORT_IN_CHUNK_SIZE)) {
-    const placeholders = chunk.map(() => "?").join(", ");
+    const placeholders = sqlPlaceholders(chunk.length);
     const res = await db
       .prepare(
         `SELECT uuid, group_id FROM ${table} WHERE tenant_id = ? AND uuid IN (${placeholders})`,
@@ -108,7 +110,7 @@ export async function fetchExistingHashes(
   }
   const uniqueUuids = Array.from(new Set(uuids));
   for (const chunk of chunkArray(uniqueUuids, D1_IMPORT_IN_CHUNK_SIZE)) {
-    const placeholders = chunk.map(() => "?").join(", ");
+    const placeholders = sqlPlaceholders(chunk.length);
     const res = await db
       .prepare(
         `SELECT uuid, text_sha256 FROM ${table} WHERE tenant_id = ? AND uuid IN (${placeholders})`,

@@ -4,7 +4,6 @@ import {
   type TenantAIProviderConfig,
 } from "../ai/provider";
 import { type AuthContext, AuthError } from "../auth/types";
-import { resolveTargetTenantId } from "../db/tenants";
 import type { TenantRecord } from "../db/types";
 import { createLogger, type StructuredLogger } from "../observability/logger";
 import {
@@ -111,14 +110,6 @@ export function resolveAiForTenant(
     customProviders: meta.customProviders,
     fetchImpl: meta.fetchImpl,
   });
-}
-
-export async function resolveServiceTenantId(
-  db: D1Database,
-  auth: AuthContext,
-  requestedTenantId?: string,
-): Promise<string> {
-  return resolveTargetTenantId(db, auth, requestedTenantId);
 }
 
 export interface ConfirmTokenGateOptions {

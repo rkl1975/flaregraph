@@ -1,11 +1,24 @@
 import { describe, expect, it, vi } from "vitest";
-import { D1_BATCH_STATEMENT_LIMIT, D1_MAX_IN_PARAMS, runD1Batches } from "../../src/db/batch";
+import {
+  D1_BATCH_STATEMENT_LIMIT,
+  D1_MAX_IN_PARAMS,
+  runD1Batches,
+  sqlPlaceholders,
+} from "../../src/db/batch";
 import { chunkArray } from "../../src/lib/collections";
 
 describe("src/db/batch helpers", () => {
   it("exports canonical D1 batching limits", () => {
     expect(D1_MAX_IN_PARAMS).toBe(90);
     expect(D1_BATCH_STATEMENT_LIMIT).toBe(50);
+  });
+
+  it("builds SQL placeholder lists and rejects invalid counts", () => {
+    expect(sqlPlaceholders(1)).toBe("?");
+    expect(sqlPlaceholders(3)).toBe("?, ?, ?");
+    expect(() => sqlPlaceholders(0)).toThrow(RangeError);
+    expect(() => sqlPlaceholders(-2)).toThrow(RangeError);
+    expect(() => sqlPlaceholders(1.5)).toThrow(RangeError);
   });
 
   it("chunks arrays cleanly and rejects invalid chunk sizes", () => {

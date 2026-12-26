@@ -1,6 +1,6 @@
 import { assertGroupAllowed, requireScope, resolveReadableGroupIds } from "../auth/scopes";
 import type { AuthContext } from "../auth/types";
-import { getTenantById } from "../db/tenants";
+import { getTenantById, resolveTargetTenantId } from "../db/tenants";
 import type { CommunityRecord } from "../db/types";
 import { type SummarizeSagaResult, summarizeSaga } from "../graph/sagas";
 import {
@@ -13,7 +13,6 @@ import { parseInput } from "./errors";
 import {
   requireWorkflowBinding,
   resolveAiForTenant,
-  resolveServiceTenantId,
   runConfirmTokenGate,
   type ServiceRuntimeDeps,
 } from "./runtime";
@@ -34,7 +33,7 @@ export async function buildCommunitiesService(
   const parsed = parseInput(BuildCommunitiesSchema, input ?? {});
   assertGroupAllowed(auth, parsed.group_id);
 
-  const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
+  const tenantId = await resolveTargetTenantId(deps.db, auth, parsed.tenant_id);
   const workflowBinding = requireWorkflowBinding(
     deps.env.BUILD_COMMUNITIES_WORKFLOW,
     "BUILD_COMMUNITIES_WORKFLOW",
@@ -107,15 +106,14 @@ export async function listCommunitiesService(
     auth,
     parsed.group_id !== undefined ? [parsed.group_id] : undefined,
   );
-  const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
+  const tenantId = await resolveTargetTenantId(deps.db, auth, parsed.tenant_id);
 
   const conditions = ["tenant_id = ?"];
   const bindings: unknown[] = [tenantId];
 
   if (allowedGroups !== null) {
-    const placeholders = allowedGroups.map(() => "?").join(", ");
-    conditions.push(`group_id IN (${placeholders})`);
-    bindings.push(...allowedGroups);
+    conditions.push("group_id IN (SELECT value FROM json_each(?))");
+    bindings.push(JSON.stringify(allowedGroups));
   }
 
   bindings.push(parsed.limit);
@@ -149,7 +147,7 @@ export async function summarizeSagaService(
   const parsed = parseInput(SummarizeSagaSchema, input);
   assertGroupAllowed(auth, parsed.group_id);
 
-  const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
+  const tenantId = await resolveTargetTenantId(deps.db, auth, parsed.tenant_id);
   const tenant = await getTenantById(deps.db, tenantId);
   const tenantAi = resolveAiForTenant(deps, tenant);
 

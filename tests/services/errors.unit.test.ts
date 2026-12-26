@@ -25,7 +25,6 @@ describe("src/services/errors: ServiceError, parseInput, and toErrorEnvelope", (
       "listTenantRegisteredGroupIds",
       "assertGroupRegisteredIfStrict",
       "resolveAiForTenant",
-      "resolveServiceTenantId",
       "runConfirmTokenGate",
       "deleteVectorsIfPresent",
       "requireWorkflowBinding",

@@ -1,7 +1,9 @@
+import { D1_MAX_IN_PARAMS, sqlPlaceholders } from "../db/batch";
 import type { EdgeRecord } from "../db/types";
 import { chunkArray } from "../lib/collections";
 
-const D1_IN_CLAUSE_CHUNK_SIZE = 50;
+// Single IN clause plus up to 2 extra bindings (tenant_id, group_id) stays below D1's 100-parameter limit.
+const D1_IN_CLAUSE_CHUNK_SIZE = D1_MAX_IN_PARAMS;
 export const MAX_ACTIVE_PAIR_EDGES_FETCH = 200;
 
 export interface ExistingSelfEdgeRow {
@@ -52,7 +54,7 @@ export async function fetchActiveEdgesByUuids(
 
   const uniqueUuids = Array.from(new Set(uuids));
   for (const chunk of chunkArray(uniqueUuids, D1_IN_CLAUSE_CHUNK_SIZE)) {
-    const placeholders = chunk.map(() => "?").join(", ");
+    const placeholders = sqlPlaceholders(chunk.length);
     const sql = `SELECT tenant_id, uuid, group_id, source_node_uuid, target_node_uuid,
               name, fact, text_sha256, episodes, created_at, valid_at, invalid_at, expired_at, attributes
          FROM edges
@@ -85,7 +87,7 @@ export async function fetchExistingSelfEdges(
 
   const uniqueUuids = Array.from(new Set(uuids));
   for (const chunk of chunkArray(uniqueUuids, D1_IN_CLAUSE_CHUNK_SIZE)) {
-    const placeholders = chunk.map(() => "?").join(", ");
+    const placeholders = sqlPlaceholders(chunk.length);
     const sql = `SELECT uuid, text_sha256
          FROM edges
         WHERE tenant_id = ?

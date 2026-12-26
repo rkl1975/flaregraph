@@ -10,7 +10,7 @@ import {
   type PreparedImportEntity,
   type PreparedImportEpisode,
 } from "../db/import-statements";
-import { getTenantById } from "../db/tenants";
+import { getTenantById, resolveTargetTenantId } from "../db/tenants";
 import type { TenantRecord } from "../db/types";
 import {
   computeEdgeTextSha256,
@@ -25,7 +25,7 @@ import { type ImportRecordsInput, ImportRecordsSchema } from "../schemas/admin";
 import { detectSecretInUnknownValue } from "../security/ingest-hygiene";
 import type { VectorUpsertRecord } from "../vector/client";
 import { parseInput, ServiceError } from "./errors";
-import { resolveAiForTenant, resolveServiceTenantId, type ServiceRuntimeDeps } from "./runtime";
+import { resolveAiForTenant, type ServiceRuntimeDeps } from "./runtime";
 
 export interface ImportRecordsResult {
   tenant_id: string;
@@ -299,7 +299,7 @@ export async function importRecordsService(
   const parsed = parseInput(ImportRecordsSchema, input);
   resolveReadableGroupIds(auth);
 
-  const targetTenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
+  const targetTenantId = await resolveTargetTenantId(deps.db, auth, parsed.tenant_id);
   const tenant = await getTenantById(deps.db, targetTenantId);
   if (!tenant) {
     throw new AuthError(404, "tenant_not_found", "Target tenant does not exist");

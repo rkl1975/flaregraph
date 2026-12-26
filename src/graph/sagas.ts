@@ -1,7 +1,7 @@
 import type { ExtractionProvider } from "../ai/extraction";
 import { assertGroupAllowed } from "../auth/scopes";
 import { type AuthContext, AuthError } from "../auth/types";
-import { D1_MAX_IN_PARAMS } from "../db/batch";
+import { D1_MAX_IN_PARAMS, sqlPlaceholders } from "../db/batch";
 import { resolveTargetTenantId } from "../db/tenants";
 import type { SagaRecord } from "../db/types";
 import { chunkArray, compareLex, parseDistinctJsonStringArray } from "../lib/collections";
@@ -197,7 +197,7 @@ async function loadChronologicalEpisodes(
 
   const loaded: SagaEpisodeRow[] = [];
   for (const chunk of chunkArray(episodeUuids, D1_MAX_IN_PARAMS)) {
-    const placeholders = chunk.map(() => "?").join(", ");
+    const placeholders = sqlPlaceholders(chunk.length);
     const res = await db
       .prepare(
         `SELECT uuid, name, source, source_description, content, reference_time, created_at

@@ -1,6 +1,6 @@
 import { requireScopes } from "../auth/scopes";
 import { type AuthContext, AuthError } from "../auth/types";
-import { D1_MAX_IN_PARAMS, runD1Batches } from "../db/batch";
+import { D1_MAX_IN_PARAMS, runD1Batches, sqlPlaceholders } from "../db/batch";
 import { getEpisodeWithGroupCheck } from "../db/scoped-records";
 import { chunkArray, parseJsonStringArray } from "../lib/collections";
 import { type DeleteEpisodeInput, DeleteEpisodeSchema } from "../schemas/core";
@@ -76,7 +76,7 @@ export async function deleteEpisodeService(
 
   const entitiesWithOtherEpisodes = new Set<string>();
   for (const chunk of chunkArray(linkedEntityUuids, D1_MAX_IN_PARAMS)) {
-    const placeholders = chunk.map(() => "?").join(", ");
+    const placeholders = sqlPlaceholders(chunk.length);
     const otherRes = await deps.db
       .prepare(
         `SELECT DISTINCT entity_uuid

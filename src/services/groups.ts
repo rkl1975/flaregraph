@@ -1,9 +1,10 @@
 import { assertGroupAllowed, requireScope, resolveReadableGroupIds } from "../auth/scopes";
 import { type AuthContext, AuthError } from "../auth/types";
+import { resolveTargetTenantId } from "../db/tenants";
 import type { GroupRecord } from "../db/types";
 import { ListGroupsSchema, RegisterGroupSchema } from "../schemas/core";
 import { parseInput, ServiceError } from "./errors";
-import { resolveServiceTenantId, type ServiceRuntimeDeps } from "./runtime";
+import type { ServiceRuntimeDeps } from "./runtime";
 
 export interface RegisterGroupResult {
   tenant_id: string;
@@ -27,9 +28,8 @@ export async function listTenantRegisteredGroupIds(
   const conditions = ["tenant_id = ?"];
   const bindings: unknown[] = [tenantId];
   if (allowedGroups !== null) {
-    const placeholders = allowedGroups.map(() => "?").join(", ");
-    conditions.push(`group_id IN (${placeholders})`);
-    bindings.push(...allowedGroups);
+    conditions.push("group_id IN (SELECT value FROM json_each(?))");
+    bindings.push(JSON.stringify(allowedGroups));
   }
   const res = await db
     .prepare(`SELECT group_id FROM groups WHERE ${conditions.join(" AND ")} ORDER BY group_id ASC`)
@@ -81,7 +81,7 @@ export async function registerGroupService(
   requireScope(auth, "write");
   const parsed = parseInput(RegisterGroupSchema, input);
   assertGroupAllowed(auth, parsed.group_id);
-  const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
+  const tenantId = await resolveTargetTenantId(deps.db, auth, parsed.tenant_id);
 
   const nowIso = new Date(deps.nowMs?.() ?? Date.now()).toISOString();
   const initialDescription = parsed.description ?? null;
@@ -150,14 +150,13 @@ export async function listGroupsService(
   requireScope(auth, "read");
   const parsed = parseInput(ListGroupsSchema, input ?? {});
   const allowedGroups = resolveReadableGroupIds(auth);
-  const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
+  const tenantId = await resolveTargetTenantId(deps.db, auth, parsed.tenant_id);
 
   const conditions = ["tenant_id = ?"];
   const bindings: unknown[] = [tenantId];
   if (allowedGroups !== null) {
-    const placeholders = allowedGroups.map(() => "?").join(", ");
-    conditions.push(`group_id IN (${placeholders})`);
-    bindings.push(...allowedGroups);
+    conditions.push("group_id IN (SELECT value FROM json_each(?))");
+    bindings.push(JSON.stringify(allowedGroups));
   }
 
   const res = await deps.db

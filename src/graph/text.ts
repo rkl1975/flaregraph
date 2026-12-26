@@ -1,6 +1,13 @@
 import { parseJsonStringArray } from "../lib/collections";
 import { sha256Hex } from "../lib/crypto";
-import type { ExtractedEntity, JsonScalar } from "./extraction-schema";
+import {
+  type ExtractedEntity,
+  type JsonScalar,
+  MAX_ATTRIBUTE_STRING_CHARS,
+  MAX_ATTRIBUTES_KEYS,
+  MAX_ENTITY_LABEL_CHARS,
+  MAX_ENTITY_LABELS,
+} from "./extraction-schema";
 
 export interface NormalizedCandidate {
   name: string;
@@ -30,10 +37,12 @@ export async function computeEdgeTextSha256(name: string, fact: string): Promise
   return sha256Hex(edgeEmbedText(name, fact));
 }
 
-export const MAX_ENTITY_LABELS = 20;
-export const MAX_ENTITY_LABEL_CHARS = 64;
-export const MAX_ATTRIBUTES_KEYS = 50;
-export const MAX_ATTRIBUTE_STRING_CHARS = 1024;
+export {
+  MAX_ATTRIBUTE_STRING_CHARS,
+  MAX_ATTRIBUTES_KEYS,
+  MAX_ENTITY_LABEL_CHARS,
+  MAX_ENTITY_LABELS,
+};
 
 function cleanLabels(labels: readonly string[] | undefined): string[] {
   const cleaned: string[] = [];

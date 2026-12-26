@@ -2,12 +2,13 @@ import type { DecisionProvider } from "../ai/decisions";
 import type { EdgeRecord } from "../db/types";
 import { compareLex } from "../lib/collections";
 import { sha256Hex } from "../lib/crypto";
+import { MAX_ISO_YEAR } from "../schemas/primitives";
 import type { ScopedVectorMatch } from "../vector/client";
 import { cosineSimilarity } from "../vector/constants";
 import type { ExtractedFact } from "./extraction-schema";
 
 export const MAX_CONTRADICTION_CANDIDATES_PER_FACT = 15;
-export const MAX_EXTRACTED_YEAR = 2100;
+export const MAX_EXTRACTED_YEAR = MAX_ISO_YEAR;
 export const FUTURE_INVALIDATION_SKEW_MS = 5 * 60 * 1000;
 
 const STRICT_ISO_TIMESTAMP_RE =

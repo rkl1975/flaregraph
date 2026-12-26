@@ -1,15 +1,11 @@
 import { assertGroupAllowed, requireScope } from "../auth/scopes";
 import { type AuthContext, AuthError } from "../auth/types";
 import { isFeatureFlagEnabled } from "../config/env";
+import { resolveTargetTenantId } from "../db/tenants";
 import { ReembedGraphSchema } from "../schemas/synthesis";
 import type { IssueConfirmTokenResult } from "../security/confirm-token";
 import { parseInput } from "./errors";
-import {
-  requireWorkflowBinding,
-  resolveServiceTenantId,
-  runConfirmTokenGate,
-  type ServiceRuntimeDeps,
-} from "./runtime";
+import { requireWorkflowBinding, runConfirmTokenGate, type ServiceRuntimeDeps } from "./runtime";
 
 export interface ReembedGraphResultResponse {
   workflow_id: string;
@@ -28,7 +24,7 @@ export async function reembedGraphService(
     throw new AuthError(403, "feature_disabled", "Bulk re-embedding is disabled");
   }
   const parsed = parseInput(ReembedGraphSchema, input);
-  const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
+  const tenantId = await resolveTargetTenantId(deps.db, auth, parsed.tenant_id);
   assertGroupAllowed(auth, parsed.group_id);
 
   const workflow = requireWorkflowBinding(

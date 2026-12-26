@@ -7,7 +7,7 @@ import {
 } from "../auth/scopes";
 import { type AuthContext, AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
 import { getApiKeyById, insertApiKey, listChildApiKeyIds, revokeApiKey } from "../db/api-keys";
-import { createTenant, getTenantById } from "../db/tenants";
+import { createTenant, getTenantById, resolveTargetTenantId } from "../db/tenants";
 import type { ApiKeyRecord, TenantRecord } from "../db/types";
 import {
   CreateKeySchema,
@@ -17,7 +17,7 @@ import {
 } from "../schemas/admin";
 import type { IssueConfirmTokenResult } from "../security/confirm-token";
 import { parseInput, ServiceError } from "./errors";
-import { resolveServiceTenantId, runConfirmTokenGate, type ServiceRuntimeDeps } from "./runtime";
+import { runConfirmTokenGate, type ServiceRuntimeDeps } from "./runtime";
 
 export async function createTenantService(
   deps: ServiceRuntimeDeps,
@@ -58,7 +58,7 @@ export async function createKeyService(
 ): Promise<CreateKeyResult> {
   requireScope(auth, "admin");
   const parsed = parseInput(CreateKeySchema, input);
-  const targetTenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
+  const targetTenantId = await resolveTargetTenantId(deps.db, auth, parsed.tenant_id);
   const requestedAllowedGroupIds = parsed.allowed_group_ids ?? null;
   const requestedExpiresAt = parsed.expires_at ?? null;
   const createdAt = deps.nowMs?.() ?? Date.now();
@@ -137,7 +137,7 @@ export async function revokeKeyService(
     }
     targetTenantId = keyRecord.tenant_id;
   } else {
-    targetTenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
+    targetTenantId = await resolveTargetTenantId(deps.db, auth, parsed.tenant_id);
     keyRecord = await getApiKeyById(deps.db, parsed.id, targetTenantId);
     if (!keyRecord) {
       throw new AuthError(404, "key_not_found", `API key '${parsed.id}' not found`);
