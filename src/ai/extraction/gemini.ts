@@ -1,15 +1,8 @@
-import {
-  ResponseBodyTooLargeError,
-  readResponseJsonWithLimit,
-  readResponseTextWithLimit,
-} from "../../lib/http";
 import type { AppEnv } from "../../types/env";
-import { AIProviderError, redactConfiguredSecretValues } from "../errors";
-import { buildAllowedAiHosts, safeFetch } from "../ssrf";
+import { AIProviderError } from "../errors";
+import { postProviderJson } from "../http";
+import { buildAllowedAiHosts } from "../ssrf";
 import { parseStructuredOutput, toGeminiResponseSchema } from "../structured-output";
-
-const MAX_AI_ERROR_BODY_BYTES = 64 * 1024;
-const MAX_AI_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 import {
   DEFAULT_EXTRACTION_MAX_OUTPUT_TOKENS,
@@ -19,6 +12,8 @@ import {
   type ExtractStructuredParams,
   type GenerateTextParams,
 } from "./types";
+
+const MAX_AI_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 function extractGeminiCandidateText(payload: unknown): string {
   const candidates = (
@@ -57,54 +52,18 @@ export function createGeminiExtractionProvider(
     }
 
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-    const res = await safeFetch(
+    return postProviderJson({
       url,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey,
-        },
-        body: JSON.stringify(body),
-      },
+      headers: { "x-goog-api-key": apiKey },
+      body,
+      providerName,
+      label: "Gemini generateContent",
+      secrets: [apiKey],
+      maxResponseBytes: MAX_AI_RESPONSE_BYTES,
+      invalidJsonCode: "malformed_structured_output",
       allowlistedHosts,
       fetchImpl,
-      providerName,
-    );
-
-    if (!res.ok) {
-      const rawErr = await readResponseTextWithLimit(res, MAX_AI_ERROR_BODY_BYTES).catch((err) =>
-        err instanceof ResponseBodyTooLargeError ? "[response body exceeded limit]" : "",
-      );
-      const errBody = redactConfiguredSecretValues(rawErr, [apiKey]);
-      throw new AIProviderError(
-        "provider_request_failed",
-        providerName,
-        `Gemini generateContent failed (${res.status}): ${errBody}`,
-        res.status,
-      );
-    }
-
-    try {
-      return await readResponseJsonWithLimit(res, MAX_AI_RESPONSE_BYTES);
-    } catch (err) {
-      if (err instanceof ResponseBodyTooLargeError) {
-        throw new AIProviderError(
-          "provider_request_failed",
-          providerName,
-          "Gemini generateContent response exceeded size limit",
-          res.status,
-          { cause: err },
-        );
-      }
-      throw new AIProviderError(
-        "malformed_structured_output",
-        providerName,
-        `Gemini generateContent returned invalid JSON envelope`,
-        res.status,
-        { cause: err },
-      );
-    }
+    });
   }
 
   return {

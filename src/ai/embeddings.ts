@@ -1,15 +1,10 @@
 import { chunkArray } from "../lib/collections";
-import {
-  ResponseBodyTooLargeError,
-  readResponseJsonWithLimit,
-  readResponseTextWithLimit,
-} from "../lib/http";
 import type { AppEnv } from "../types/env";
 import { VECTOR_DIMENSIONS } from "../vector/constants";
-import { AIProviderError, redactConfiguredSecretValues } from "./errors";
-import { buildAllowedAiHosts, safeFetch } from "./ssrf";
+import { AIProviderError } from "./errors";
+import { postProviderJson } from "./http";
+import { buildAllowedAiHosts } from "./ssrf";
 
-const MAX_AI_ERROR_BODY_BYTES = 64 * 1024;
 const MAX_AI_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 export const EXPECTED_EMBEDDING_DIMENSIONS = VECTOR_DIMENSIONS;
@@ -187,56 +182,24 @@ export function createGeminiEmbeddingProvider(
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:batchEmbedContents`;
 
       return runInBatches(texts, async (batch) => {
-        const res = await safeFetch(
+        const payload = await postProviderJson({
           url,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "x-goog-api-key": apiKey,
-            },
-            body: JSON.stringify({
-              requests: batch.map((text) => ({
-                model: `models/${model}`,
-                content: { parts: [{ text }] },
-                outputDimensionality: EXPECTED_EMBEDDING_DIMENSIONS,
-              })),
-            }),
+          headers: { "x-goog-api-key": apiKey },
+          body: {
+            requests: batch.map((text) => ({
+              model: `models/${model}`,
+              content: { parts: [{ text }] },
+              outputDimensionality: EXPECTED_EMBEDDING_DIMENSIONS,
+            })),
           },
+          providerName,
+          label: "Gemini batchEmbedContents",
+          secrets: [apiKey],
+          maxResponseBytes: MAX_AI_RESPONSE_BYTES,
+          invalidJsonCode: "provider_request_failed",
           allowlistedHosts,
           fetchImpl,
-          providerName,
-        );
-
-        if (!res.ok) {
-          const rawErr = await readResponseTextWithLimit(res, MAX_AI_ERROR_BODY_BYTES).catch(
-            (err) =>
-              err instanceof ResponseBodyTooLargeError ? "[response body exceeded limit]" : "",
-          );
-          const errBody = redactConfiguredSecretValues(rawErr, [apiKey]);
-          throw new AIProviderError(
-            "provider_request_failed",
-            providerName,
-            `Gemini batchEmbedContents failed (${res.status}): ${errBody}`,
-            res.status,
-          );
-        }
-
-        let payload: unknown;
-        try {
-          payload = await readResponseJsonWithLimit(res, MAX_AI_RESPONSE_BYTES);
-        } catch (err) {
-          throw new AIProviderError(
-            "provider_request_failed",
-            providerName,
-            err instanceof ResponseBodyTooLargeError
-              ? "Gemini batchEmbedContents response exceeded size limit"
-              : "Gemini batchEmbedContents returned invalid JSON",
-            res.status,
-            { cause: err },
-          );
-        }
-
+        });
         const embeddings = (payload as { embeddings?: Array<{ values?: unknown }> } | null)
           ?.embeddings;
         const rawVectors = Array.isArray(embeddings)
@@ -273,54 +236,22 @@ export function createOpenAIEmbeddingProvider(
       const url = "https://api.openai.com/v1/embeddings";
 
       return runInBatches(texts, async (batch) => {
-        const res = await safeFetch(
+        const payload = await postProviderJson({
           url,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${apiKey}`,
-            },
-            body: JSON.stringify({
-              model,
-              input: batch,
-              dimensions: EXPECTED_EMBEDDING_DIMENSIONS,
-            }),
+          headers: { Authorization: `Bearer ${apiKey}` },
+          body: {
+            model,
+            input: batch,
+            dimensions: EXPECTED_EMBEDDING_DIMENSIONS,
           },
+          providerName,
+          label: "OpenAI embeddings",
+          secrets: [apiKey],
+          maxResponseBytes: MAX_AI_RESPONSE_BYTES,
+          invalidJsonCode: "provider_request_failed",
           allowlistedHosts,
           fetchImpl,
-          providerName,
-        );
-
-        if (!res.ok) {
-          const rawErr = await readResponseTextWithLimit(res, MAX_AI_ERROR_BODY_BYTES).catch(
-            (err) =>
-              err instanceof ResponseBodyTooLargeError ? "[response body exceeded limit]" : "",
-          );
-          const errBody = redactConfiguredSecretValues(rawErr, [apiKey]);
-          throw new AIProviderError(
-            "provider_request_failed",
-            providerName,
-            `OpenAI embeddings failed (${res.status}): ${errBody}`,
-            res.status,
-          );
-        }
-
-        let payload: unknown;
-        try {
-          payload = await readResponseJsonWithLimit(res, MAX_AI_RESPONSE_BYTES);
-        } catch (err) {
-          throw new AIProviderError(
-            "provider_request_failed",
-            providerName,
-            err instanceof ResponseBodyTooLargeError
-              ? "OpenAI embeddings response exceeded size limit"
-              : "OpenAI embeddings returned invalid JSON",
-            res.status,
-            { cause: err },
-          );
-        }
-
+        });
         const dataItems = (
           payload as { data?: Array<{ index?: number; embedding?: unknown }> } | null
         )?.data;

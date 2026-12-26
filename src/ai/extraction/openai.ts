@@ -1,14 +1,7 @@
-import {
-  ResponseBodyTooLargeError,
-  readResponseJsonWithLimit,
-  readResponseTextWithLimit,
-} from "../../lib/http";
 import type { AppEnv } from "../../types/env";
-import { AIProviderError, redactConfiguredSecretValues } from "../errors";
-import { buildAllowedAiHosts, safeFetch } from "../ssrf";
-
-const MAX_AI_ERROR_BODY_BYTES = 64 * 1024;
-const MAX_AI_RESPONSE_BYTES = 4 * 1024 * 1024;
+import { AIProviderError } from "../errors";
+import { postProviderJson } from "../http";
+import { buildAllowedAiHosts } from "../ssrf";
 
 import {
   isOpenAIStrictCompatibleSchema,
@@ -23,6 +16,8 @@ import {
   type ExtractStructuredParams,
   type GenerateTextParams,
 } from "./types";
+
+const MAX_AI_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 function extractOpenAIChatContent(payload: unknown): unknown {
   const choices = (
@@ -70,58 +65,18 @@ function createOpenAICompatibleProvider(params: {
       );
     }
 
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-    };
-    if (apiKey) {
-      headers.Authorization = `Bearer ${apiKey}`;
-    }
-
-    const res = await safeFetch(
-      endpointUrl,
-      {
-        method: "POST",
-        headers,
-        body: JSON.stringify(body),
-      },
+    return postProviderJson({
+      url: endpointUrl,
+      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined,
+      body,
+      providerName,
+      label: `${providerName} chat/completions`,
+      secrets: [apiKey],
+      maxResponseBytes: MAX_AI_RESPONSE_BYTES,
+      invalidJsonCode: "malformed_structured_output",
       allowlistedHosts,
       fetchImpl,
-      providerName,
-    );
-
-    if (!res.ok) {
-      const rawErr = await readResponseTextWithLimit(res, MAX_AI_ERROR_BODY_BYTES).catch((err) =>
-        err instanceof ResponseBodyTooLargeError ? "[response body exceeded limit]" : "",
-      );
-      const errBody = redactConfiguredSecretValues(rawErr, [apiKey]);
-      throw new AIProviderError(
-        "provider_request_failed",
-        providerName,
-        `${providerName} chat/completions failed (${res.status}): ${errBody}`,
-        res.status,
-      );
-    }
-
-    try {
-      return await readResponseJsonWithLimit(res, MAX_AI_RESPONSE_BYTES);
-    } catch (err) {
-      if (err instanceof ResponseBodyTooLargeError) {
-        throw new AIProviderError(
-          "provider_request_failed",
-          providerName,
-          `${providerName} chat/completions response exceeded size limit`,
-          res.status,
-          { cause: err },
-        );
-      }
-      throw new AIProviderError(
-        "malformed_structured_output",
-        providerName,
-        `${providerName} chat/completions returned invalid JSON envelope`,
-        res.status,
-        { cause: err },
-      );
-    }
+    });
   }
 
   return {
