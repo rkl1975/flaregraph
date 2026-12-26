@@ -98,6 +98,7 @@ export async function verifyApiKey(
     keyId: row.id,
     scopes,
     allowedGroupIds,
+    expiresAt: row.expires_at,
   };
 }
 

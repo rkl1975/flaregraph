@@ -47,7 +47,7 @@ def check_static_tenant_scoping(root: Path) -> list[str]:
     used_allowlist: set[str] = set()
 
     call_re = re.compile(
-        r"([A-Za-z0-9_.\])]+)\s*(?:!\s*)?\??\.\s*(prepare|exec)\s*(?:<[^()]*>\s*)?(?:\?\.\s*)?\("
+        r"([A-Za-z0-9_.\])]+)\s*(?:!\s*)?(?:\?\.\s*(prepare|exec)|\.\s*(prepare|exec)|(?:\?\.)?\[\s*['\"`](prepare|exec)['\"`]\s*\])\s*(?:<[^()]*>\s*)?(?:\?\.\s*)?\("
     )
 
     for path in iter_dir_files(src_dir):
@@ -58,7 +58,8 @@ def check_static_tenant_scoping(root: Path) -> list[str]:
 
         for m in call_re.finditer(text):
             receiver = m.group(1)
-            method = m.group(2)
+            method = m.group(2) or m.group(3) or m.group(4)
+            assert method is not None
             open_paren = m.end() - 1
             arg = _extract_balanced_call_arg(text, open_paren)
             lineno = text.count("\n", 0, m.start()) + 1

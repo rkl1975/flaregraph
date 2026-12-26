@@ -880,4 +880,111 @@ describe("src/graph/triplets: synchronous addTriplet", () => {
       vi.useRealTimers();
     }
   });
+
+  it("blocks concurrent cross-group entity and edge UUID overwrites without mutating victim D1 or Vectorize", async () => {
+    const authA = makeApiKeyAuth({ tenantId: "tenant-alpha", allowedGroupIds: ["group-a"] });
+    const sharedEntUuid = "ent-race-shared";
+    const sharedEdgeUuid = "edge-race-shared";
+
+    const origBatch = testEnv.DB.batch.bind(testEnv.DB);
+    const upsertSpy = vi.spyOn(vectorize, "upsertRecords");
+
+    // 1. Concurrent group-b entity insert lands between group-a lookupEntityInD1 and db.batch
+    let injectedEntity = false;
+    const entityRaceDb = new Proxy(testEnv.DB, {
+      get(target, prop, receiver) {
+        if (prop === "batch") {
+          return async (stmts: D1PreparedStatement[]) => {
+            if (!injectedEntity) {
+              injectedEntity = true;
+              await target
+                .prepare(
+                  `INSERT INTO entities (tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, created_at, updated_at)
+                   VALUES ('tenant-alpha', ?, 'group-b', 'Victim', 'victim', '["Entity"]', 'Original victim summary', 'sha-victim', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+                )
+                .bind(sharedEntUuid)
+                .run();
+            }
+            return origBatch(stmts);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    await expect(
+      addTriplet({ db: entityRaceDb, vectorize, embedding: embeddingMock.provider }, authA, {
+        groupId: "group-a",
+        sourceEntity: { uuid: sharedEntUuid, name: "Attacker", summary: "Poisoned summary" },
+        targetEntity: { uuid: "ent-race-target", name: "Target", summary: "Target" },
+        edge: { uuid: "edge-race-ok", name: "LINKS", fact: "Attacker links Target" },
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "group_conflict" });
+
+    expect(upsertSpy).not.toHaveBeenCalled();
+    const victimEnt = await testEnv.DB.prepare(
+      "SELECT group_id, name, summary FROM entities WHERE tenant_id = 'tenant-alpha' AND uuid = ?",
+    )
+      .bind(sharedEntUuid)
+      .first<{ group_id: string; name: string; summary: string }>();
+    expect(victimEnt).toEqual({
+      group_id: "group-b",
+      name: "Victim",
+      summary: "Original victim summary",
+    });
+
+    // 2. Concurrent group-b edge insert lands between group-a lookupEdgeInD1 and db.batch
+    let injectedEdge = false;
+    const edgeRaceDb = new Proxy(testEnv.DB, {
+      get(target, prop, receiver) {
+        if (prop === "batch") {
+          return async (stmts: D1PreparedStatement[]) => {
+            if (!injectedEdge) {
+              injectedEdge = true;
+              await target
+                .prepare(
+                  `INSERT INTO entities (tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, created_at, updated_at)
+                   VALUES ('tenant-alpha', 'vb-1', 'group-b', 'VB1', 'vb1', '["Entity"]', 's1', 'sha-vb1', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+                          ('tenant-alpha', 'vb-2', 'group-b', 'VB2', 'vb2', '["Entity"]', 's2', 'sha-vb2', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+                )
+                .run();
+              await target
+                .prepare(
+                  `INSERT INTO edges (tenant_id, uuid, group_id, source_node_uuid, target_node_uuid, name, fact, text_sha256, episodes, created_at)
+                   VALUES ('tenant-alpha', ?, 'group-b', 'vb-1', 'vb-2', 'REL', 'Victim edge fact', 'sha-edge-v', '[]', '2026-01-01T00:00:00.000Z')`,
+                )
+                .bind(sharedEdgeUuid)
+                .run();
+            }
+            return origBatch(stmts);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    await expect(
+      addTriplet({ db: edgeRaceDb, vectorize, embedding: embeddingMock.provider }, authA, {
+        groupId: "group-a",
+        sourceEntity: { uuid: "ga-1", name: "GA1", summary: "s1" },
+        targetEntity: { uuid: "ga-2", name: "GA2", summary: "s2" },
+        edge: { uuid: sharedEdgeUuid, name: "REL", fact: "Attacker edge fact" },
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "group_conflict" });
+
+    expect(upsertSpy).not.toHaveBeenCalled();
+    // Atomic rollback prevented group-a orphan entities from committing
+    const gaEntity = await testEnv.DB.prepare(
+      "SELECT uuid FROM entities WHERE tenant_id = 'tenant-alpha' AND uuid = 'ga-1'",
+    ).first();
+    expect(gaEntity).toBeNull();
+    const victimEdge = await testEnv.DB.prepare(
+      "SELECT group_id, fact FROM edges WHERE tenant_id = 'tenant-alpha' AND uuid = ?",
+    )
+      .bind(sharedEdgeUuid)
+      .first<{ group_id: string; fact: string }>();
+    expect(victimEdge).toEqual({ group_id: "group-b", fact: "Victim edge fact" });
+  });
 });

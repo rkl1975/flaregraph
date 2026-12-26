@@ -138,6 +138,7 @@ export function assertCanMintKey(
   targetTenantId: string,
   requestedScopes: readonly Scope[],
   requestedAllowedGroupIds: string[] | null = null,
+  requestedExpiresAt: number | null = null,
 ): void {
   if (!Array.isArray(requestedScopes) || requestedScopes.length === 0) {
     throw new AuthError(400, "invalid_input", "scopes must be a non-empty array");
@@ -162,6 +163,16 @@ export function assertCanMintKey(
       "tenant_forbidden",
       "Tenant admin key cannot mint keys for another tenant",
     );
+  }
+
+  if (auth.expiresAt !== null && auth.expiresAt !== undefined) {
+    if (requestedExpiresAt === null || requestedExpiresAt > auth.expiresAt) {
+      throw new AuthError(
+        403,
+        "expiry_exceeded",
+        "Expiring admin key cannot mint a non-expiring or longer-lived API key",
+      );
+    }
   }
 
   if (auth.allowedGroupIds !== null) {

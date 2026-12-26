@@ -1,6 +1,10 @@
 import { base64UrlToBytes } from "../lib/crypto";
+import { ResponseBodyTooLargeError, readResponseJsonWithLimit } from "../lib/http";
 import type { AppEnv } from "../types/env";
 import { AuthError } from "./types";
+
+const JWKS_FETCH_TIMEOUT_MS = 10_000;
+const MAX_JWKS_RESPONSE_BYTES = 128 * 1024;
 
 export interface VerifiedAccessClaims {
   iss: string;
@@ -49,10 +53,60 @@ function normalizeTeamDomain(rawDomain: string | undefined): string {
   if (!rawDomain) {
     return "";
   }
-  return rawDomain
-    .trim()
-    .replace(/^https?:\/\//i, "")
-    .replace(/\/+$/, "");
+  const trimmed = rawDomain.trim();
+  if (!trimmed) {
+    return "";
+  }
+  if (/^http:\/\//i.test(trimmed)) {
+    throw new AuthError(
+      503,
+      "cf_access_misconfigured",
+      "CF_ACCESS_TEAM_DOMAIN must use https:// or a bare hostname",
+    );
+  }
+  const stripped = trimmed.replace(/^https:\/\//i, "").replace(/\/+$/, "");
+  if (!stripped || /[\s/?#@\\]/.test(stripped)) {
+    throw new AuthError(
+      503,
+      "cf_access_misconfigured",
+      "CF_ACCESS_TEAM_DOMAIN must be a valid bare hostname",
+    );
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(`https://${stripped}`);
+  } catch {
+    throw new AuthError(
+      503,
+      "cf_access_misconfigured",
+      "CF_ACCESS_TEAM_DOMAIN must be a valid bare hostname",
+    );
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host !== stripped.toLowerCase() ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.port !== "" ||
+    parsed.pathname !== "/" ||
+    parsed.search !== "" ||
+    parsed.hash !== "" ||
+    host === "localhost" ||
+    host.endsWith(".") ||
+    !host.includes(".") ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.startsWith("[") ||
+    /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)
+  ) {
+    throw new AuthError(
+      503,
+      "cf_access_misconfigured",
+      "CF_ACCESS_TEAM_DOMAIN must be a valid external hostname",
+    );
+  }
+  return host;
 }
 
 function decodeBase64UrlJson(segment: string): Record<string, unknown> | null {
@@ -92,6 +146,8 @@ async function fetchJwksForDomain(
     response = await fetchImpl(jwksUrl, {
       method: "GET",
       headers: { Accept: "application/json" },
+      redirect: "manual",
+      signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS),
     });
   } catch {
     throw new AuthError(
@@ -101,7 +157,17 @@ async function fetchJwksForDomain(
     );
   }
 
+  if (response.status >= 300 && response.status < 400) {
+    void response.body?.cancel().catch(() => {});
+    throw new AuthError(
+      503,
+      "cf_access_jwks_unavailable",
+      `Cloudflare Access JWKS unexpectedly redirected with HTTP ${response.status}`,
+    );
+  }
+
   if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
     throw new AuthError(
       503,
       "cf_access_jwks_unavailable",
@@ -111,12 +177,14 @@ async function fetchJwksForDomain(
 
   let body: unknown;
   try {
-    body = await response.json();
-  } catch {
+    body = await readResponseJsonWithLimit(response, MAX_JWKS_RESPONSE_BYTES);
+  } catch (err) {
     throw new AuthError(
       503,
       "cf_access_jwks_unavailable",
-      "Cloudflare Access JWKS returned invalid JSON",
+      err instanceof ResponseBodyTooLargeError
+        ? "Cloudflare Access JWKS response exceeded size limit"
+        : "Cloudflare Access JWKS returned invalid JSON",
     );
   }
 

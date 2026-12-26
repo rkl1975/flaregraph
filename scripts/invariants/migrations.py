@@ -95,9 +95,9 @@ def check_migration_immutability(root: Path) -> list[str]:
         errors.append(f"[migration-checksums] {base_err}")
 
     if has_head:
-        diffs_to_check.append(("HEAD", ["diff", "--name-status", "HEAD"]))
+        diffs_to_check.append(("HEAD", ["diff", "--name-status", "--end-of-options", "HEAD"]))
         if diff_base:
-            diffs_to_check.append((diff_base, ["diff", "--name-status", diff_base]))
+            diffs_to_check.append((diff_base, ["diff", "--name-status", "--end-of-options", diff_base]))
     else:
         diffs_to_check.append(("staged", ["diff", "--cached", "--name-status"]))
 
@@ -131,11 +131,11 @@ def check_migration_immutability(root: Path) -> list[str]:
     checksum_diff_cmds: list[tuple[str, list[str]]] = []
     if has_head:
         checksum_diff_cmds.append(
-            ("HEAD", ["diff", "--text", "--no-ext-diff", "--no-textconv", "-U0", "HEAD", "--", "migrations/CHECKSUMS"])
+            ("HEAD", ["diff", "--text", "--no-ext-diff", "--no-textconv", "-U0", "--end-of-options", "HEAD", "--", "migrations/CHECKSUMS"])
         )
         if diff_base:
             checksum_diff_cmds.append(
-                (diff_base, ["diff", "--text", "--no-ext-diff", "--no-textconv", "-U0", diff_base, "--", "migrations/CHECKSUMS"])
+                (diff_base, ["diff", "--text", "--no-ext-diff", "--no-textconv", "-U0", "--end-of-options", diff_base, "--", "migrations/CHECKSUMS"])
             )
     for label, cmd in checksum_diff_cmds:
         res = run_git(root, *cmd)

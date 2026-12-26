@@ -498,7 +498,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity (D
     expect(restImportedEdge.data.fact).toBe("Neo4j Legacy migrated to Graphiti CF");
   });
 
-  it("8: /v1/status and MCP get_status return identical tenant D1 counts, omitting global vector_count for read keys and including vector_count + vector_capacity_warning for admin keys", async () => {
+  it("8: /v1/status and MCP get_status return identical tenant D1 counts, omitting global vector_count for read and tenant admin keys and returning it only for bootstrap", async () => {
     const { tenantId, readKey, writeKey, adminKey } = await bootstrapTenantAndKeys(
       harness,
       "tenant-status",
@@ -569,8 +569,30 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity (D
     expect(restAdminStatus.res.status).toBe(200);
     expect(mcpAdminStatus.raw.isError).toBeUndefined();
     expect(mcpAdminStatus.data).toEqual(restAdminStatus.data);
-    expect(restAdminStatus.data.vector_count).toBe(3);
+    expect("vector_count" in restAdminStatus.data).toBe(false);
+    expect("vector_count" in mcpAdminStatus.data).toBe(false);
     expect(restAdminStatus.data.vector_capacity_warning).toBe(false);
+
+    const bootstrapToken = harness.env.BOOTSTRAP_ADMIN_TOKEN;
+    if (!bootstrapToken) {
+      throw new Error("Expected BOOTSTRAP_ADMIN_TOKEN in test harness");
+    }
+    const restBootstrapStatus = await restRequest<typeof restReadStatus.data>(
+      harness,
+      `/v1/status?tenant_id=${encodeURIComponent(tenantId)}`,
+      { token: bootstrapToken },
+    );
+    const mcpBootstrapStatus = await callMcpTool<typeof restReadStatus.data>(
+      harness,
+      bootstrapToken,
+      "get_status",
+      { tenant_id: tenantId },
+    );
+    expect(restBootstrapStatus.res.status).toBe(200);
+    expect(mcpBootstrapStatus.raw.isError).toBeUndefined();
+    expect(mcpBootstrapStatus.data).toEqual(restBootstrapStatus.data);
+    expect(restBootstrapStatus.data.vector_count).toBe(3);
+    expect(restBootstrapStatus.data.vector_capacity_warning).toBe(false);
   });
 
   it("9: enforces edge.uuid immutability identically across REST POST /v1/triplets and MCP add_triplet", async () => {

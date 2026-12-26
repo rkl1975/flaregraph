@@ -18,6 +18,23 @@ YAML_FLOW_PERM_RE = re.compile(r"""[{,]\s*['"]?permissions['"]?\s*:\s*['"]?([^'"
 YAML_BLOCK_SCALAR_RE = re.compile(r":\s*[|>](?:[+-]\d?|\d[+-]?)?\s*$")
 
 
+def _scalar_closes_quote(text: str, quote: str) -> bool:
+    """Return True if a YAML quoted scalar segment closes the given quote."""
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if quote == '"' and ch == "\\":
+            i += 2
+            continue
+        if quote == "'" and ch == "'" and i + 1 < len(text) and text[i + 1] == "'":
+            i += 2
+            continue
+        if ch == quote:
+            return True
+        i += 1
+    return False
+
+
 def check_github_actions(root: Path) -> list[str]:
     workflows_dir = root / ".github" / "workflows"
     if not workflows_dir.is_dir():
@@ -34,14 +51,38 @@ def check_github_actions(root: Path) -> list[str]:
         if "run-gemini-cli" in content.lower():
             errors.append(f"[gh-actions] Forbidden 'run-gemini-cli' reference in {rel}")
 
-        if wf.name in {"deploy.yml", "deploy.yaml"}:
-            errors.extend(check_deploy_workflow_guards(rel, content))
-
         has_top_permissions = False
         in_top_permissions = False
         in_permissions_block = False
         permissions_indent = -1
         block_scalar_indent: int | None = None
+        in_run_block_scalar = False
+        in_run_plain_scalar = False
+        run_scalar_indent = -1
+        run_scalar_quote: str | None = None
+        in_on = False
+        in_on_flow = False
+        on_flow_depth = 0
+        on_indent = -1
+        on_child_indent: int | None = None
+        has_workflow_run_trigger = False
+        checkout_line: int | None = None
+        checkout_step_indent = -1
+        checkout_has_persist_false = False
+        in_checkout_with = False
+        checkout_with_indent = -1
+
+        def _flush_checkout() -> None:
+            nonlocal checkout_line, checkout_step_indent, checkout_has_persist_false, in_checkout_with, checkout_with_indent
+            if checkout_line is not None and not checkout_has_persist_false:
+                errors.append(
+                    f"[gh-actions] actions/checkout in {rel}:{checkout_line} must set 'with: persist-credentials: false'"
+                )
+            checkout_line = None
+            checkout_step_indent = -1
+            checkout_has_persist_false = False
+            in_checkout_with = False
+            checkout_with_indent = -1
 
         for lineno, raw_line in enumerate(content.splitlines(), start=1):
             if not raw_line.strip():
@@ -52,8 +93,13 @@ def check_github_actions(root: Path) -> list[str]:
 
             if block_scalar_indent is not None:
                 if indent > block_scalar_indent:
+                    if in_run_block_scalar and "${{" in raw_line:
+                        errors.append(
+                            f"[gh-actions] Direct '${{{{ ... }}}}' expression interpolation inside run: block in {rel}:{lineno} (use env: indirection)"
+                        )
                     continue
                 block_scalar_indent = None
+                in_run_block_scalar = False
 
             if stripped.startswith("#"):
                 continue
@@ -63,8 +109,89 @@ def check_github_actions(root: Path) -> list[str]:
             if not clean_stripped:
                 continue
 
+            if checkout_line is not None:
+                if indent < checkout_step_indent or (
+                    indent == checkout_step_indent and clean_stripped.startswith("-")
+                ):
+                    _flush_checkout()
+                elif in_checkout_with and indent <= checkout_with_indent:
+                    in_checkout_with = False
+
+            if in_run_plain_scalar:
+                if run_scalar_quote is not None:
+                    if "${{" in raw_line:
+                        errors.append(
+                            f"[gh-actions] Direct '${{{{ ... }}}}' expression interpolation inside run: scalar in {rel}:{lineno} (use env: indirection)"
+                        )
+                    if _scalar_closes_quote(clean_stripped, run_scalar_quote):
+                        in_run_plain_scalar = False
+                        run_scalar_quote = None
+                    continue
+                if indent > run_scalar_indent:
+                    if "${{" in raw_line:
+                        errors.append(
+                            f"[gh-actions] Direct '${{{{ ... }}}}' expression interpolation inside run: scalar in {rel}:{lineno} (use env: indirection)"
+                        )
+                    continue
+                in_run_plain_scalar = False
+
+            if in_on_flow:
+                if re.search(r"\bpull_request_target\b", clean_stripped):
+                    errors.append(
+                        f"[gh-actions] Forbidden 'pull_request_target' trigger in {rel}:{lineno}"
+                    )
+                if re.search(r"\bworkflow_run\b", clean_stripped):
+                    has_workflow_run_trigger = True
+                on_flow_depth += (
+                    clean_stripped.count("[")
+                    + clean_stripped.count("{")
+                    - clean_stripped.count("]")
+                    - clean_stripped.count("}")
+                )
+                if on_flow_depth <= 0:
+                    in_on_flow = False
+                    on_flow_depth = 0
+                    in_on = False
+
             if indent == 0:
                 in_top_permissions = False
+                m_on = re.match(r"""^['"]?on['"]?\s*:(.*)$""", clean_stripped)
+                in_on = bool(m_on)
+                in_on_flow = False
+                on_flow_depth = 0
+                on_indent = indent if in_on else -1
+                on_child_indent = None
+                if m_on:
+                    inline_on = m_on.group(1).strip()
+                    if re.search(r"\bpull_request_target\b", inline_on):
+                        errors.append(
+                            f"[gh-actions] Forbidden 'pull_request_target' trigger in {rel}:{lineno}"
+                        )
+                    if re.search(r"\bworkflow_run\b", inline_on):
+                        has_workflow_run_trigger = True
+                    flow_delta = (
+                        inline_on.count("[")
+                        + inline_on.count("{")
+                        - inline_on.count("]")
+                        - inline_on.count("}")
+                    )
+                    if flow_delta > 0:
+                        in_on_flow = True
+                        on_flow_depth = flow_delta
+            elif in_on and indent > on_indent:
+                if on_child_indent is None:
+                    on_child_indent = indent
+                if indent == on_child_indent:
+                    if re.match(r"""^['"]?pull_request_target['"]?\s*:""", clean_stripped) or re.match(
+                        r"^-\s+['\"]?pull_request_target['\"]?\b", clean_stripped
+                    ):
+                        errors.append(
+                            f"[gh-actions] Forbidden 'pull_request_target' trigger in {rel}:{lineno}"
+                        )
+                    if re.match(r"""^['"]?workflow_run['"]?\s*:""", clean_stripped) or re.match(
+                        r"^-\s+['\"]?workflow_run['\"]?\b", clean_stripped
+                    ):
+                        has_workflow_run_trigger = True
 
             if in_permissions_block and indent <= permissions_indent:
                 in_permissions_block = False
@@ -100,6 +227,18 @@ def check_github_actions(root: Path) -> list[str]:
                         f"[gh-actions] Forbidden 'write-all' permission in {rel}:{lineno}"
                     )
 
+            if checkout_line is not None:
+                if re.match(r"""^['"]?with['"]?\s*:""", clean_stripped):
+                    in_checkout_with = True
+                    checkout_with_indent = indent
+                elif in_checkout_with and indent > checkout_with_indent:
+                    if re.match(
+                        r"""^['"]?persist-credentials['"]?\s*:\s*['"]?false['"]?$""",
+                        clean_stripped,
+                        re.IGNORECASE,
+                    ):
+                        checkout_has_persist_false = True
+
             uses_refs: list[str] = []
             uses_match = YAML_USES_RE.match(clean)
             if uses_match:
@@ -114,10 +253,45 @@ def check_github_actions(root: Path) -> list[str]:
                         f"[gh-actions] Unpinned 'uses:' reference in {rel}:{lineno}: {ref} "
                         "(must pin to 40-hex commit SHA)"
                     )
+                if ref.startswith("actions/checkout@"):
+                    _flush_checkout()
+                    checkout_line = lineno
+                    seq_m = re.match(r"^(\s*)-\s+", clean)
+                    checkout_step_indent = len(seq_m.group(1)) if seq_m else indent
+                    if re.search(
+                        r"""persist-credentials\s*:\s*['"]?false['"]?""",
+                        clean_stripped,
+                        re.IGNORECASE,
+                    ):
+                        checkout_has_persist_false = True
+
+            m_run_inline = re.match(r"""^(?:-\s+)?['"]?run['"]?\s*:\s*(.*)$""", clean_stripped)
+            if m_run_inline:
+                run_val = m_run_inline.group(1).strip()
+                if not YAML_BLOCK_SCALAR_RE.search(clean):
+                    if "${{" in run_val:
+                        errors.append(
+                            f"[gh-actions] Direct '${{{{ ... }}}}' expression interpolation inside run: in {rel}:{lineno} (use env: indirection)"
+                        )
+                    seq_m = re.match(r"^(\s*-\s+)", clean)
+                    run_scalar_indent = seq_m.end() if seq_m else indent
+                    if run_val and run_val[0] in ("'", '"'):
+                        if not _scalar_closes_quote(run_val[1:], run_val[0]):
+                            in_run_plain_scalar = True
+                            run_scalar_quote = run_val[0]
+                    else:
+                        in_run_plain_scalar = True
+                        run_scalar_quote = None
 
             if YAML_BLOCK_SCALAR_RE.search(clean):
                 seq_m = re.match(r"^(\s*-\s+)", clean)
                 block_scalar_indent = seq_m.end() if seq_m else indent
+                in_run_block_scalar = bool(re.match(r"""^(?:-\s+)?['"]?run['"]?\s*:""", clean_stripped))
+
+        _flush_checkout()
+
+        if wf.name in {"deploy.yml", "deploy.yaml"} or has_workflow_run_trigger:
+            errors.extend(check_deploy_workflow_guards(rel, content))
 
         if not has_top_permissions:
             errors.append(f"[gh-actions] Missing top-level 'permissions:' block in {rel}")

@@ -216,12 +216,26 @@ def check_wrangler_local_parity(root: Path, base_cfg: dict[str, Any]) -> list[st
             )
 
         # Access fail-closed checks on top-level and all envs (key paths only)
+        if local_cfg.get("workers_dev") is not False:
+            errors.append(
+                _format_local_error("wrangler.local.jsonc top-level production requires workers_dev: false")
+            )
+        if local_cfg.get("preview_urls") is not False:
+            errors.append(
+                _format_local_error("wrangler.local.jsonc top-level production requires preview_urls: false")
+            )
         errors.extend(
             _check_access_lock_for_env(local_cfg, "wrangler.local.jsonc", require_non_empty_access_vars=True)
         )
         local_envs = local_cfg.get("env") if isinstance(local_cfg.get("env"), dict) else {}
         for env_name, env_cfg in local_envs.items():
             if isinstance(env_cfg, dict):
+                if env_cfg.get("preview_urls") is True:
+                    errors.append(
+                        _format_local_error(
+                            f"wrangler.local.jsonc env.{env_name} must not enable preview_urls: true"
+                        )
+                    )
                 errors.extend(
                     _check_access_lock_for_env(
                         env_cfg,

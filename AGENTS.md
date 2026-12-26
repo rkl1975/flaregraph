@@ -42,7 +42,7 @@ npm run deploy:local    # Deploy Worker using gitignored wrangler.local.jsonc
 - `src/middleware/`: Layered auth middleware (`auth.ts`), security response headers (`security-headers.ts`), and structured request logging (`logging.ts`).
 - `src/security/`: Two-phase `confirm_token` (`fgct_`, `confirm-token.ts`) and ingest secret/group hygiene (`ingest-hygiene.ts`).
 - `src/db/`: Canonical D1 row interfaces (`types.ts`), D1 chunking/batch helpers (`batch.ts`), import SQL statement builders (`import-statements.ts`), and focused D1 repositories for tenants (`tenants.ts`), API keys (`api-keys.ts`), group-scoped episode/edge lookups (`scoped-records.ts`), and `ingestion_dlq` (`dlq.ts`).
-- `src/lib/`: Zero-dependency pure leaf utilities using only Web APIs and JS stdlib (`crypto.ts`, `canonical-json.ts`, `secret-patterns.ts`, `collections.ts`).
+- `src/lib/`: Zero-dependency pure leaf utilities using only Web APIs and JS stdlib (`crypto.ts`, `canonical-json.ts`, `secret-patterns.ts`, `collections.ts`, `http.ts`).
 - `src/vector/`: Shared 768-dim vector constants (`constants.ts`) and Vectorize client (`client.ts`).
 
 ### `tests/`, `migrations/`, `scripts/`, `docs/`

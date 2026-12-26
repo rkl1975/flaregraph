@@ -152,6 +152,9 @@ chmod 700 "$TMP_DIR"
 cleanup() {
   rm -rf "$TMP_DIR"
 }
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 trap cleanup EXIT
 
 ACCESS_CONFIG="${TMP_DIR}/access.curl"

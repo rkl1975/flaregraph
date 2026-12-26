@@ -94,16 +94,175 @@ def _has_valid_tenant_predicate(clause: str) -> tuple[bool, str | None]:
                 last_reason = reason
             continue
 
-        if re.fullmatch(r"\$\{\s*scope\.clause\s*\}", t):
-            return (True, None)
         if re.fullmatch(
-            r"(?:[a-z_][a-z0-9_]*\.)?tenant_id\s*(?:=\s*(?:\?(?:\s*\$\{\s*[A-Za-z0-9_]*groupClause\s*\})?|'[^']+')|IN\s*\(\s*\?(?:\s*,\s*\?)*\s*\))",
+            r"(?:[a-z_][a-z0-9_]*\.)?tenant_id\s*(?:=\s*(?:\?|'[^']+')|IN\s*\(\s*\?(?:\s*,\s*\?)*\s*\))",
             t,
             re.IGNORECASE,
         ):
             return (True, None)
 
     return (False, last_reason)
+
+
+_SQL_NON_ALIAS_KEYWORDS = frozenset(
+    {
+        "on",
+        "where",
+        "set",
+        "join",
+        "inner",
+        "left",
+        "right",
+        "full",
+        "cross",
+        "natural",
+        "group",
+        "order",
+        "limit",
+        "having",
+        "using",
+        "union",
+        "except",
+        "intersect",
+        "values",
+        "returning",
+    }
+)
+
+
+def _strip_outer_parens(expr: str) -> str:
+    s = expr.strip()
+    while s.startswith("(") and s.endswith(")"):
+        depth = 0
+        wraps = True
+        in_sq = False
+        for idx, ch in enumerate(s):
+            if ch == "'":
+                in_sq = not in_sq
+            elif not in_sq:
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0 and idx < len(s) - 1:
+                        wraps = False
+                        break
+        if wraps:
+            s = s[1:-1].strip()
+        else:
+            break
+    return s
+
+
+def _check_insert_on_conflict_guard(raw_insert_sql: str, stripped_subs: str) -> list[str]:
+    m_target = re.search(
+        rf"^INSERT(?:\s+OR\s+(?:ABORT|FAIL|IGNORE|REPLACE|ROLLBACK))?\s+INTO\s+({SQL_TABLE_IDENT_PAT})",
+        stripped_subs,
+        re.IGNORECASE,
+    )
+    if not m_target:
+        return []
+    tname = _normalize_sql_table_ident(m_target.group(1))
+    if tname not in ALL_SCOPED_TABLES:
+        return []
+    m_conflict = re.search(r"\bON\s+CONFLICT\s*(?:\(([^)]*)\))?\s+DO\s+UPDATE\b", stripped_subs, re.IGNORECASE)
+    if not m_conflict:
+        return []
+    conflict_cols = m_conflict.group(1) or ""
+    if re.search(r"\btenant_id\b", conflict_cols, re.IGNORECASE):
+        return []
+    do_update_tail = stripped_subs[m_conflict.end() :]
+    where_parts = _split_top_level(do_update_tail, "WHERE")
+    if len(where_parts) < 2:
+        return [f"INSERT ... ON CONFLICT DO UPDATE on {tname} lacks tenant_id conflict target or WHERE guard"]
+    guard_tail = re.split(r"\bRETURNING\b", where_parts[1], maxsplit=1, flags=re.IGNORECASE)[0].strip()
+    for term in _split_top_level(guard_tail, "AND"):
+        t = _strip_outer_parens(term)
+        if re.fullmatch(
+            r"(?:[a-z_][a-z0-9_]*\.)?tenant_id\s*=\s*excluded\.tenant_id|excluded\.tenant_id\s*=\s*(?:[a-z_][a-z0-9_]*\.)?tenant_id",
+            t,
+            re.IGNORECASE,
+        ):
+            return []
+    ok, _ = _has_valid_tenant_predicate(guard_tail)
+    if ok:
+        return []
+    return [f"INSERT ... ON CONFLICT DO UPDATE on {tname} lacks tenant_id conflict target or WHERE guard"]
+
+
+def _check_joined_alias_scoping(
+    table_refs: list[tuple[str, str]],
+    on_clauses: list[str],
+    where_tail: str,
+) -> list[str]:
+    scoped_refs = [(t, a) for t, a in table_refs if t in ALL_SCOPED_TABLES]
+    if not scoped_refs:
+        return []
+    non_fts_refs = [(t, a) for t, a in scoped_refs if not t.endswith("_fts")]
+    direct_scoped: set[str] = set()
+    tenant_links: dict[str, set[str]] = {}
+    rowid_links: dict[str, set[str]] = {}
+
+    def _add_link(graph: dict[str, set[str]], a: str, b: str) -> None:
+        graph.setdefault(a, set()).add(b)
+        graph.setdefault(b, set()).add(a)
+
+    for clause in [where_tail, *on_clauses]:
+        for term in _split_top_level(clause, "AND"):
+            t = _strip_outer_parens(term)
+            m_qual = re.fullmatch(
+                r"([a-z_][a-z0-9_]*)\.tenant_id\s*(?:=\s*(?:\?|'[^']+')|IN\s*\(\s*\?(?:\s*,\s*\?)*\s*\))",
+                t,
+                re.IGNORECASE,
+            )
+            if m_qual:
+                direct_scoped.add(m_qual.group(1).lower())
+                continue
+            m_bare = re.fullmatch(
+                r"tenant_id\s*(?:=\s*(?:\?|'[^']+')|IN\s*\(\s*\?(?:\s*,\s*\?)*\s*\))",
+                t,
+                re.IGNORECASE,
+            )
+            if m_bare and len(non_fts_refs) == 1:
+                direct_scoped.add(non_fts_refs[0][1])
+                continue
+            m_eq = re.fullmatch(
+                r"([a-z_][a-z0-9_]*)\.tenant_id\s*=\s*([a-z_][a-z0-9_]*)\.tenant_id",
+                t,
+                re.IGNORECASE,
+            )
+            if m_eq:
+                _add_link(tenant_links, m_eq.group(1).lower(), m_eq.group(2).lower())
+                continue
+            m_rowid = re.fullmatch(
+                r"([a-z_][a-z0-9_]*)\.rowid\s*=\s*([a-z_][a-z0-9_]*)\.rowid",
+                t,
+                re.IGNORECASE,
+            )
+            if m_rowid:
+                _add_link(rowid_links, m_rowid.group(1).lower(), m_rowid.group(2).lower())
+
+    # Map table names as fallback aliases only if unique
+    scoped_aliases = set(direct_scoped)
+    queue = list(direct_scoped)
+    while queue:
+        cur = queue.pop()
+        for nxt in tenant_links.get(cur, ()):
+            if nxt not in scoped_aliases:
+                scoped_aliases.add(nxt)
+                queue.append(nxt)
+
+    missing: list[str] = []
+    for tname, alias in scoped_refs:
+        if tname.endswith("_fts"):
+            if alias in scoped_aliases or any(
+                nb in scoped_aliases for nb in rowid_links.get(alias, ())
+            ):
+                continue
+            missing.append(f"missing tenant_id predicate for joined table {tname} ({alias})")
+        elif alias not in scoped_aliases:
+            missing.append(f"missing tenant_id predicate for joined table {tname} ({alias})")
+    return missing
 
 
 def _analyze_sql_unit(
@@ -197,8 +356,9 @@ def _analyze_sql_unit(
     for sub in subqueries:
         errors.extend(_analyze_sql_unit(sub, local_ctes, verified_builders))
 
-    # 6. Plain INSERT ... VALUES (...) without SELECT does not need a WHERE tenant_id clause
+    # 6. INSERT always checks ON CONFLICT DO UPDATE guard; VALUES-only INSERT returns immediately
     if re.match(r"^INSERT\b", stripped_subs, re.IGNORECASE):
+        errors.extend(_check_insert_on_conflict_guard(body, stripped_subs))
         m_ins_sel = re.search(r"\bSELECT\b", stripped_subs, re.IGNORECASE)
         if not m_ins_sel:
             return errors
@@ -212,18 +372,23 @@ def _analyze_sql_unit(
             return errors
         scan_target = "FROM " + " FROM ".join(from_parts[1:])
 
-    # 8. Collect referenced tenant-owned and FTS5 tables (including quoted, schema-prefixed, and comma joins)
+    # 8. Collect referenced tenant-owned and FTS5 tables + aliases (including quoted, schema-prefixed, and comma joins)
     tables: list[str] = []
+    table_refs: list[tuple[str, str]] = []
     for tm in re.finditer(
-        rf"\b(?:FROM|JOIN|UPDATE(?:\s+OR\s+(?:ABORT|FAIL|IGNORE|REPLACE|ROLLBACK))?)\s+({SQL_TABLE_IDENT_PAT})",
+        rf"\b(?:FROM|JOIN|UPDATE(?:\s+OR\s+(?:ABORT|FAIL|IGNORE|REPLACE|ROLLBACK))?)\s+({SQL_TABLE_IDENT_PAT})(?:\s+(?:AS\s+)?([a-zA-Z_][a-zA-Z0-9_]*))?",
         scan_target,
         re.IGNORECASE,
     ):
         tname = _normalize_sql_table_ident(tm.group(1))
         if tname in local_ctes or tname == "__subquery__":
             continue
+        raw_alias = (tm.group(2) or "").lower()
+        alias = raw_alias if raw_alias and raw_alias not in _SQL_NON_ALIAS_KEYWORDS else tname
         if tname in ALL_SCOPED_TABLES:
             tables.append(tname)
+            if (tname, alias) not in table_refs:
+                table_refs.append((tname, alias))
 
     # Also inspect comma-separated FROM table lists (`FROM tenants t, episodes e`)
     for fm in re.finditer(
@@ -235,17 +400,30 @@ def _analyze_sql_unit(
         for item in from_items:
             if re.match(r"""^(?:["`[]?[a-zA-Z_][a-zA-Z0-9_]*["`\]]?\s*\.\s*)?["`[]?\$\{[^}]+\}""", item):
                 return [f"non-literal table/identifier in SQL (FROM ..., {item})"]
-            m_item = re.match(rf"^({SQL_TABLE_IDENT_PAT})", item)
+            m_item = re.match(rf"^({SQL_TABLE_IDENT_PAT})(?:\s+(?:AS\s+)?([a-zA-Z_][a-zA-Z0-9_]*))?", item)
             if not m_item:
                 continue
             tname = _normalize_sql_table_ident(m_item.group(1))
             if tname in local_ctes or tname == "__subquery__":
                 continue
-            if tname in ALL_SCOPED_TABLES and tname not in tables:
-                tables.append(tname)
+            raw_alias = (m_item.group(2) or "").lower()
+            alias = raw_alias if raw_alias and raw_alias not in _SQL_NON_ALIAS_KEYWORDS else tname
+            if tname in ALL_SCOPED_TABLES:
+                if tname not in tables:
+                    tables.append(tname)
+                if (tname, alias) not in table_refs:
+                    table_refs.append((tname, alias))
 
     if not tables:
         return errors
+
+    on_clauses: list[str] = []
+    for on_m in re.finditer(
+        r"\bON\s+(.*?)(?=\b(?:WHERE|JOIN|INNER|LEFT|RIGHT|FULL|CROSS|NATURAL|GROUP\s+BY|ORDER\s+BY|LIMIT|HAVING|SET|VALUES|RETURNING)\b|$)",
+        scan_target,
+        re.IGNORECASE | re.DOTALL,
+    ):
+        on_clauses.append(on_m.group(1).strip())
 
     # 9. Extract WHERE predicate text (stop at GROUP BY / ORDER BY / LIMIT / HAVING / ON CONFLICT / RETURNING)
     where_parts = _split_top_level(scan_target, "WHERE")
@@ -274,5 +452,7 @@ def _analyze_sql_unit(
     ok, reason = _has_valid_tenant_predicate(where_tail)
     if not ok:
         errors.append(reason or f"missing tenant_id predicate for table(s) {', '.join(sorted(set(tables)))}")
+    elif len(table_refs) > 1:
+        errors.extend(_check_joined_alias_scoping(table_refs, on_clauses, where_tail))
 
     return errors

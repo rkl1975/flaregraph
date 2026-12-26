@@ -1,17 +1,25 @@
 import { createRedactRegExp, SECRET_REDACT_RULES } from "../lib/secret-patterns";
 
-const QUERY_KEY_PATTERN = /([?&]key=)[^&\s"'#]+/gi;
+const QUERY_KEY_PATTERN = /([?&](?:key|api_key|apikey|access_token|refresh_token)=)[^&\s"'#]+/gi;
 
 const NAMED_SECRET_NAMES = [
   "authorization",
+  "proxy-authorization",
   "cf-access-client-secret",
+  "cf_access_client_secret",
   "cf-access-jwt-assertion",
+  "set-cookie",
   "cookie",
   "x-api-key",
+  "x-auth-token",
   "x-confirm-token",
   "x-goog-api-key",
   "confirm_token_secret",
   "confirm_token",
+  "confirmToken",
+  "access_token",
+  "refresh_token",
+  "client_secret",
   "token",
   "secret",
   "gemini_api_key",
@@ -19,6 +27,8 @@ const NAMED_SECRET_NAMES = [
   "openai_api_key",
   "api_key_pepper",
   "api_key",
+  "apiKey",
+  "apikey",
   "bootstrap_admin_token",
   "typesafe_api_key",
   "pepper",
@@ -26,21 +36,26 @@ const NAMED_SECRET_NAMES = [
   "key_hash",
 ].join("|");
 
+const JSON_ESCAPED_SECRET_PAIR_PATTERN = new RegExp(
+  String.raw`(\\")(${NAMED_SECRET_NAMES})(\\"\s*:\s*\\")((?:\\\\\\\\|\\\\\\"|\\\\[bfnrt/]|\\\\u[0-9a-fA-F]{4}|[^"\\\r\n])*)(\\")`,
+  "gi",
+);
+
 const QUOTED_SECRET_PAIR_PATTERN = new RegExp(
   `(["'])(${NAMED_SECRET_NAMES})\\1(\\s*:\\s*)("(?:\\\\.|[^"\\\\\\r\\n])*"|'(?:\\\\.|[^'\\\\\\r\\n])*')`,
   "gi",
 );
 
 const UNQUOTED_KEY_QUOTED_VALUE_PATTERN = new RegExp(
-  `(^|[\\s,&?;({])(${NAMED_SECRET_NAMES})(\\s*[=:]\\s*)("(?:\\\\.|[^"\\\\\\r\\n])*"|'(?:\\\\.|[^'\\\\\\r\\n])*')`,
+  `(^|[\\s,&?;({"'\\[])(${NAMED_SECRET_NAMES})(\\s*[=:]\\s*)("(?:\\\\.|[^"\\\\\\r\\n])*"|'(?:\\\\.|[^'\\\\\\r\\n])*')`,
   "gi",
 );
 
 const AUTHORIZATION_HEADER_PATTERN =
-  /(^|[\s,&?;(])(authorization)(\s*[=:]\s*)(?:[A-Za-z][A-Za-z0-9._-]{0,31}[ \t]+(?:\[REDACTED\]|[^\s"',;\r\n&]+)|[^\s"',;\r\n&]+)/gi;
+  /(^|[\s,&?;({"'[])(authorization|proxy-authorization)(\s*[=:]\s*)(?:[A-Za-z][A-Za-z0-9._-]{0,31}[ \t]+(?:\[REDACTED\]|[^\s"',;\r\n&\]}]+)|[^\s"',;\r\n&\]}]+)/gi;
 
 const HEADER_OR_PARAM_SECRET_PATTERN = new RegExp(
-  `(^|[\\s,&?;(])(${NAMED_SECRET_NAMES})(\\s*[=:]\\s*)(?:Bearer\\s+(?:\\[REDACTED\\]|[A-Za-z0-9._~+/=-]+)|Basic\\s+(?:\\[REDACTED\\]|[A-Za-z0-9+/=]+)|[^\\s"',;\\r\\n&]+(?:;\\s*[^=\\s"',;\\r\\n]+=[^\\s"',;\\r\\n;]+)*)`,
+  `(^|[\\s,&?;({"'\\[])(${NAMED_SECRET_NAMES})(\\s*[=:]\\s*)(?:\\[REDACTED\\]|Bearer\\s+(?:\\[REDACTED\\]|[A-Za-z0-9._~+/=:-]+)|Basic\\s+(?:\\[REDACTED\\]|[A-Za-z0-9+/=]+)|[^\\s"',;\\r\\n&\\]}]+(?:;\\s*[^=\\s"',;\\r\\n\\]}]+=[^\\s"',;\\r\\n;\\]}]+)*)`,
   "gi",
 );
 
@@ -52,6 +67,7 @@ export function redactText(input: string): string {
     redacted = redacted.replace(createRedactRegExp(rule), rule.replacement);
   }
   return redacted
+    .replace(JSON_ESCAPED_SECRET_PAIR_PATTERN, "$1$2$3[REDACTED]$5")
     .replace(
       QUOTED_SECRET_PAIR_PATTERN,
       (_match, keyQuote: string, name: string, sep: string, val: string) =>

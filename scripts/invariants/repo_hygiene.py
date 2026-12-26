@@ -106,12 +106,12 @@ def check_em_dash_diff(root: Path) -> list[str]:
 
     diff_cmds: list[list[str]] = []
     if git_ref_exists(root, "HEAD"):
-        diff_cmds.append(["diff", "--text", "--no-ext-diff", "--no-textconv", "-U0", "HEAD"])
+        diff_cmds.append(["diff", "--text", "--no-ext-diff", "--no-textconv", "-U0", "--end-of-options", "HEAD"])
         diff_base, base_err = resolve_diff_base(root)
         if base_err:
             errors.append(f"[no-em-dash] {base_err}")
         elif diff_base:
-            diff_cmds.append(["diff", "--text", "--no-ext-diff", "--no-textconv", "-U0", diff_base])
+            diff_cmds.append(["diff", "--text", "--no-ext-diff", "--no-textconv", "-U0", "--end-of-options", diff_base])
     else:
         diff_cmds.append(["diff", "--cached", "--text", "--no-ext-diff", "--no-textconv", "-U0"])
 

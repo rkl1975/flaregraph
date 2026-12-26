@@ -117,6 +117,33 @@ class CheckLicensesTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(LIC.main(["--root", str(root)]), 0)
 
+    def test_lockfile_path_traversal_and_absolute_paths_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as outer_td:
+            outer = Path(outer_td)
+            outside_pkg = outer / "outside"
+            outside_pkg.mkdir()
+            (outside_pkg / "package.json").write_text(json.dumps({"license": "MIT"}), encoding="utf-8")
+
+            root = outer / "repo"
+            root.mkdir()
+            lock = {
+                "packages": {
+                    "": {"name": "flaregraph", "license": "MIT"},
+                    "../outside": {},
+                    str(outside_pkg): {},
+                }
+            }
+            (root / "package-lock.json").write_text(json.dumps(lock), encoding="utf-8")
+            checked, violations = LIC.check_licenses(root)
+            self.assertEqual(checked, 2)
+            self.assertEqual(
+                violations,
+                [
+                    ("../outside", "<PATH_OUTSIDE_ROOT>"),
+                    (str(outside_pkg), "<PATH_OUTSIDE_ROOT>"),
+                ],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

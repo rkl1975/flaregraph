@@ -8,6 +8,7 @@ import {
 } from "../db/dlq";
 import type { IngestionDlqRecord } from "../db/types";
 import { ListDlqSchema, ReplayDlqSchema } from "../schemas/admin";
+import { BoundedTypeHintRecordSchema } from "../schemas/primitives";
 import type { AddEpisodeParams } from "../types/workflows";
 import { parseInput, ServiceError } from "./errors";
 import { requireWorkflowBinding, resolveServiceTenantId, type ServiceRuntimeDeps } from "./runtime";
@@ -80,11 +81,51 @@ interface AuthoritativeEpisodeRow {
   saga_previous_episode_uuid: string | null;
 }
 
-function containsRedactionMarker(value: unknown): boolean {
-  return (
-    typeof value === "string" &&
-    (value.includes("[REDACTED]") || value.includes("[REDACTED_PRIVATE_KEY]"))
-  );
+function containsRedactionMarker(value: unknown, seen = new Set<unknown>()): boolean {
+  if (typeof value === "string") {
+    return value.includes("[REDACTED]") || value.includes("[REDACTED_PRIVATE_KEY]");
+  }
+  if (value === null || typeof value !== "object") {
+    return false;
+  }
+  if (seen.has(value)) {
+    return false;
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.some((item) => containsRedactionMarker(item, seen));
+  }
+  for (const [key, entryVal] of Object.entries(value)) {
+    if (containsRedactionMarker(key, seen) || containsRedactionMarker(entryVal, seen)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validateDlqTypeHints(
+  rawValue: unknown,
+  fieldName: string,
+): Record<string, string | number | boolean> | undefined {
+  if (rawValue === undefined || rawValue === null) {
+    return undefined;
+  }
+  if (containsRedactionMarker(rawValue)) {
+    throw new ServiceError(
+      409,
+      "dlq_payload_redacted",
+      `Cannot replay DLQ entry: stored ${fieldName} was redacted. Resubmit the episode via POST /v1/episodes.`,
+    );
+  }
+  const parsed = BoundedTypeHintRecordSchema.safeParse(rawValue);
+  if (!parsed.success) {
+    throw new ServiceError(
+      409,
+      "dlq_payload_invalid",
+      `Cannot replay DLQ entry: stored ${fieldName} failed schema validation`,
+    );
+  }
+  return parsed.data;
 }
 
 function parseRawDlqPayload(raw: string): Record<string, unknown> {
@@ -115,8 +156,8 @@ function buildReplayParamsFromDlq(
   const sagaPreviousEpisodeUuid = episodeRow
     ? (episodeRow.saga_previous_episode_uuid ?? undefined)
     : asString(rawPayload.sagaPreviousEpisodeUuid);
-  const entityTypes = asRecord(rawPayload.entityTypes);
-  const edgeTypes = asRecord(rawPayload.edgeTypes);
+  const entityTypes = validateDlqTypeHints(rawPayload.entityTypes, "entityTypes");
+  const edgeTypes = validateDlqTypeHints(rawPayload.edgeTypes, "edgeTypes");
 
   return {
     tenantId: entry.tenant_id,
@@ -212,7 +253,14 @@ export async function replayDlqService(
       rawContent.trim().length === 0 ||
       containsRedactionMarker(rawContent) ||
       containsRedactionMarker(rawPayload.name) ||
-      containsRedactionMarker(rawPayload.sourceDescription)
+      containsRedactionMarker(rawPayload.sourceDescription) ||
+      containsRedactionMarker(rawPayload.agentId) ||
+      containsRedactionMarker(rawPayload.saga) ||
+      containsRedactionMarker(rawPayload.sagaPreviousEpisodeUuid) ||
+      containsRedactionMarker(rawPayload.source) ||
+      containsRedactionMarker(rawPayload.referenceTime) ||
+      containsRedactionMarker(rawPayload.createdByKeyId) ||
+      (!existing.episode_uuid && containsRedactionMarker(rawPayload.episodeUuid))
     ) {
       throw new ServiceError(
         409,
@@ -221,6 +269,9 @@ export async function replayDlqService(
       );
     }
   }
+
+  validateDlqTypeHints(rawPayload.entityTypes, "entityTypes");
+  validateDlqTypeHints(rawPayload.edgeTypes, "edgeTypes");
 
   const nowMs = deps.nowMs?.() ?? Date.now();
   const claimed = await claimDlqEntryForReplay(deps.db, targetTenantId, parsed.id, nowMs);
@@ -232,15 +283,16 @@ export async function replayDlqService(
     );
   }
 
-  const replayParams = buildReplayParamsFromDlq(
-    claimed,
-    parseRawDlqPayload(claimed.payload),
-    episodeRow,
-    nowMs,
-    auth.keyId,
-  );
+  let replayParams: AddEpisodeParams;
   let instance: WorkflowInstance;
   try {
+    replayParams = buildReplayParamsFromDlq(
+      claimed,
+      parseRawDlqPayload(claimed.payload),
+      episodeRow,
+      nowMs,
+      auth.keyId,
+    );
     instance = await workflowBinding.create({ params: replayParams });
   } catch (err) {
     await releaseDlqEntryClaim(deps.db, targetTenantId, parsed.id, nowMs);

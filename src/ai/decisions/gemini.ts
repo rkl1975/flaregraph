@@ -1,6 +1,15 @@
+import {
+  ResponseBodyTooLargeError,
+  readResponseJsonWithLimit,
+  readResponseTextWithLimit,
+} from "../../lib/http";
 import type { AppEnv } from "../../types/env";
 import { AIProviderError, redactConfiguredSecretValues } from "../errors";
 import { buildAllowedAiHosts, safeFetch } from "../ssrf";
+
+const MAX_AI_ERROR_BODY_BYTES = 64 * 1024;
+const MAX_AI_RESPONSE_BYTES = 2 * 1024 * 1024;
+
 import { assertNonEmptyOptions, buildChoiceDecision, buildYesNoDecision } from "./shared";
 import type {
   ChoiceDecision,
@@ -46,7 +55,10 @@ export function createGeminiDecisionProvider(
     );
 
     if (!res.ok) {
-      const errBody = redactConfiguredSecretValues(await res.text().catch(() => ""), [apiKey]);
+      const rawErr = await readResponseTextWithLimit(res, MAX_AI_ERROR_BODY_BYTES).catch((err) =>
+        err instanceof ResponseBodyTooLargeError ? "[response body exceeded limit]" : "",
+      );
+      const errBody = redactConfiguredSecretValues(rawErr, [apiKey]);
       throw new AIProviderError(
         "provider_request_failed",
         providerName,
@@ -56,8 +68,17 @@ export function createGeminiDecisionProvider(
     }
 
     try {
-      return await res.json();
+      return await readResponseJsonWithLimit(res, MAX_AI_RESPONSE_BYTES);
     } catch (err) {
+      if (err instanceof ResponseBodyTooLargeError) {
+        throw new AIProviderError(
+          "provider_request_failed",
+          providerName,
+          "Gemini decisions response exceeded size limit",
+          res.status,
+          { cause: err },
+        );
+      }
       throw new AIProviderError(
         "invalid_decision_output",
         providerName,

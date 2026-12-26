@@ -47,10 +47,18 @@ export async function getStatusService(
     throw new AuthError(404, "tenant_not_found", "Target tenant does not exist");
   }
 
-  const groupClause =
-    allowedGroups !== null ? ` AND group_id IN (${allowedGroups.map(() => "?").join(", ")})` : "";
-  const countBindings: unknown[] =
-    allowedGroups !== null ? [tenantId, ...allowedGroups] : [tenantId];
+  const conditions = ["tenant_id = ?"];
+  const countBindings: unknown[] = [tenantId];
+  if (allowedGroups !== null) {
+    const placeholders = allowedGroups.map(() => "?").join(", ");
+    conditions.push(`group_id IN (${placeholders})`);
+    countBindings.push(...allowedGroups);
+  }
+  const dlqConditions = ["tenant_id = ?", "replayed_at IS NULL"];
+  if (allowedGroups !== null) {
+    const placeholders = allowedGroups.map(() => "?").join(", ");
+    dlqConditions.push(`group_id IN (${placeholders})`);
+  }
 
   const [
     episodesRow,
@@ -63,29 +71,27 @@ export async function getStatusService(
     vecDescribe,
   ] = await Promise.all([
     deps.db
-      .prepare(`SELECT COUNT(*) AS count FROM episodes WHERE tenant_id = ?${groupClause}`)
+      .prepare(`SELECT COUNT(*) AS count FROM episodes WHERE ${conditions.join(" AND ")}`)
       .bind(...countBindings)
       .first<{ count: number }>(),
     deps.db
-      .prepare(`SELECT COUNT(*) AS count FROM entities WHERE tenant_id = ?${groupClause}`)
+      .prepare(`SELECT COUNT(*) AS count FROM entities WHERE ${conditions.join(" AND ")}`)
       .bind(...countBindings)
       .first<{ count: number }>(),
     deps.db
-      .prepare(`SELECT COUNT(*) AS count FROM edges WHERE tenant_id = ?${groupClause}`)
+      .prepare(`SELECT COUNT(*) AS count FROM edges WHERE ${conditions.join(" AND ")}`)
       .bind(...countBindings)
       .first<{ count: number }>(),
     deps.db
-      .prepare(`SELECT COUNT(*) AS count FROM communities WHERE tenant_id = ?${groupClause}`)
+      .prepare(`SELECT COUNT(*) AS count FROM communities WHERE ${conditions.join(" AND ")}`)
       .bind(...countBindings)
       .first<{ count: number }>(),
     deps.db
-      .prepare(`SELECT COUNT(*) AS count FROM sagas WHERE tenant_id = ?${groupClause}`)
+      .prepare(`SELECT COUNT(*) AS count FROM sagas WHERE ${conditions.join(" AND ")}`)
       .bind(...countBindings)
       .first<{ count: number }>(),
     deps.db
-      .prepare(
-        `SELECT COUNT(*) AS count FROM ingestion_dlq WHERE tenant_id = ? AND replayed_at IS NULL${groupClause}`,
-      )
+      .prepare(`SELECT COUNT(*) AS count FROM ingestion_dlq WHERE ${dlqConditions.join(" AND ")}`)
       .bind(...countBindings)
       .first<{ count: number }>(),
     listTenantRegisteredGroupIds(deps.db, tenantId, allowedGroups),
@@ -96,7 +102,7 @@ export async function getStatusService(
   const vectorCount = Number(vecDescribe.vectorCount ?? 0);
   const { warningThreshold } = readVectorCapacityConfig(deps.env);
   const vectorCapacityWarning = vectorCount >= warningThreshold;
-  const isAdmin = auth.kind === "bootstrap" || auth.scopes.includes("admin");
+  const canViewGlobalVectorCount = auth.kind === "bootstrap";
 
   return {
     status: "ok",
@@ -125,6 +131,6 @@ export async function getStatusService(
       },
     },
     vector_capacity_warning: vectorCapacityWarning,
-    ...(isAdmin ? { vector_count: vectorCount } : {}),
+    ...(canViewGlobalVectorCount ? { vector_count: vectorCount } : {}),
   };
 }

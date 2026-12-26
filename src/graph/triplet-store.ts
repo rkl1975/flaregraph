@@ -8,6 +8,7 @@ const entityUpsertSql = `
     tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, attributes, created_at, updated_at
   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(tenant_id, uuid) DO UPDATE SET
+    group_id = CASE WHEN entities.group_id = excluded.group_id THEN entities.group_id ELSE NULL END,
     name = excluded.name,
     normalized_name = excluded.normalized_name,
     labels = excluded.labels,
@@ -65,11 +66,9 @@ export async function lookupEntityInD1(
   return row ?? null;
 }
 
-export async function lookupEdgeInD1(
+export async function readEdgeByUuidInD1(
   db: D1Database,
-  auth: AuthContext,
   tenantId: string,
-  groupId: string,
   uuid: string,
 ): Promise<EdgeRecord | null> {
   const row = await db
@@ -81,6 +80,18 @@ export async function lookupEdgeInD1(
     )
     .bind(tenantId, uuid)
     .first<EdgeRecord>();
+
+  return row ?? null;
+}
+
+export async function lookupEdgeInD1(
+  db: D1Database,
+  auth: AuthContext,
+  tenantId: string,
+  groupId: string,
+  uuid: string,
+): Promise<EdgeRecord | null> {
+  const row = await readEdgeByUuidInD1(db, tenantId, uuid);
 
   if (!row) {
     return null;
@@ -144,7 +155,9 @@ export function createTripletEdgeInsertStatement(
       `INSERT INTO edges (
         tenant_id, uuid, group_id, source_node_uuid, target_node_uuid, name, fact, text_sha256, episodes, created_at, valid_at, invalid_at, expired_at, attributes
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(tenant_id, uuid) DO NOTHING`,
+      ON CONFLICT(tenant_id, uuid) DO UPDATE SET
+        group_id = CASE WHEN edges.group_id = excluded.group_id THEN edges.group_id ELSE NULL END
+      WHERE edges.group_id != excluded.group_id`,
     )
     .bind(
       edge.tenantId,

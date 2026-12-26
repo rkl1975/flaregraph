@@ -218,4 +218,58 @@ describe("src/lib/secret-patterns", () => {
     expect(detectFirst(awsAlnumTail)).toBeNull();
     expect(redactAll(awsAlnumTail)).toBe(awsAlnumTail);
   });
+
+  it("handles truncated encrypted PEMs, PGP private key blocks, underscore-prefixed tokens, and colon-delimited Bearer tokens", () => {
+    const pemBegin = ["-----", "BEGIN"].join("");
+    const pemEnd = ["-----", "END"].join("");
+    const encPemReal = `${pemBegin} RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\n\nMIIEowIBAAKCAQEAs3cr3t`;
+    const encPemEscaped = `${pemBegin} RSA PRIVATE KEY-----\\nProc-Type: 4,ENCRYPTED\\nDEK-Info: AES-128-CBC,0123456789ABCDEF\\n\\nMIIEowIBAAKCAQEAs3cr3t`;
+    for (const sample of [encPemReal, encPemEscaped]) {
+      expect(detectFirst(sample)).toBe("private_key");
+      const out = redactAll(sample);
+      expect(out).not.toContain("DEK-Info");
+      expect(out).not.toContain("MIIEowIBAAKCAQEAs3cr3t");
+      expect(out).toBe("[REDACTED_PRIVATE_KEY]");
+    }
+
+    const pgpFull = `${pemBegin} PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\nlQOYBFabc123\n${pemEnd} PGP PRIVATE KEY BLOCK-----`;
+    const pgpTrunc = `${pemBegin} PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\nlQOYBFabc123`;
+    const pgpRealVersion = `${pemBegin} PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2.2.40\nComment: alice@example.com\n\nlQOYBFsecretBody123456`;
+    const encPemSpaced = `${pemBegin} RSA PRIVATE KEY-----\nProc-Type: 4, ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\n\nMIIEowIBAAKCAQEAs3cr3t`;
+    for (const sample of [pgpFull, pgpTrunc, pgpRealVersion, encPemSpaced]) {
+      expect(detectFirst(sample)).toBe("private_key");
+      const out = redactAll(sample);
+      expect(out).not.toContain("lQOYBFabc123");
+      expect(out).not.toContain("lQOYBFsecretBody123456");
+      expect(out).not.toContain("DEK-Info");
+      expect(out).not.toContain("MIIEowIBAAKCAQEAs3cr3t");
+      expect(out).toBe("[REDACTED_PRIVATE_KEY]");
+    }
+
+    const underscorePrefixed = [
+      `_${fgApi}`,
+      `prefix_${ghPat}`,
+      `prefix_${ghClassic}`,
+      `_${googleVal}`,
+      `_${openaiVal}`,
+      `_${awsId}`,
+      `_${fgConfirm}`,
+    ];
+    for (const sample of underscorePrefixed) {
+      expect(detectFirst(sample), `should detect ${sample}`).not.toBeNull();
+      expect(redactAll(sample), `should redact ${sample}`).toContain("[REDACTED]");
+    }
+
+    // Alphanumeric prefixes stay rejected
+    expect(detectFirst(`prefix${fgApi}`)).toBeNull();
+    expect(detectFirst(`X${awsId}`)).toBeNull();
+
+    const colonBearer = `${"Bea"}${"rer"} ${"A".repeat(24)}:tailsecret999`;
+    expect(detectFirst(colonBearer)).toBe("bearer_token");
+    expect(redactAll(colonBearer)).toBe("Bearer [REDACTED]");
+    expect(redactAll(`${"Bea"}${"rer"} abc123:tailsecret999`)).toBe("Bearer [REDACTED]");
+    expect(redactAll(`${"Bea"}${"rer"} ${"A".repeat(24)}: failed`)).toBe(
+      "Bearer [REDACTED]: failed",
+    );
+  });
 });

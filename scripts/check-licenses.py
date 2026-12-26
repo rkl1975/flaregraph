@@ -118,6 +118,7 @@ def check_licenses(root: Path) -> tuple[int, list[tuple[str, str]]]:
         raise ValueError(f"package-lock.json missing valid 'packages' map ({lock_path})")
     violations: list[tuple[str, str]] = []
     checked = 0
+    root_resolved = root.resolve()
 
     for pkg_path, meta in packages.items():
         if not isinstance(meta, dict):
@@ -127,7 +128,14 @@ def check_licenses(root: Path) -> tuple[int, list[tuple[str, str]]]:
         checked += 1
         lic_expr = extract_license(meta)
         if lic_expr is None:
-            pkg_json = root / pkg_path / "package.json"
+            raw_path = Path(pkg_path)
+            if raw_path.is_absolute():
+                violations.append((pkg_path, "<PATH_OUTSIDE_ROOT>"))
+                continue
+            pkg_json = (root_resolved / raw_path / "package.json").resolve()
+            if not pkg_json.is_relative_to(root_resolved):
+                violations.append((pkg_path, "<PATH_OUTSIDE_ROOT>"))
+                continue
             if pkg_json.is_file():
                 pkg_meta = json.loads(pkg_json.read_text(encoding="utf-8"))
                 if isinstance(pkg_meta, dict):

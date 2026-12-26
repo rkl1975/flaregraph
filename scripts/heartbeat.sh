@@ -226,6 +226,9 @@ cleanup() {
   fi
   rm -rf "$TMP_DIR"
 }
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 trap cleanup EXIT
 
 init_probe_curl_configs "$ACCESS_CONFIG" "$AUTH_CONFIG" "$API_KEY" "$CF_ACCESS_CLIENT_ID" "$CF_ACCESS_CLIENT_SECRET" || exit $?
@@ -312,6 +315,7 @@ print(json.dumps({
     && [[ "$ingest_code" == "202" || "$ingest_code" == "200" ]]; then
     PROBE_EPISODE_UUID="$(python3 - "$ingest_body" <<'PY'
 import json
+import re
 import sys
 
 try:
@@ -324,7 +328,7 @@ if not isinstance(data, dict):
     sys.exit(0)
 
 val = data.get("episode_uuid")
-if isinstance(val, str) and val and "/" not in val and "?" not in val:
+if isinstance(val, str) and val not in {".", ".."} and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", val):
     print(val)
 PY
 )"

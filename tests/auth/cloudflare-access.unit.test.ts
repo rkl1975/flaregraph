@@ -127,4 +127,82 @@ describe("src/auth/cloudflare-access: JWKS cooldown throttling", () => {
       expect(jwksCache.get("team.cloudflareaccess.com")?.keys).toEqual(existingKeys);
     }
   });
+
+  it("rejects invalid CF_ACCESS_TEAM_DOMAIN, 3xx JWKS redirects, timeouts, and oversized JWKS payloads", async () => {
+    const fakeHeader = btoa(JSON.stringify({ alg: "RS256", kid: "k1" }))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+    const fakePayload = btoa(
+      JSON.stringify({ iss: "https://team.cloudflareaccess.com", aud: "aud1", exp: 9999999999 }),
+    )
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+    const fakeJwt = `${fakeHeader}.${fakePayload}.AAAA`;
+
+    for (const badDomain of [
+      "http://team.cloudflareaccess.com",
+      "team.cloudflareaccess.com/evil",
+      "team.cloudflareaccess.com?x=1",
+      "team.cloudflareaccess.com#frag",
+      "user@team.cloudflareaccess.com",
+      "team.cloudflareaccess.com:8443",
+      "localhost",
+      "localhost.",
+      "team.local.",
+      "internal",
+      "metadata",
+      "127.0.0.1",
+      "[::1]",
+    ]) {
+      const badEnv = {
+        CF_ACCESS_ENABLED: "true",
+        CF_ACCESS_TEAM_DOMAIN: badDomain,
+        CF_ACCESS_AUD: "aud1",
+      } as unknown as AppEnv;
+      await expect(
+        verifyCloudflareAccessJwt(fakeJwt, badEnv, {
+          fetchImpl: vi.fn(),
+          nowSec: 1_700_000_000,
+        }),
+        `expected rejection for ${badDomain}`,
+      ).rejects.toMatchObject({ status: 503, code: "cf_access_misconfigured" });
+    }
+
+    const validEnv = {
+      CF_ACCESS_ENABLED: "true",
+      CF_ACCESS_TEAM_DOMAIN: "https://team.cloudflareaccess.com/",
+      CF_ACCESS_AUD: "aud1",
+    } as unknown as AppEnv;
+
+    const redirectFetch = vi.fn(
+      async () =>
+        new Response(null, { status: 302, headers: { Location: "https://evil.example/jwks" } }),
+    );
+    await expect(
+      verifyCloudflareAccessJwt(fakeJwt, validEnv, {
+        fetchImpl: redirectFetch,
+        nowSec: 1_700_000_000,
+      }),
+    ).rejects.toMatchObject({ status: 503, code: "cf_access_jwks_unavailable" });
+    expect(redirectFetch).toHaveBeenCalledWith(
+      "https://team.cloudflareaccess.com/cdn-cgi/access/certs",
+      expect.objectContaining({ redirect: "manual" }),
+    );
+
+    const oversizedFetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ keys: [{ kid: "k1", pad: "a".repeat(140 * 1024) }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    await expect(
+      verifyCloudflareAccessJwt(fakeJwt, validEnv, {
+        fetchImpl: oversizedFetch,
+        nowSec: 1_700_000_000,
+      }),
+    ).rejects.toMatchObject({ status: 503, code: "cf_access_jwks_unavailable" });
+  });
 });

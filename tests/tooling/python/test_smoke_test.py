@@ -673,6 +673,13 @@ class SmokeScriptTests(unittest.TestCase):
                     )
                     self.assertNotEqual(res_mcp.returncode, 0, mcp_body)
 
+    def test_smoke_test_traps_signals_and_cleans_tmpdir(self) -> None:
+        script_text = (REPO_ROOT / "scripts" / "smoke-test.sh").read_text(encoding="utf-8")
+        self.assertIn("trap 'exit 129' HUP", script_text)
+        self.assertIn("trap 'exit 130' INT", script_text)
+        self.assertIn("trap 'exit 143' TERM", script_text)
+        self.assertIn("trap cleanup EXIT", script_text)
+
 
 if __name__ == "__main__":
     unittest.main()

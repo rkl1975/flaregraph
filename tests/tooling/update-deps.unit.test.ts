@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   classifyUpdate,
@@ -15,18 +17,34 @@ describe("scripts/lib/deps-planner.mjs", () => {
       apply: false,
       major: false,
       skipVerify: false,
+      syncAllowScripts: false,
       json: false,
       help: false,
     });
-    expect(parseArgs(["--apply", "--major", "--skip-verify", "--json"])).toEqual({
+    expect(
+      parseArgs(["--apply", "--major", "--skip-verify", "--sync-allow-scripts", "--json"]),
+    ).toEqual({
       apply: true,
       major: true,
       skipVerify: true,
+      syncAllowScripts: true,
       json: true,
       help: false,
     });
     expect(parseArgs(["-h"]).help).toBe(true);
     expect(() => parseArgs(["--bogus"])).toThrow(/Unknown argument/);
+  });
+
+  it("uses --ignore-scripts, gates allowScripts sync, and audits all dependencies in update-deps.mjs", () => {
+    const scriptSource = fs.readFileSync(
+      path.resolve(import.meta.dirname, "../../scripts/update-deps.mjs"),
+      "utf-8",
+    );
+    expect(scriptSource).toContain('["install", "--ignore-scripts"]');
+    expect(scriptSource).toContain("!opts.syncAllowScripts");
+    expect(scriptSource).toContain("if (!hasEligible && !syncedAllowScripts)");
+    expect(scriptSource).toContain('["audit", "--audit-level=high"]');
+    expect(scriptSource).not.toContain("--omit=dev");
   });
 
   it("parses semver and classifies major, minor, patch, and none", () => {

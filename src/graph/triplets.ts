@@ -11,6 +11,7 @@ import {
   createTripletEntityUpsertStatement,
   lookupEdgeInD1,
   lookupEntityInD1,
+  readEdgeByUuidInD1,
 } from "./triplet-store";
 import {
   type AddTripletInput,
@@ -286,14 +287,28 @@ export async function addTriplet(
   }
 
   const statements: D1PreparedStatement[] = [
-    createTripletEntityUpsertStatement(deps.db, tenantId, groupId, finalSourceDraft),
+    createTripletEntityUpsertStatement(
+      deps.db,
+      tenantId,
+      groupId,
+      finalSourceDraft.needsEmbed ? { ...finalSourceDraft, textSha256: "" } : finalSourceDraft,
+    ),
   ];
 
   if (!isSameAsSource) {
-    statements.push(createTripletEntityUpsertStatement(deps.db, tenantId, groupId, targetDraft));
+    statements.push(
+      createTripletEntityUpsertStatement(
+        deps.db,
+        tenantId,
+        groupId,
+        targetDraft.needsEmbed ? { ...targetDraft, textSha256: "" } : targetDraft,
+      ),
+    );
   }
 
+  let edgeStmtIdx = -1;
   if (existingEdge === null) {
+    edgeStmtIdx = statements.length;
     statements.push(
       createTripletEdgeInsertStatement(deps.db, {
         tenantId,
@@ -303,7 +318,7 @@ export async function addTriplet(
         targetNodeUuid: targetDraft.uuid,
         name: edgeName,
         fact: edgeFact,
-        textSha256: edgeTextSha256,
+        textSha256: edgeNeedsEmbed ? "" : edgeTextSha256,
         episodesJson,
         createdAt: edgeCreatedAt,
         validAt,
@@ -314,13 +329,110 @@ export async function addTriplet(
     );
   }
 
+  let batchResults: D1Result[];
+  try {
+    batchResults = await deps.db.batch(statements);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/NOT NULL constraint failed:\s*(?:entities|edges)\.group_id/i.test(msg)) {
+      throw new ServiceError(
+        409,
+        "group_conflict",
+        "Concurrent cross-group conflict detected while writing triplet",
+      );
+    }
+    throw err;
+  }
+
+  let edgeCreated = existingEdge === null;
+  let finalEdgeNeedsEmbed = edgeNeedsEmbed;
+  let recordsToUpsert = vectorRecords;
+
+  if (existingEdge === null && edgeStmtIdx >= 0) {
+    const edgeChanges = Number(batchResults[edgeStmtIdx]?.meta?.changes ?? 0);
+    if (edgeChanges === 0) {
+      const persistedEdge = await readEdgeByUuidInD1(deps.db, tenantId, edgeUuid);
+      if (persistedEdge) {
+        if (persistedEdge.group_id !== groupId) {
+          assertGroupAllowed(auth, persistedEdge.group_id);
+          throw new ServiceError(
+            409,
+            "group_conflict",
+            "Concurrent cross-group conflict detected while writing edge",
+          );
+        }
+        if (
+          !edgeMatchesExisting(persistedEdge, {
+            sourceNodeUuid: finalSourceDraft.uuid,
+            targetNodeUuid: targetDraft.uuid,
+            name: edgeName,
+            fact: edgeFact,
+            validAt,
+            invalidAt,
+            expiredAt,
+            attributesJson: edgeAttributesJson,
+          })
+        ) {
+          throw new ServiceError(
+            409,
+            "edge_conflict",
+            `Edge '${edgeUuid}' already exists with different endpoints, fact, temporal state, or attributes. Use delete_entity_edge before recreating it.`,
+          );
+        }
+        edgeCreated = false;
+        if (persistedEdge.text_sha256 === edgeTextSha256) {
+          finalEdgeNeedsEmbed = false;
+          recordsToUpsert = vectorRecords.filter(
+            (rec) => !(rec.kind === "f" && rec.uuid === edgeUuid),
+          );
+        }
+      } else {
+        throw new ServiceError(
+          409,
+          "edge_conflict",
+          `Concurrent delete detected while writing edge '${edgeUuid}'`,
+        );
+      }
+    }
+  }
+
   let vectorIds: string[] = [];
-  if (vectorRecords.length > 0) {
-    const mutation = await deps.vectorize.upsertRecords(tenantId, groupId, vectorRecords);
+  if (recordsToUpsert.length > 0) {
+    const mutation = await deps.vectorize.upsertRecords(tenantId, groupId, recordsToUpsert);
     vectorIds = mutation.ids;
   }
 
-  await deps.db.batch(statements);
+  const stampStatements: D1PreparedStatement[] = [];
+  if (finalSourceDraft.needsEmbed) {
+    stampStatements.push(
+      deps.db
+        .prepare(
+          "UPDATE entities SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
+        )
+        .bind(finalSourceDraft.textSha256, tenantId, groupId, finalSourceDraft.uuid),
+    );
+  }
+  if (!isSameAsSource && targetDraft.needsEmbed) {
+    stampStatements.push(
+      deps.db
+        .prepare(
+          "UPDATE entities SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
+        )
+        .bind(targetDraft.textSha256, tenantId, groupId, targetDraft.uuid),
+    );
+  }
+  if (finalEdgeNeedsEmbed) {
+    stampStatements.push(
+      deps.db
+        .prepare(
+          "UPDATE edges SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
+        )
+        .bind(edgeTextSha256, tenantId, groupId, edgeUuid),
+    );
+  }
+  if (stampStatements.length > 0) {
+    await deps.db.batch(stampStatements);
+  }
 
   return {
     tenant_id: tenantId,
@@ -355,10 +467,10 @@ export async function addTriplet(
       valid_at: validAt,
       invalid_at: invalidAt,
       expired_at: expiredAt,
-      created: existingEdge === null,
-      embedded: edgeNeedsEmbed,
+      created: edgeCreated,
+      embedded: finalEdgeNeedsEmbed,
     },
-    embedded_count: embedItems.length,
+    embedded_count: recordsToUpsert.length,
     vector_ids: vectorIds,
   };
 }

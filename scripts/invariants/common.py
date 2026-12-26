@@ -48,7 +48,9 @@ def is_git_repo(root: Path) -> bool:
 
 
 def git_ref_exists(root: Path, ref: str) -> bool:
-    res = run_git(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+    if not ref or ref.startswith("-") or any(ch.isspace() for ch in ref):
+        return False
+    res = run_git(root, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}")
     return res.returncode == 0
 
 
@@ -62,6 +64,8 @@ def resolve_diff_base(root: Path) -> tuple[str | None, str | None]:
         explicit = ""
 
     if explicit:
+        if explicit.startswith("-") or any(ch.isspace() for ch in explicit):
+            return (None, f"Invalid FG_DIFF_BASE '{explicit}': must not start with '-' or contain whitespace")
         if git_ref_exists(root, explicit):
             return (f"{explicit}...HEAD", None)
         if require_base:
@@ -69,7 +73,7 @@ def resolve_diff_base(root: Path) -> tuple[str | None, str | None]:
         return (None, None)
 
     if git_ref_exists(root, "origin/main"):
-        mb = run_git(root, "merge-base", "origin/main", "HEAD")
+        mb = run_git(root, "merge-base", "--end-of-options", "origin/main", "HEAD")
         if mb.returncode == 0 and mb.stdout.strip():
             return ("origin/main...HEAD", None)
         if require_base:

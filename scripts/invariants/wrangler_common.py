@@ -70,6 +70,10 @@ def _check_access_lock_for_env(
             errors.append(
                 f"[wrangler-access-lock] {label} CF_ACCESS_ENABLED='true' requires workers_dev: false"
             )
+        if cfg.get("preview_urls") is not False:
+            errors.append(
+                f"[wrangler-access-lock] {label} CF_ACCESS_ENABLED='true' requires preview_urls: false"
+            )
         if require_non_empty_access_vars:
             if not str(env_vars.get("CF_ACCESS_AUD", "")).strip():
                 errors.append(

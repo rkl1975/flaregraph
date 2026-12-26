@@ -323,6 +323,10 @@ class HeartbeatScriptTests(unittest.TestCase):
             ("empty_uuid", {"episode_uuid": ""}),
             ("slash_uuid", {"episode_uuid": "bad/path"}),
             ("query_uuid", {"episode_uuid": "bad?x=1"}),
+            ("hash_uuid", {"episode_uuid": "foo#bar"}),
+            ("dotdot_uuid", {"episode_uuid": ".."}),
+            ("crlf_uuid", {"episode_uuid": "bad\r\nid"}),
+            ("space_uuid", {"episode_uuid": "bad id"}),
         ):
             with self.subTest(case=label):
                 stub, deleted = make_heartbeat_server(episode_body_override=override)
@@ -365,6 +369,38 @@ class HeartbeatScriptTests(unittest.TestCase):
                     self.assertNotEqual(res.returncode, 0)
                     self.assertIn("CR or LF", res.stderr)
                     self.assertEqual(list(Path(tmpdir).iterdir()), [], "trap cleanup EXIT must remove TMP_DIR")
+
+    def test_sigterm_triggers_cleanup_and_exits_143(self) -> None:
+        script_text = HEARTBEAT_SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("trap 'exit 129' HUP", script_text)
+        self.assertIn("trap 'exit 130' INT", script_text)
+        self.assertIn("trap 'exit 143' TERM", script_text)
+        self.assertIn("trap cleanup EXIT", script_text)
+
+        import signal
+        import time
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            stub, deleted = make_heartbeat_server(entities_count=0)
+            with stub:
+                env = self._env()
+                env["TMPDIR"] = tmpdir
+                proc = subprocess.Popen(
+                    ["bash", str(HEARTBEAT_SCRIPT), "--url", stub.url, "--write-probe", "--timeout", "30"],
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline and not list(Path(tmpdir).iterdir()):
+                    time.sleep(0.05)
+                time.sleep(0.6)
+                proc.send_signal(signal.SIGTERM)
+                proc.communicate(timeout=10)
+                self.assertEqual(proc.returncode, 143)
+                self.assertEqual(list(Path(tmpdir).iterdir()), [], "SIGTERM must trigger TMP_DIR cleanup")
+                self.assertEqual(deleted, [EPISODE_UUID], "SIGTERM cleanup must delete synthetic probe episode")
 
 
 if __name__ == "__main__":
