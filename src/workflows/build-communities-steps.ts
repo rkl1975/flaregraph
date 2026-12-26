@@ -6,7 +6,7 @@ import {
   clusterEntitiesWithLabelPropagation,
   LABEL_PROPAGATION_MAX_ITERATIONS,
 } from "../graph/communities";
-import { chunkArray, compareLex, parseDistinctJsonStringArray } from "../lib/collections";
+import { chunkArray, compareLex } from "../lib/collections";
 import { sha256Hex } from "../lib/crypto";
 import type { BuildCommunitiesParams } from "../types/workflows";
 import type { TenantVectorizeClient } from "../vector/client";
@@ -51,11 +51,6 @@ interface ActiveEdgePairRow {
 
 interface CommunityUuidRow {
   uuid: string;
-}
-
-interface CommunityMemberRow {
-  uuid: string;
-  member_entity_uuids: string;
 }
 
 interface EntityDetailRow {
@@ -355,50 +350,14 @@ export async function executeSummarizeCommunityBatchStep(
     embedding: EmbeddingProvider;
   },
   params: BuildCommunitiesParams,
-  batch: readonly (string | PlannedCommunity)[],
+  batch: readonly PlannedCommunity[],
   nowFn: () => Date,
 ): Promise<SummarizeCommunityBatchResult> {
-  const stringUuids = batch.filter((item): item is string => typeof item === "string");
-  const communityByUuid = new Map<string, CommunityMemberRow>();
-  if (stringUuids.length > 0) {
-    const placeholders = stringUuids.map(() => "?").join(", ");
-    const communitiesRes = await deps.db
-      .prepare(
-        `SELECT uuid, member_entity_uuids
-           FROM communities
-          WHERE tenant_id = ?
-            AND group_id = ?
-            AND uuid IN (${placeholders})`,
-      )
-      .bind(params.tenantId, params.groupId, ...stringUuids)
-      .all<CommunityMemberRow>();
-    for (const row of communitiesRes.results) {
-      communityByUuid.set(row.uuid, row);
-    }
-  }
-
-  const orderedCommunities: Array<{ uuid: string; memberUuids: string[] }> = [];
-  const uniqueMembers = new Set<string>();
-
-  for (const item of batch) {
-    if (typeof item === "string") {
-      const row = communityByUuid.get(item);
-      if (!row) {
-        continue;
-      }
-      const memberUuids = parseDistinctJsonStringArray(row.member_entity_uuids);
-      orderedCommunities.push({ uuid: row.uuid, memberUuids });
-      for (const memberUuid of memberUuids) {
-        uniqueMembers.add(memberUuid);
-      }
-    } else {
-      const memberUuids = Array.from(new Set(item.memberUuids));
-      orderedCommunities.push({ uuid: item.uuid, memberUuids });
-      for (const memberUuid of memberUuids) {
-        uniqueMembers.add(memberUuid);
-      }
-    }
-  }
+  const orderedCommunities = batch.map((community) => ({
+    uuid: community.uuid,
+    memberUuids: Array.from(new Set(community.memberUuids)),
+  }));
+  const uniqueMembers = new Set(orderedCommunities.flatMap((community) => community.memberUuids));
 
   if (orderedCommunities.length === 0) {
     return { updatedCount: 0 };

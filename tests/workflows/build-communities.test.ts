@@ -679,7 +679,7 @@ describe("src/workflows/build-communities: BuildCommunitiesWorkflow & runBuildCo
           embedding: badEmbedding,
         },
         { tenantId: "tenant-m4-comm", groupId: "g-order" },
-        [commUuid],
+        [{ uuid: commUuid, memberUuids: ["ent-ord-1", "ent-ord-1"] }],
         () => new Date("2026-12-06T12:00:00.000Z"),
       ),
     ).rejects.toThrow("Embedding provider returned 0 vectors for 1 communities");
@@ -727,7 +727,7 @@ describe("src/workflows/build-communities: BuildCommunitiesWorkflow & runBuildCo
         embedding: makeMockEmbedding(),
       },
       { tenantId: "tenant-m4-comm", groupId: "g-order" },
-      [commUuid],
+      [{ uuid: commUuid, memberUuids: ["ent-ord-1", "ent-ord-1"] }],
       () => new Date("2026-12-06T12:00:00.000Z"),
     );
 
@@ -765,7 +765,7 @@ describe("src/workflows/build-communities: BuildCommunitiesWorkflow & runBuildCo
         embedding: makeMockEmbedding(),
       },
       { tenantId, groupId },
-      [commUuid],
+      [{ uuid: commUuid, memberUuids: [entUuid] }],
       () => new Date("2026-12-06T12:00:00.000Z"),
     );
 
@@ -804,7 +804,7 @@ describe("src/workflows/build-communities: BuildCommunitiesWorkflow & runBuildCo
           embedding: makeMockEmbedding(),
         },
         { tenantId, groupId },
-        [commUuid],
+        [{ uuid: commUuid, memberUuids: [entUuid] }],
         () => new Date("2026-12-06T12:00:00.000Z"),
       ),
     ).rejects.toMatchObject({ code: "malformed_structured_output" });
