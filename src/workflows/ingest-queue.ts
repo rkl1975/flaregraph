@@ -3,7 +3,7 @@ import { AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
 import { recordIngestionDlq } from "../db/dlq";
 import { sha256Hex } from "../lib/crypto";
 import { createLogger, type StructuredLogger } from "../observability/logger";
-import { ServiceError } from "../services/errors";
+import { assertNoEpisodeConflict, ServiceError } from "../services/errors";
 import type { AppEnv } from "../types/env";
 import type { AddEpisodeParams } from "../types/workflows";
 
@@ -139,20 +139,12 @@ export async function createOrRecoverEpisodeWorkflow(
       .first<{ group_id: string; content_sha256: string }>();
 
     if (existingRow) {
-      if (existingRow.group_id !== params.groupId) {
-        throw new ServiceError(
-          409,
-          "episode_group_conflict",
-          `Episode '${params.episodeUuid}' already exists in group '${existingRow.group_id}'`,
-        );
-      }
-      if (existingRow.content_sha256 !== incomingSha) {
-        throw new ServiceError(
-          409,
-          "episode_conflict",
-          `Episode '${params.episodeUuid}' already exists with different content`,
-        );
-      }
+      assertNoEpisodeConflict(
+        params.episodeUuid,
+        existingRow.group_id,
+        params.groupId,
+        existingRow.content_sha256 === incomingSha,
+      );
     }
 
     let instStatus: string | undefined;
@@ -179,6 +171,35 @@ export async function createOrRecoverEpisodeWorkflow(
 
     return { workflowId, deduplicated: true };
   }
+}
+
+function ackRejected(
+  msg: { id: string; ack(): void },
+  logger: StructuredLogger,
+  level: "warn" | "error",
+  event: string,
+  fields: Record<string, unknown>,
+): void {
+  logger[level](event, { messageId: msg.id, ...fields });
+  msg.ack();
+}
+
+function scheduleRetry(
+  msg: { id: string; attempts: number; retry(options?: { delaySeconds?: number }): void },
+  logger: StructuredLogger,
+  jitterFn: () => number,
+  level: "warn" | "error",
+  event: string,
+  fields: Record<string, unknown>,
+): void {
+  const delaySeconds = computeRetryDelaySeconds(msg.attempts, jitterFn);
+  logger[level](event, {
+    messageId: msg.id,
+    ...fields,
+    attempts: msg.attempts,
+    delaySeconds,
+  });
+  msg.retry({ delaySeconds });
 }
 
 export async function handleIngestQueueBatch(
@@ -210,34 +231,23 @@ export async function handleIngestQueueBatch(
       typeof params.groupId !== "string" ||
       params.groupId.trim().length === 0
     ) {
-      logger.error("ingest_queue_invalid_message", { messageId: msg.id });
-      msg.ack();
+      ackRejected(msg, logger, "error", "ingest_queue_invalid_message", {});
       acked += 1;
       continue;
     }
 
     if (!workflowBinding) {
-      const delaySeconds = computeRetryDelaySeconds(msg.attempts, jitterFn);
-      logger.error("ingest_queue_missing_workflow_binding", {
-        messageId: msg.id,
+      scheduleRetry(msg, logger, jitterFn, "error", "ingest_queue_missing_workflow_binding", {
         episodeUuid: params.episodeUuid,
-        attempts: msg.attempts,
-        delaySeconds,
       });
-      msg.retry({ delaySeconds });
       retried += 1;
       continue;
     }
 
     if (!env.DB) {
-      const delaySeconds = computeRetryDelaySeconds(msg.attempts, jitterFn);
-      logger.error("ingest_queue_missing_db_binding", {
-        messageId: msg.id,
+      scheduleRetry(msg, logger, jitterFn, "error", "ingest_queue_missing_db_binding", {
         episodeUuid: params.episodeUuid,
-        attempts: msg.attempts,
-        delaySeconds,
       });
-      msg.retry({ delaySeconds });
       retried += 1;
       continue;
     }
@@ -259,29 +269,25 @@ export async function handleIngestQueueBatch(
       }
     } catch (err) {
       if (err instanceof AuthError && (err.status === 401 || err.status === 403)) {
-        logger.warn("ingest_queue_auth_rejected", {
-          messageId: msg.id,
+        ackRejected(msg, logger, "warn", "ingest_queue_auth_rejected", {
           keyId: authorizingKeyId ?? null,
           code: err.code,
           tenantId: params.tenantId,
           groupId: params.groupId,
           episodeUuid: params.episodeUuid,
         });
-        msg.ack();
         acked += 1;
         rejected += 1;
         continue;
       }
 
       if (err instanceof ServiceError && err.status === 409) {
-        logger.warn("ingest_queue_conflict_rejected", {
-          messageId: msg.id,
+        ackRejected(msg, logger, "warn", "ingest_queue_conflict_rejected", {
           code: err.code,
           tenantId: params.tenantId,
           groupId: params.groupId,
           episodeUuid: params.episodeUuid,
         });
-        msg.ack();
         acked += 1;
         rejected += 1;
         continue;
@@ -294,17 +300,12 @@ export async function handleIngestQueueBatch(
         continue;
       }
 
-      const delaySeconds = computeRetryDelaySeconds(msg.attempts, jitterFn);
-      logger.warn("ingest_queue_retry_scheduled", {
-        messageId: msg.id,
+      scheduleRetry(msg, logger, jitterFn, "warn", "ingest_queue_retry_scheduled", {
         episodeUuid: params.episodeUuid,
         tenantId: params.tenantId,
         groupId: params.groupId,
-        attempts: msg.attempts,
-        delaySeconds,
         error: err instanceof Error ? err.message : String(err),
       });
-      msg.retry({ delaySeconds });
       retried += 1;
     }
   }
@@ -346,14 +347,9 @@ export async function handleIngestDlqBatch(
 
   for (const msg of batch.messages) {
     if (!env.DB) {
-      const delaySeconds = computeRetryDelaySeconds(msg.attempts, jitterFn);
-      logger.error("ingest_dlq_missing_db_binding", {
+      scheduleRetry(msg, logger, jitterFn, "error", "ingest_dlq_missing_db_binding", {
         queue: batch.queue,
-        messageId: msg.id,
-        attempts: msg.attempts,
-        delaySeconds,
       });
-      msg.retry({ delaySeconds });
       retried += 1;
       continue;
     }
@@ -374,13 +370,11 @@ export async function handleIngestDlqBatch(
       dlqTextEncoder.encode(tenantId).byteLength > MAX_IDENTIFIER_BYTES ||
       dlqTextEncoder.encode(groupId).byteLength > MAX_IDENTIFIER_BYTES
     ) {
-      logger.error("ingest_dlq_invalid_message", {
+      ackRejected(msg, logger, "error", "ingest_dlq_invalid_message", {
         queue: batch.queue,
-        messageId: msg.id,
         hasTenantId: tenantId.length > 0,
         hasGroupId: groupId.length > 0,
       });
-      msg.ack();
       acked += 1;
       rejected += 1;
       continue;
@@ -414,42 +408,33 @@ export async function handleIngestDlqBatch(
       acked += 1;
     } catch (err) {
       if (err instanceof AuthError && (err.status === 400 || err.status === 409)) {
-        logger.error("ingest_dlq_record_rejected", {
+        ackRejected(msg, logger, "error", "ingest_dlq_record_rejected", {
           queue: batch.queue,
-          messageId: msg.id,
           code: err.code,
           tenantId,
           groupId,
         });
-        msg.ack();
         acked += 1;
         rejected += 1;
         continue;
       }
       const errMsg = err instanceof Error ? err.message : String(err);
       if (/FOREIGN KEY constraint failed/i.test(errMsg)) {
-        logger.error("ingest_dlq_unknown_tenant", {
+        ackRejected(msg, logger, "error", "ingest_dlq_unknown_tenant", {
           queue: batch.queue,
-          messageId: msg.id,
           tenantId,
           groupId,
         });
-        msg.ack();
         acked += 1;
         rejected += 1;
         continue;
       }
-      const delaySeconds = computeRetryDelaySeconds(msg.attempts, jitterFn);
-      logger.warn("ingest_dlq_retry_scheduled", {
+      scheduleRetry(msg, logger, jitterFn, "warn", "ingest_dlq_retry_scheduled", {
         queue: batch.queue,
-        messageId: msg.id,
         tenantId,
         groupId,
-        attempts: msg.attempts,
-        delaySeconds,
         error: errMsg,
       });
-      msg.retry({ delaySeconds });
       retried += 1;
     }
   }

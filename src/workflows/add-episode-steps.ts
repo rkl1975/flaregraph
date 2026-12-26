@@ -3,7 +3,7 @@ import { assertUtf8MaxBytes } from "../auth/scopes";
 import { AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
 import { parseDistinctJsonStringArray } from "../lib/collections";
 import { sha256Hex } from "../lib/crypto";
-import { ServiceError } from "../services/errors";
+import { assertNoEpisodeConflict, ServiceError } from "../services/errors";
 import type { AddEpisodeParams } from "../types/workflows";
 
 export interface PersistEpisodeResult {
@@ -89,20 +89,13 @@ export async function persistEpisodeStep(input: {
     .first<{ group_id: string; content_sha256: string }>();
 
   if (existingByUuid) {
-    if (existingByUuid.group_id !== params.groupId) {
-      throw new AuthError(
-        403,
-        "group_forbidden",
-        "Cannot overwrite existing episode in a different group",
-      );
-    }
-    if (existingByUuid.content_sha256 !== contentSha256) {
-      throw new ServiceError(
-        409,
-        "episode_conflict",
-        `Episode '${params.episodeUuid}' already exists with different content`,
-      );
-    }
+    assertNoEpisodeConflict(
+      params.episodeUuid,
+      existingByUuid.group_id,
+      params.groupId,
+      existingByUuid.content_sha256 === contentSha256,
+      { exposeExistingGroup: false },
+    );
   }
 
   const existing = await db
@@ -166,20 +159,13 @@ export async function persistEpisodeStep(input: {
         "Episode state changed concurrently during persistence",
       );
     }
-    if (reread.group_id !== params.groupId) {
-      throw new AuthError(
-        403,
-        "group_forbidden",
-        "Cannot overwrite existing episode in a different group",
-      );
-    }
-    if (reread.content_sha256 !== contentSha256) {
-      throw new ServiceError(
-        409,
-        "episode_conflict",
-        `Episode '${params.episodeUuid}' already exists with different content`,
-      );
-    }
+    assertNoEpisodeConflict(
+      params.episodeUuid,
+      reread.group_id,
+      params.groupId,
+      reread.content_sha256 === contentSha256,
+      { exposeExistingGroup: false },
+    );
   }
 
   return {

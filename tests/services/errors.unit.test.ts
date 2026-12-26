@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { AuthError } from "../../src/auth/types";
 import {
+  assertNoEpisodeConflict,
   ServiceError as DirectServiceError,
   InputValidationError,
   parseInput,
@@ -125,5 +126,44 @@ describe("src/services/errors: ServiceError, parseInput, and toErrorEnvelope", (
     expect(issues[0]?.path).toBe("nested.name");
     expect(String(issues[0]?.message)).not.toContain(leakedVal);
     expect(String(issues[0]?.message)).toContain("AIza[REDACTED]");
+  });
+
+  it("validates episode group and content conflicts via assertNoEpisodeConflict", () => {
+    expect(() => assertNoEpisodeConflict("ep-1", "group-a", "group-a", true)).not.toThrow();
+
+    expect(() => assertNoEpisodeConflict("ep-1", "group-a", "group-b", true)).toThrowError(
+      DirectServiceError,
+    );
+    try {
+      assertNoEpisodeConflict("ep-1", "group-a", "group-b", true);
+    } catch (err) {
+      expect(err).toMatchObject({
+        status: 409,
+        code: "episode_group_conflict",
+        message: "Episode 'ep-1' already exists in group 'group-a'",
+      });
+    }
+
+    try {
+      assertNoEpisodeConflict("ep-1", "group-a", "group-b", false, {
+        exposeExistingGroup: false,
+      });
+    } catch (err) {
+      expect(err).toMatchObject({
+        status: 409,
+        code: "episode_group_conflict",
+        message: "Cannot overwrite existing episode in a different group",
+      });
+    }
+
+    try {
+      assertNoEpisodeConflict("ep-1", "group-a", "group-a", false);
+    } catch (err) {
+      expect(err).toMatchObject({
+        status: 409,
+        code: "episode_conflict",
+        message: "Episode 'ep-1' already exists with different content",
+      });
+    }
   });
 });

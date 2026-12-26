@@ -273,7 +273,7 @@ describe("src/workflows/add-episode-pipeline: edge chunking, saga append, cross-
       }),
     });
 
-    // Cross-group overwrite attempt using sharedUuid in group-beta MUST fail with 403 group_forbidden
+    // Cross-group overwrite attempt using sharedUuid in group-beta MUST fail with 409 episode_group_conflict
     const crossGroupRun = createRecordingStep();
     await expect(
       runAddEpisodePipeline(
@@ -291,7 +291,7 @@ describe("src/workflows/add-episode-pipeline: edge chunking, saga append, cross-
         testEnv,
         { db: testEnv.DB, vectorize, ai, now: () => NOW_ISO },
       ),
-    ).rejects.toMatchObject({ status: 403, code: "group_forbidden" });
+    ).rejects.toMatchObject({ status: 409, code: "episode_group_conflict" });
     expect(extractSpy).not.toHaveBeenCalled();
 
     const preserved = await testEnv.DB.prepare(

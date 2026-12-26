@@ -19,7 +19,7 @@ import {
   fitsCloudflareQueueMessage,
   partitionIngestQueueBatch,
 } from "../workflows/ingest-queue";
-import { parseInput, ServiceError } from "./errors";
+import { assertNoEpisodeConflict, parseInput, ServiceError } from "./errors";
 import { assertGroupRegisteredIfStrict } from "./groups";
 import { requireWorkflowBinding, resolveServiceTenantId, type ServiceRuntimeDeps } from "./runtime";
 
@@ -34,28 +34,6 @@ export interface AddMemoryResult {
 export interface AddMemoryBatchResult {
   queued: number;
   episodes: AddMemoryResult[];
-}
-
-function assertNoEpisodeConflict(
-  uuid: string,
-  existingGroupId: string,
-  incomingGroupId: string,
-  contentMatches: boolean,
-): void {
-  if (existingGroupId !== incomingGroupId) {
-    throw new ServiceError(
-      409,
-      "episode_group_conflict",
-      `Episode '${uuid}' already exists in group '${existingGroupId}'`,
-    );
-  }
-  if (!contentMatches) {
-    throw new ServiceError(
-      409,
-      "episode_conflict",
-      `Episode '${uuid}' already exists with different content`,
-    );
-  }
 }
 
 async function prepareEpisodeParams(
