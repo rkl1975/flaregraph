@@ -1,37 +1,26 @@
-import { env } from "cloudflare:workers";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { resolveEntityBatch } from "../../src/graph/entity-resolution";
-import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
-import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
-import type { TestAppEnv } from "../helpers/env";
-import { MockVectorize } from "../helpers/mock-vectorize";
+import type { TenantVectorizeClient } from "../../src/vector/client";
+import { toVectorId } from "../../src/vector/client";
+import type { MockVectorize } from "../helpers/mock-vectorize";
 import { makeBasisVector, VECTOR_DIMENSIONS } from "../helpers/vectors";
 import {
   makeMockAi,
   seedEntityRow,
   seedEpisodeRow,
+  setupGraphSuite,
   WORKFLOW_TEST_NOW_ISO,
 } from "../workflows/fixtures";
-
-const testEnv = env as unknown as TestAppEnv;
 
 describe("src/graph/entity-resolution: resolveEntityBatch", () => {
   let mockIndex: MockVectorize;
   let vectorize: TenantVectorizeClient;
 
-  beforeAll(async () => {
-    expect(testEnv.TEST_MIGRATIONS).toBeDefined();
-    await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
+  const suite = setupGraphSuite((ctx) => {
+    mockIndex = ctx.mockIndex;
+    vectorize = ctx.vectorize;
   });
-
-  beforeEach(async () => {
-    mockIndex = new MockVectorize({ indexedMetadataKeys: ["tenant_id", "group_id", "kind"] });
-    vectorize = new TenantVectorizeClient(mockIndex);
-
-    await resetAllTables(testEnv.DB);
-    await seedTenant(testEnv.DB, { id: "tenant-a", name: "Tenant A" });
-    await seedTenant(testEnv.DB, { id: "tenant-b", name: "Tenant B" });
-  });
+  const testEnv = suite.env;
 
   it("applies cosine thresholds (>=0.90 auto-merge, <0.72 create, 0.72-0.90 decision) and skips re-upsert when text_sha256 is unchanged", async () => {
     const episodeUuid = "66666666-6666-6666-6666-666666666666";

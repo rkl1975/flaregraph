@@ -2,23 +2,24 @@ import { describe, expect, it, vi } from "vitest";
 import { createJwksCache, verifyCloudflareAccessJwt } from "../../src/auth/cloudflare-access";
 import type { AppEnv } from "../../src/types/env";
 
+function encodeBase64UrlJson(value: Record<string, unknown>): string {
+  return btoa(JSON.stringify(value)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function makeFakeJwt(header: Record<string, unknown>, payload: Record<string, unknown>): string {
+  return `${encodeBase64UrlJson(header)}.${encodeBase64UrlJson(payload)}.AAAA`;
+}
+
 describe("src/auth/cloudflare-access: JWKS cooldown throttling", () => {
   it("throttles Cloudflare Access JWKS forceRefresh within 60s cooldown on unknown kid", async () => {
     const fetchMock = vi.fn(
       async () =>
         new Response(JSON.stringify({ keys: [{ kid: "other-kid", kty: "RSA" }] }), { status: 200 }),
     );
-    const fakeHeader = btoa(JSON.stringify({ alg: "RS256", kid: "unknown-kid-1" }))
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/, "");
-    const fakePayload = btoa(
-      JSON.stringify({ iss: "https://team.cloudflareaccess.com", aud: "aud1", exp: 9999999999 }),
-    )
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/, "");
-    const fakeJwt = `${fakeHeader}.${fakePayload}.AAAA`;
+    const fakeJwt = makeFakeJwt(
+      { alg: "RS256", kid: "unknown-kid-1" },
+      { iss: "https://team.cloudflareaccess.com", aud: "aud1", exp: 9999999999 },
+    );
 
     const accessEnv = {
       CF_ACCESS_ENABLED: "true",
@@ -56,17 +57,10 @@ describe("src/auth/cloudflare-access: JWKS cooldown throttling", () => {
           { status: 200 },
         ),
     );
-    const fakeHeader = btoa(JSON.stringify({ alg: "RS256", kid: "missing-kid" }))
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/, "");
-    const fakePayload = btoa(
-      JSON.stringify({ iss: "https://team.cloudflareaccess.com", aud: "aud1", exp: 9999999999 }),
-    )
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/, "");
-    const fakeJwt = `${fakeHeader}.${fakePayload}.AAAA`;
+    const fakeJwt = makeFakeJwt(
+      { alg: "RS256", kid: "missing-kid" },
+      { iss: "https://team.cloudflareaccess.com", aud: "aud1", exp: 9999999999 },
+    );
 
     const accessEnv = {
       CF_ACCESS_ENABLED: "true",
@@ -89,17 +83,10 @@ describe("src/auth/cloudflare-access: JWKS cooldown throttling", () => {
   });
 
   it("throws 503 cf_access_jwks_unavailable without overwriting cached keys when JWKS has no valid entries", async () => {
-    const fakeHeader = btoa(JSON.stringify({ alg: "RS256", kid: "missing-kid" }))
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/, "");
-    const fakePayload = btoa(
-      JSON.stringify({ iss: "https://team.cloudflareaccess.com", aud: "aud1", exp: 9999999999 }),
-    )
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/, "");
-    const fakeJwt = `${fakeHeader}.${fakePayload}.AAAA`;
+    const fakeJwt = makeFakeJwt(
+      { alg: "RS256", kid: "missing-kid" },
+      { iss: "https://team.cloudflareaccess.com", aud: "aud1", exp: 9999999999 },
+    );
 
     const accessEnv = {
       CF_ACCESS_ENABLED: "true",
@@ -129,17 +116,10 @@ describe("src/auth/cloudflare-access: JWKS cooldown throttling", () => {
   });
 
   it("rejects invalid CF_ACCESS_TEAM_DOMAIN, 3xx JWKS redirects, timeouts, and oversized JWKS payloads", async () => {
-    const fakeHeader = btoa(JSON.stringify({ alg: "RS256", kid: "k1" }))
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/, "");
-    const fakePayload = btoa(
-      JSON.stringify({ iss: "https://team.cloudflareaccess.com", aud: "aud1", exp: 9999999999 }),
-    )
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/, "");
-    const fakeJwt = `${fakeHeader}.${fakePayload}.AAAA`;
+    const fakeJwt = makeFakeJwt(
+      { alg: "RS256", kid: "k1" },
+      { iss: "https://team.cloudflareaccess.com", aud: "aud1", exp: 9999999999 },
+    );
 
     for (const badDomain of [
       "http://team.cloudflareaccess.com",

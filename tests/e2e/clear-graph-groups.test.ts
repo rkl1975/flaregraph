@@ -1,19 +1,9 @@
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { toVectorId } from "../../src/vector/client";
-import { createTestHarness, type TestHarness } from "../helpers/app";
-import {
-  DEFAULT_TEST_NOW_ISO,
-  DEFAULT_TEST_NOW_MS,
-  ensureTestMigrations,
-  resetAllTables,
-} from "../helpers/db";
+import type { TestHarness } from "../helpers/app";
+import { DEFAULT_TEST_NOW_ISO } from "../helpers/db";
 import { makeBasisVector } from "../helpers/vectors";
-import {
-  baseEnv,
-  bootstrapTenantAndKeys,
-  createE2EMockAIProviders,
-  restRequest,
-} from "./_parity-helpers";
+import { baseEnv, bootstrapTenantAndKeys, restRequest, setupE2eSuite } from "./_parity-helpers";
 
 interface SeededGroupGraph {
   episodeUuid: string;
@@ -174,17 +164,8 @@ async function countRowsByGroup(
 describe("POST /v1/graph/clear multi-group selection", () => {
   let harness: TestHarness;
 
-  beforeAll(async () => {
-    await ensureTestMigrations(baseEnv.DB, baseEnv.TEST_MIGRATIONS);
-  });
-
-  beforeEach(async () => {
-    await resetAllTables(baseEnv.DB);
-    harness = createTestHarness({
-      baseEnv,
-      nowMs: DEFAULT_TEST_NOW_MS,
-      ai: createE2EMockAIProviders(),
-    });
+  setupE2eSuite((nextHarness) => {
+    harness = nextHarness;
   });
 
   it("clears exactly the deduplicated union of group_id and group_ids while preserving unselected groups", async () => {

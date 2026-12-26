@@ -1,39 +1,29 @@
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { AIProviderError } from "../../src/ai/errors";
 import { createApp } from "../../src/index";
 import { GRAPHITI_MCP_TOOL_NAMES, type GraphitiMcpToolName } from "../../src/mcp/tools";
 import type { AppEnv } from "../../src/types/env";
 import {
-  createTestHarness,
   type JsonRpcResponse,
   MCP_ACCEPT_HEADER,
   type McpToolResponsePayload,
   type TestHarness,
 } from "../helpers/app";
-import { DEFAULT_TEST_NOW_MS, ensureTestMigrations, resetAllTables } from "../helpers/db";
+import { DEFAULT_TEST_NOW_MS } from "../helpers/db";
 import {
   baseEnv,
   bootstrapTenantAndKeys,
   callMcpTool,
-  createE2EMockAIProviders,
   restRequest,
+  setupE2eSuite,
 } from "./_parity-helpers";
 
 describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity (Errors & Sentinel)", () => {
   let harness: TestHarness;
 
-  beforeAll(async () => {
-    await ensureTestMigrations(baseEnv.DB, baseEnv.TEST_MIGRATIONS);
-  });
-
-  beforeEach(async () => {
-    await resetAllTables(baseEnv.DB);
-    harness = createTestHarness({
-      baseEnv,
-      nowMs: DEFAULT_TEST_NOW_MS,
-      ai: createE2EMockAIProviders(),
-    });
+  setupE2eSuite((nextHarness) => {
+    harness = nextHarness;
   });
 
   it("9: enforces REST vs MCP error parity across validation, AIProviderError, SQLITE_CONSTRAINT, SyntaxError, raw ZodError, and unhandled Error", async () => {

@@ -1,15 +1,10 @@
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { ExtractStructuredParams } from "../../src/ai/extraction";
 import type { AIProviderBundle } from "../../src/ai/provider";
 import { toVectorId } from "../../src/vector/client";
 import { runAddEpisodePipeline } from "../../src/workflows/add-episode-pipeline";
-import { createTestHarness, type TestHarness } from "../helpers/app";
-import {
-  DEFAULT_TEST_NOW_ISO,
-  DEFAULT_TEST_NOW_MS,
-  ensureTestMigrations,
-  resetAllTables,
-} from "../helpers/db";
+import type { TestHarness } from "../helpers/app";
+import { DEFAULT_TEST_NOW_ISO } from "../helpers/db";
 import { createRecordingStep } from "../helpers/workflows";
 import {
   baseEnv,
@@ -17,22 +12,14 @@ import {
   callMcpTool,
   createE2EMockAIProviders,
   restRequest,
+  setupE2eSuite,
 } from "./_parity-helpers";
 
 describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity (Destructive & Admin)", () => {
   let harness: TestHarness;
 
-  beforeAll(async () => {
-    await ensureTestMigrations(baseEnv.DB, baseEnv.TEST_MIGRATIONS);
-  });
-
-  beforeEach(async () => {
-    await resetAllTables(baseEnv.DB);
-    harness = createTestHarness({
-      baseEnv,
-      nowMs: DEFAULT_TEST_NOW_MS,
-      ai: createE2EMockAIProviders(),
-    });
+  setupE2eSuite((nextHarness) => {
+    harness = nextHarness;
   });
 
   it("5: enforces two-phase destructive guardrails across REST & MCP (delete_episode, delete_entity_edge, clear_graph) with Vectorize cleanup before D1 delete and replay rejection", async () => {

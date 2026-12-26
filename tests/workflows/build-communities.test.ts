@@ -28,7 +28,11 @@ import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db"
 import type { TestAppEnv } from "../helpers/env";
 import { MockVectorize } from "../helpers/mock-vectorize";
 import { makeBasisVector } from "../helpers/vectors";
-import { createRecordingStep } from "../helpers/workflows";
+import {
+  createRecordingStep,
+  createWorkflowInstance,
+  runWorkflowEntrypoint,
+} from "../helpers/workflows";
 
 const testEnv = env as unknown as TestAppEnv;
 const BASE_ISO = "2026-12-06T00:00:00.000Z";
@@ -510,22 +514,20 @@ describe("src/workflows/build-communities: BuildCommunitiesWorkflow & runBuildCo
     const embedding = makeMockEmbedding();
     const mockVec = new MockVectorize();
 
-    const workflow = Object.assign(
-      Object.create(BuildCommunitiesWorkflow.prototype) as BuildCommunitiesWorkflow,
-      {
-        env: { ...testEnv, VECTORIZE: mockVec } as unknown as AppEnv,
-        resolveProviders: () => createMockAIProviders({ extraction, embedding }),
-      },
-    );
+    const workflow = createWorkflowInstance(BuildCommunitiesWorkflow, {
+      env: { ...testEnv, VECTORIZE: mockVec } as unknown as AppEnv,
+      resolveProviders: () => createMockAIProviders({ extraction, embedding }),
+    });
     const { step } = createRecordingStep();
-    const res = await workflow.run(
+    const res = await runWorkflowEntrypoint(
+      workflow,
       {
         payload: { tenantId: "tenant-m4-comm", groupId: "wf-group" },
         timestamp: new Date(BASE_ISO),
         instanceId: "wf-inst-1",
         workflowName: "build-communities-workflow",
       },
-      step as unknown as import("cloudflare:workers").WorkflowStep,
+      step,
     );
 
     expect(res.totalCommunities).toBe(1);
@@ -547,20 +549,15 @@ describe("src/workflows/build-communities: BuildCommunitiesWorkflow & runBuildCo
 
     expect(testEnv.TEST_MIGRATIONS).toBeDefined();
 
-    const missingDbWorkflow = Object.assign(
-      Object.create(BuildCommunitiesWorkflow.prototype) as BuildCommunitiesWorkflow,
-      {
-        env: {
-          ...testEnv,
-          DB: undefined as unknown as D1Database,
-          VECTORIZE: new MockVectorize(),
-        } as unknown as AppEnv,
-        resolveProviders,
-      },
-    );
-    await expect(
-      missingDbWorkflow.run(event, step as unknown as import("cloudflare:workers").WorkflowStep),
-    ).rejects.toSatisfy(
+    const missingDbWorkflow = createWorkflowInstance(BuildCommunitiesWorkflow, {
+      env: {
+        ...testEnv,
+        DB: undefined as unknown as D1Database,
+        VECTORIZE: new MockVectorize(),
+      } as unknown as AppEnv,
+      resolveProviders,
+    });
+    await expect(runWorkflowEntrypoint(missingDbWorkflow, event, step)).rejects.toSatisfy(
       (error: unknown) =>
         error instanceof AuthError &&
         error.status === 503 &&
@@ -571,20 +568,15 @@ describe("src/workflows/build-communities: BuildCommunitiesWorkflow & runBuildCo
     const prepareSpy = vi.fn(() => {
       throw new Error("DB.prepare should not be called when VECTORIZE is missing");
     });
-    const missingVecWorkflow = Object.assign(
-      Object.create(BuildCommunitiesWorkflow.prototype) as BuildCommunitiesWorkflow,
-      {
-        env: {
-          ...testEnv,
-          DB: { prepare: prepareSpy } as unknown as D1Database,
-          VECTORIZE: undefined as unknown as VectorizeIndex,
-        } as unknown as AppEnv,
-        resolveProviders,
-      },
-    );
-    await expect(
-      missingVecWorkflow.run(event, step as unknown as import("cloudflare:workers").WorkflowStep),
-    ).rejects.toSatisfy(
+    const missingVecWorkflow = createWorkflowInstance(BuildCommunitiesWorkflow, {
+      env: {
+        ...testEnv,
+        DB: { prepare: prepareSpy } as unknown as D1Database,
+        VECTORIZE: undefined as unknown as VectorizeIndex,
+      } as unknown as AppEnv,
+      resolveProviders,
+    });
+    await expect(runWorkflowEntrypoint(missingVecWorkflow, event, step)).rejects.toSatisfy(
       (error: unknown) =>
         error instanceof AuthError &&
         error.status === 503 &&

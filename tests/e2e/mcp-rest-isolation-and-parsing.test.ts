@@ -1,28 +1,19 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createTestHarness, type TestHarness } from "../helpers/app";
-import { DEFAULT_TEST_NOW_MS, ensureTestMigrations, resetAllTables } from "../helpers/db";
+import { describe, expect, it, vi } from "vitest";
+import type { TestHarness } from "../helpers/app";
+import { DEFAULT_TEST_NOW_MS } from "../helpers/db";
 import {
   baseEnv,
   bootstrapTenantAndKeys,
   callMcpTool,
-  createE2EMockAIProviders,
   restRequest,
+  setupE2eSuite,
 } from "./_parity-helpers";
 
 describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity (Isolation & Parsing)", () => {
   let harness: TestHarness;
 
-  beforeAll(async () => {
-    await ensureTestMigrations(baseEnv.DB, baseEnv.TEST_MIGRATIONS);
-  });
-
-  beforeEach(async () => {
-    await resetAllTables(baseEnv.DB);
-    harness = createTestHarness({
-      baseEnv,
-      nowMs: DEFAULT_TEST_NOW_MS,
-      ai: createE2EMockAIProviders(),
-    });
+  setupE2eSuite((nextHarness) => {
+    harness = nextHarness;
   });
 
   it("11: enforces tenant-boundary & group-scope regressions (body tenant_id rejection, cross-tenant mint block, confirm_token cross-tenant/op rejection, unknown_group valid_groups filtering, and Vectorize tenant_id filter)", async () => {

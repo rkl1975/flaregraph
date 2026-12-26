@@ -1,4 +1,5 @@
-import { vi } from "vitest";
+import { env as workerEnv } from "cloudflare:workers";
+import { beforeAll, beforeEach, expect, vi } from "vitest";
 import type { DecisionProvider } from "../../src/ai/decisions";
 import type { EmbeddingProvider } from "../../src/ai/embeddings";
 import type { ExtractStructuredParams } from "../../src/ai/extraction";
@@ -6,11 +7,51 @@ import type { AIProviderBundle } from "../../src/ai/provider";
 import type { EpisodeExtraction } from "../../src/graph/extraction-schema";
 import { computeEntityTextSha256, normalizeEntityName } from "../../src/graph/text";
 import { sha256Hex } from "../../src/lib/crypto";
-import type { TenantVectorizeClient } from "../../src/vector/client";
+import { TenantVectorizeClient } from "../../src/vector/client";
 import { createTestAIProviders } from "../helpers/ai";
+import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
+import type { TestAppEnv } from "../helpers/env";
+import { MockVectorize } from "../helpers/mock-vectorize";
 import { makeBasisVector } from "../helpers/vectors";
 
 export const WORKFLOW_TEST_NOW_ISO = "2026-12-06T10:00:00.000Z";
+
+export interface GraphSuiteContext {
+  env: TestAppEnv;
+  mockIndex: MockVectorize;
+  vectorize: TenantVectorizeClient;
+}
+
+/**
+ * Registers `beforeAll` (D1 migrations) and `beforeEach` (fresh `MockVectorize`,
+ * reset tables, and seeded `tenant-a` / `tenant-b`) for graph and workflow suites.
+ */
+export function setupGraphSuite(onEach?: (ctx: GraphSuiteContext) => void): GraphSuiteContext {
+  const testEnv = workerEnv as unknown as TestAppEnv;
+  const mockIndex = new MockVectorize({ indexedMetadataKeys: ["tenant_id", "group_id", "kind"] });
+  const ctx: GraphSuiteContext = {
+    env: testEnv,
+    mockIndex,
+    vectorize: new TenantVectorizeClient(mockIndex),
+  };
+
+  beforeAll(async () => {
+    expect(testEnv.TEST_MIGRATIONS).toBeDefined();
+    await ensureTestMigrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
+  });
+
+  beforeEach(async () => {
+    ctx.mockIndex = new MockVectorize({ indexedMetadataKeys: ["tenant_id", "group_id", "kind"] });
+    ctx.vectorize = new TenantVectorizeClient(ctx.mockIndex);
+
+    await resetAllTables(testEnv.DB);
+    await seedTenant(testEnv.DB, { id: "tenant-a", name: "Tenant A" });
+    await seedTenant(testEnv.DB, { id: "tenant-b", name: "Tenant B" });
+    onEach?.(ctx);
+  });
+
+  return ctx;
+}
 
 export function makeMockAi(overrides?: {
   extract?: (params: ExtractStructuredParams<unknown>) => Promise<EpisodeExtraction>;
