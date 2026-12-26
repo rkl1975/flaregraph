@@ -3,11 +3,13 @@ import type { EmbeddingProvider } from "../ai/embeddings";
 import { assertUtf8MaxBytes } from "../auth/scopes";
 import { type AuthContext, AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
 import type { EdgeRecord } from "../db/types";
+import { ServiceError } from "../services/errors";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
 import {
   collectContradictionCandidates,
   deterministicEdgeUuid,
   evaluateTemporalInvalidation,
+  isYearBeyondMax,
   normalizeExtractedTimestamp,
   type PreparedFact,
   parseIsoTimestampMs,
@@ -26,6 +28,7 @@ import { computeEdgeTextSha256, getOwnString, normalizeEntityName, setOwnString 
 export const EDGE_SIMILARITY_CANDIDATE_THRESHOLD = 0.8;
 export const EDGE_RESOLUTION_BATCH_SIZE = 10;
 export const EDGE_VECTOR_TOP_K = 10;
+export const MAX_EPISODE_DECISION_CALLS = 100;
 
 export interface ResolveEdgeBatchDeps {
   db: D1Database;
@@ -42,6 +45,7 @@ export interface ResolveEdgeBatchInput {
   facts: ExtractedFact[];
   nameToUuid: Record<string, string>;
   nowIso?: string;
+  decisionBudget?: { remaining: number };
 }
 
 export interface ResolveEdgeBatchStats {
@@ -232,8 +236,10 @@ export async function resolveAndInvalidateEdgeBatch(
 
   const d1Statements: D1PreparedStatement[] = [];
   const vectorsToUpsert: VectorUpsertRecord[] = [];
+  const pendingEdgeHashStamps: Array<{ uuid: string; textSha256: string }> = [];
   const insertedEdgeUuids: string[] = [];
   const invalidatedEdgeUuids: string[] = [];
+  const decisionBudget = input.decisionBudget ?? { remaining: MAX_EPISODE_DECISION_CALLS };
 
   for (let i = 0; i < preparedFacts.length; i++) {
     const item = preparedFacts[i];
@@ -254,6 +260,8 @@ export async function resolveAndInvalidateEdgeBatch(
       vectorTopK: EDGE_VECTOR_TOP_K,
     });
 
+    const refYearBeyondMax = isYearBeyondMax(input.referenceTime);
+    const factValidAtBeyondMax = isYearBeyondMax(item.fact.valid_at);
     const normalizedRefTime =
       normalizeExtractedTimestamp(input.referenceTime) ??
       normalizeExtractedTimestamp(nowIso) ??
@@ -271,12 +279,21 @@ export async function resolveAndInvalidateEdgeBatch(
       newValidAtMs,
       explicitInvalidAt,
       nowIso,
+      decisionBudget,
+      skipInvalidation: factValidAtBeyondMax || (item.fact.valid_at == null && refYearBeyondMax),
     });
     stats.decisionCalls += evaluation.decisionCalls;
 
     for (const candidateUuid of evaluation.toInvalidateUuids) {
       d1Statements.push(
-        createInvalidateEdgeStatement(deps.db, input.tenantId, candidateUuid, newValidAt, nowIso),
+        createInvalidateEdgeStatement(
+          deps.db,
+          input.tenantId,
+          input.groupId,
+          candidateUuid,
+          newValidAt,
+          nowIso,
+        ),
       );
       invalidatedInBatch.add(candidateUuid);
       activeEdgesByUuid.delete(candidateUuid);
@@ -294,6 +311,9 @@ export async function resolveAndInvalidateEdgeBatch(
     const episodesJson = JSON.stringify([input.episodeUuid]);
     const attributesJson = item.fact.attributes ? JSON.stringify(item.fact.attributes) : null;
 
+    const existingSelf = existingSelfMap.get(item.newEdgeUuid);
+    const needsVectorUpsert = !existingSelf || existingSelf.text_sha256 !== item.textSha256;
+
     const edgeRecord: EdgeRecord = {
       tenant_id: input.tenantId,
       uuid: item.newEdgeUuid,
@@ -302,7 +322,7 @@ export async function resolveAndInvalidateEdgeBatch(
       target_node_uuid: item.targetUuid,
       name: item.factName,
       fact: item.factText,
-      text_sha256: item.textSha256,
+      text_sha256: needsVectorUpsert ? "" : item.textSha256,
       episodes: episodesJson,
       created_at: nowIso,
       valid_at: newValidAt,
@@ -321,13 +341,32 @@ export async function resolveAndInvalidateEdgeBatch(
       activeBatchEdgeVectors.set(item.newEdgeUuid, vector);
     }
 
-    const existingSelf = existingSelfMap.get(item.newEdgeUuid);
-    if (!existingSelf || existingSelf.text_sha256 !== item.textSha256) {
+    if (needsVectorUpsert) {
       vectorsToUpsert.push({
         kind: "f",
         uuid: item.newEdgeUuid,
         values: vector,
       });
+      pendingEdgeHashStamps.push({
+        uuid: item.newEdgeUuid,
+        textSha256: item.textSha256,
+      });
+    }
+  }
+
+  if (d1Statements.length > 0) {
+    try {
+      await deps.db.batch(d1Statements);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/NOT NULL constraint failed:\s*(?:entities|edges)\.group_id/i.test(msg)) {
+        throw new ServiceError(
+          409,
+          "group_conflict",
+          "Concurrent cross-group conflict detected while writing edges",
+        );
+      }
+      throw err;
     }
   }
 
@@ -335,8 +374,15 @@ export async function resolveAndInvalidateEdgeBatch(
     await deps.vectorize.upsertRecords(input.tenantId, input.groupId, vectorsToUpsert);
   }
 
-  if (d1Statements.length > 0) {
-    await deps.db.batch(d1Statements);
+  if (pendingEdgeHashStamps.length > 0) {
+    const stampStatements = pendingEdgeHashStamps.map((stamp) =>
+      deps.db
+        .prepare(
+          "UPDATE edges SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
+        )
+        .bind(stamp.textSha256, input.tenantId, input.groupId, stamp.uuid),
+    );
+    await deps.db.batch(stampStatements);
   }
 
   return {

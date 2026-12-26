@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { ExtractedEntitySchema } from "../../src/graph/extraction-schema";
 import {
   computeEdgeTextSha256,
   computeEntityTextSha256,
+  MAX_ATTRIBUTE_STRING_CHARS,
+  MAX_ATTRIBUTES_KEYS,
+  MAX_ENTITY_LABEL_CHARS,
+  MAX_ENTITY_LABELS,
+  mergeAttributes,
+  mergeLabelArrays,
   normalizeEntityName,
 } from "../../src/graph/text";
 
@@ -33,5 +40,36 @@ describe("src/graph/text: normalization and deterministic SHA-256 helpers", () =
     expect(hashA).not.toBe(hashC);
     expect(hashA).not.toBe(hashD);
     expect(hashA).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("caps merged labels and attributes and validates ExtractedEntitySchema bounds (SEC-018)", () => {
+    const manyLabels = Array.from({ length: 1000 }, (_, i) => `Label_${i}_${"x".repeat(80)}`);
+    const mergedLabels = mergeLabelArrays([], manyLabels);
+    expect(mergedLabels).toHaveLength(MAX_ENTITY_LABELS);
+    for (const label of mergedLabels) {
+      expect(label.length).toBeLessThanOrEqual(MAX_ENTITY_LABEL_CHARS);
+    }
+
+    const manyAttrs: Record<string, string> = {};
+    for (let i = 0; i < 500; i++) {
+      manyAttrs[`key_${i}`] = "v".repeat(2000);
+    }
+    const mergedAttrs = mergeAttributes(null, manyAttrs);
+    expect(mergedAttrs).not.toBeNull();
+    expect(Object.keys(mergedAttrs ?? {})).toHaveLength(MAX_ATTRIBUTES_KEYS);
+    for (const val of Object.values(mergedAttrs ?? {})) {
+      expect(typeof val === "string" && val.length <= MAX_ATTRIBUTE_STRING_CHARS).toBe(true);
+    }
+
+    const tooManyAttrs = Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`k${i}`, "v"]));
+    expect(ExtractedEntitySchema.safeParse({ name: "A", attributes: tooManyAttrs }).success).toBe(
+      false,
+    );
+    expect(
+      ExtractedEntitySchema.safeParse({
+        name: "A",
+        attributes: { k: "x".repeat(MAX_ATTRIBUTE_STRING_CHARS + 1) },
+      }).success,
+    ).toBe(false);
   });
 });

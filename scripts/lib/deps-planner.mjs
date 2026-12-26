@@ -8,6 +8,7 @@ export function parseArgs(argv) {
     major: false,
     skipVerify: false,
     syncAllowScripts: false,
+    reviewedPins: [],
     json: false,
     help: false,
   };
@@ -24,6 +25,8 @@ export function parseArgs(argv) {
       opts.json = true;
     } else if (arg === "-h" || arg === "--help") {
       opts.help = true;
+    } else if (!arg.startsWith("-") && opts.syncAllowScripts && arg.lastIndexOf("@") > 0) {
+      opts.reviewedPins.push(arg);
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
@@ -161,14 +164,15 @@ export function splitAllowScriptsKey(key) {
 }
 
 /**
- * Sync pinned `allowScripts` entries in `pkg` against installed versions in `lockfile`.
- * Returns `{ nextAllowScripts, changedPackages }`.
+ * Scan every `lockfile.packages` entry (including nested node_modules copies)
+ * for `hasInstallScript: true` and compare against pinned `allowScripts` entries.
+ * Returns `{ nextAllowScripts, changedPackages, unpinnedPackages }`.
  * @param {Record<string, boolean> | undefined} allowScripts
  * @param {Record<string, unknown>} lockfile
  */
 export function syncAllowScripts(allowScripts, lockfile) {
   if (!allowScripts || typeof allowScripts !== "object") {
-    return { nextAllowScripts: allowScripts, changedPackages: [] };
+    return { nextAllowScripts: allowScripts, changedPackages: [], unpinnedPackages: [] };
   }
   const packages =
     lockfile && typeof lockfile.packages === "object" && lockfile.packages !== null
@@ -177,6 +181,8 @@ export function syncAllowScripts(allowScripts, lockfile) {
 
   const nextAllowScripts = {};
   const changedPackages = [];
+  const unpinnedPackages = [];
+  const seenPins = new Set();
 
   for (const [key, allowed] of Object.entries(allowScripts)) {
     const { name, version } = splitAllowScriptsKey(key);
@@ -192,14 +198,34 @@ export function syncAllowScripts(allowScripts, lockfile) {
         : null;
 
     if (installedVersion && installedVersion !== version) {
-      nextAllowScripts[`${name}@${installedVersion}`] = allowed;
-      if (allowed) {
+      const nextKey = `${name}@${installedVersion}`;
+      nextAllowScripts[nextKey] = allowed;
+      if (allowed === true) {
+        seenPins.add(nextKey);
         changedPackages.push({ name, from: version, to: installedVersion });
       }
     } else {
       nextAllowScripts[key] = allowed;
+      if (allowed === true) {
+        seenPins.add(key);
+      }
     }
   }
 
-  return { nextAllowScripts, changedPackages };
+  for (const [pkgPath, entry] of Object.entries(packages)) {
+    if (!pkgPath || !entry || typeof entry !== "object") continue;
+    if (entry.hasInstallScript !== true) continue;
+    const version = typeof entry.version === "string" ? entry.version : null;
+    if (!version) continue;
+    const nmIdx = pkgPath.lastIndexOf("node_modules/");
+    if (nmIdx < 0) continue;
+    const name = pkgPath.slice(nmIdx + "node_modules/".length);
+    const pin = `${name}@${version}`;
+    if (allowScripts[pin] === true || nextAllowScripts[pin] === true || seenPins.has(pin)) {
+      continue;
+    }
+    unpinnedPackages.push({ name, path: pkgPath, version });
+  }
+
+  return { nextAllowScripts, changedPackages, unpinnedPackages };
 }

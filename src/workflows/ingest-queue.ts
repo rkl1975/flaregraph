@@ -1,5 +1,6 @@
 import { assertIngestKeyAuthorized } from "../auth/keys";
-import { AuthError } from "../auth/types";
+import { AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
+import { recordIngestionDlq } from "../db/dlq";
 import { sha256Hex } from "../lib/crypto";
 import { createLogger, type StructuredLogger } from "../observability/logger";
 import { ServiceError } from "../services/errors";
@@ -62,15 +63,18 @@ export function partitionIngestQueueBatch(
 }
 
 /**
- * Derives a deterministic, tenant-scoped, Cloudflare-Workflow-safe instance ID
- * (`ep_<32-hex>`, 35 chars, strictly `[a-z0-9_]`, <= 100 chars) so two tenants
- * using the same caller-supplied `episodeUuid` never collide in Workflows.
+ * Derives a deterministic, tenant-, group-, episode-, and content-scoped,
+ * Cloudflare-Workflow-safe instance ID (`ep_<32-hex>`, 35 chars, strictly
+ * `[a-z0-9_]`, <= 100 chars) so cross-tenant, cross-group, or conflicting-content
+ * in-flight writes never collide in Workflows (SEC-016).
  */
 export async function deriveIngestWorkflowId(
   tenantId: string,
+  groupId: string,
   episodeUuid: string,
+  contentSha256: string,
 ): Promise<string> {
-  const hash = await sha256Hex(`${tenantId}\0${episodeUuid}`);
+  const hash = await sha256Hex(`${tenantId}\0${groupId}\0${episodeUuid}\0${contentSha256}`);
   return `ep_${hash.slice(0, 32)}`;
 }
 
@@ -112,7 +116,13 @@ export async function createOrRecoverEpisodeWorkflow(
   workflowBinding: Workflow<AddEpisodeParams>,
   params: AddEpisodeParams,
 ): Promise<EpisodeWorkflowCreateResult> {
-  const workflowId = await deriveIngestWorkflowId(params.tenantId, params.episodeUuid);
+  const incomingSha = await sha256Hex(params.content);
+  const workflowId = await deriveIngestWorkflowId(
+    params.tenantId,
+    params.groupId,
+    params.episodeUuid,
+    incomingSha,
+  );
   try {
     const instance = await workflowBinding.create({ id: workflowId, params });
     return { workflowId: instance.id, deduplicated: false };
@@ -136,7 +146,6 @@ export async function createOrRecoverEpisodeWorkflow(
           `Episode '${params.episodeUuid}' already exists in group '${existingRow.group_id}'`,
         );
       }
-      const incomingSha = await sha256Hex(params.content);
       if (existingRow.content_sha256 !== incomingSha) {
         throw new ServiceError(
           409,
@@ -313,6 +322,150 @@ export async function handleIngestQueueBatch(
     total: batch.messages.length,
     acked,
     deduplicated,
+    rejected,
+    retried,
+  };
+}
+
+const dlqTextEncoder = new TextEncoder();
+
+export async function handleIngestDlqBatch(
+  batch: MessageBatch<unknown>,
+  env: AppEnv,
+  options?: {
+    logger?: StructuredLogger;
+    jitterFn?: () => number;
+    nowMs?: () => number;
+  },
+): Promise<QueueBatchSummary> {
+  const logger = options?.logger ?? createLogger({ component: "ingest-dlq" });
+  const jitterFn = options?.jitterFn ?? Math.random;
+  let acked = 0;
+  let rejected = 0;
+  let retried = 0;
+
+  for (const msg of batch.messages) {
+    if (!env.DB) {
+      const delaySeconds = computeRetryDelaySeconds(msg.attempts, jitterFn);
+      logger.error("ingest_dlq_missing_db_binding", {
+        queue: batch.queue,
+        messageId: msg.id,
+        attempts: msg.attempts,
+        delaySeconds,
+      });
+      msg.retry({ delaySeconds });
+      retried += 1;
+      continue;
+    }
+
+    const body =
+      msg.body && typeof msg.body === "object" ? (msg.body as Record<string, unknown>) : {};
+    const tenantId = typeof body.tenantId === "string" ? body.tenantId.trim() : "";
+    const groupId = typeof body.groupId === "string" ? body.groupId.trim() : "";
+    const episodeUuid =
+      typeof body.episodeUuid === "string" && body.episodeUuid.trim().length > 0
+        ? body.episodeUuid.trim()
+        : null;
+    const rawContent = typeof body.content === "string" ? body.content : null;
+
+    if (
+      tenantId.length === 0 ||
+      groupId.length === 0 ||
+      dlqTextEncoder.encode(tenantId).byteLength > MAX_IDENTIFIER_BYTES ||
+      dlqTextEncoder.encode(groupId).byteLength > MAX_IDENTIFIER_BYTES
+    ) {
+      logger.error("ingest_dlq_invalid_message", {
+        queue: batch.queue,
+        messageId: msg.id,
+        hasTenantId: tenantId.length > 0,
+        hasGroupId: groupId.length > 0,
+      });
+      msg.ack();
+      acked += 1;
+      rejected += 1;
+      continue;
+    }
+
+    try {
+      const workflowId =
+        episodeUuid && rawContent !== null
+          ? await deriveIngestWorkflowId(
+              tenantId,
+              groupId,
+              episodeUuid,
+              await sha256Hex(rawContent),
+            )
+          : `queue-dlq:${msg.id}`;
+      const dlqId = `dlq_${(
+        await sha256Hex(`${tenantId}\0${groupId}\0${workflowId}\0${msg.id}`)
+      ).slice(0, 32)}`;
+      await recordIngestionDlq(env.DB, {
+        id: dlqId,
+        tenantId,
+        groupId,
+        workflowId,
+        episodeUuid,
+        stepName: "queue-dlq",
+        error: `Ingest queue message exhausted retries on ${batch.queue}`,
+        payload: msg.body,
+        nowMs: options?.nowMs?.() ?? Date.now(),
+      });
+      msg.ack();
+      acked += 1;
+    } catch (err) {
+      if (err instanceof AuthError && (err.status === 400 || err.status === 409)) {
+        logger.error("ingest_dlq_record_rejected", {
+          queue: batch.queue,
+          messageId: msg.id,
+          code: err.code,
+          tenantId,
+          groupId,
+        });
+        msg.ack();
+        acked += 1;
+        rejected += 1;
+        continue;
+      }
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (/FOREIGN KEY constraint failed/i.test(errMsg)) {
+        logger.error("ingest_dlq_unknown_tenant", {
+          queue: batch.queue,
+          messageId: msg.id,
+          tenantId,
+          groupId,
+        });
+        msg.ack();
+        acked += 1;
+        rejected += 1;
+        continue;
+      }
+      const delaySeconds = computeRetryDelaySeconds(msg.attempts, jitterFn);
+      logger.warn("ingest_dlq_retry_scheduled", {
+        queue: batch.queue,
+        messageId: msg.id,
+        tenantId,
+        groupId,
+        attempts: msg.attempts,
+        delaySeconds,
+        error: errMsg,
+      });
+      msg.retry({ delaySeconds });
+      retried += 1;
+    }
+  }
+
+  logger.info("ingest_dlq_batch_completed", {
+    queue: batch.queue,
+    total: batch.messages.length,
+    acked,
+    rejected,
+    retried,
+  });
+
+  return {
+    total: batch.messages.length,
+    acked,
+    deduplicated: 0,
     rejected,
     retried,
   };

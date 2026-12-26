@@ -284,6 +284,141 @@ class GitHubActionsInvariantTests(DiffBaseTestCase):
             self.assertIn("multi.yml:12", errs_multi)
             self.assertIn("multi.yml:14", errs_multi)
 
+    def test_sec025_yaml_evasion_and_unsafe_deploy_mutations_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            scaffold_minimal_repo(root)
+
+            # 1-8: multiline uses, explicit ?, escaped \u0075ses, flow run ${}, github-script script ${},
+            # escaped write\u002dall, uppercase Actions/checkout without persist-credentials: false
+            evasion_ci = (
+                "name: CI\n"
+                "on:\n"
+                "  push:\n"
+                'permissions: "write\\u002dall"\n'
+                "jobs:\n"
+                "  evade:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                "      - uses:\n"
+                "          evil/multiline@v1\n"
+                "      - ? uses\n"
+                "        : evil/explicit-key@v1\n"
+                '      - "\\u0075ses": evil/escaped@v1\n'
+                '      - { run: "echo ${{ github.head_ref }}" }\n'
+                f"      - uses: actions/github-script@{VALID_SHA}\n"
+                "        with:\n"
+                "          script: |\n"
+                "            console.log('${{ github.event.comment.body }}')\n"
+                f"      - uses: Actions/checkout@{VALID_SHA}\n"
+            )
+            (root / ".github" / "workflows" / "evasion.yml").write_text(evasion_ci, encoding="utf-8")
+            errs = "\n".join(LINT.check_github_actions(root))
+            self.assertIn("write-all", errs)
+            self.assertIn("evil/multiline@v1", errs)
+            self.assertIn("Unsupported explicit YAML key '?'", errs)
+            self.assertIn("evil/escaped@v1", errs)
+            self.assertIn("flow run:", errs)
+            self.assertIn("github-script with.script", errs)
+            self.assertIn("persist-credentials: false", errs)
+
+            # 9-10: indented flow on:, dispatch missing github.ref, missing gh api freshness check
+            (root / ".github" / "workflows" / "evasion.yml").unlink()
+            bad_deploy = (
+                "name: Deploy\n"
+                "on:\n"
+                "  { push: { branches: [main] }, workflow_run: { workflows: [CI], branches: [main] } }\n"
+                "permissions:\n"
+                "  contents: read\n"
+                "jobs:\n"
+                "  deploy:\n"
+                "    if: github.event_name == 'workflow_dispatch'\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                "      - run: echo noop\n"
+            )
+            (root / ".github" / "workflows" / "deploy.yml").write_text(bad_deploy, encoding="utf-8")
+            errs_d = "\n".join(LINT.check_github_actions(root))
+            self.assertIn("Forbidden direct 'push'", errs_d)
+            self.assertIn("must restrict github.ref", errs_d)
+            self.assertIn("git/ref/heads/", errs_d)
+
+            # 11: separate on: push workflow deploying to environment: production
+            rogue_prod = (
+                "name: Rogue\n"
+                "on:\n"
+                "  push:\n"
+                "permissions:\n"
+                "  contents: read\n"
+                "jobs:\n"
+                "  ship:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    environment: production\n"
+                "    steps:\n"
+                "      - run: npx wrangler deploy\n"
+            )
+            (root / ".github" / "workflows" / "rogue.yml").write_text(rogue_prod, encoding="utf-8")
+            errs_r = "\n".join(LINT.check_github_actions(root))
+            self.assertIn("must not target environment: production", errs_r)
+            self.assertIn("must not invoke wrangler deploy", errs_r)
+
+            # Indented flow pull_request_target, flow environment, bracket secrets, multiline wrangler, flow/plain github-script
+            (root / ".github" / "workflows" / "rogue.yml").unlink()
+            extra_bypass = (
+                "name: Extra\n"
+                "on:\n"
+                "  { pull_request_target: {} }\n"
+                "permissions:\n"
+                "  contents: read\n"
+                "jobs:\n"
+                "  sneaky:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    environment: { name: production }\n"
+                "    steps:\n"
+                "      - env:\n"
+                "          TOK: ${{ secrets['CLOUDFLARE_API_TOKEN'] }}\n"
+                "        run: |\n"
+                "          wrangler \\\n"
+                "            deploy\n"
+                f"      - uses: actions/github-script@{VALID_SHA}\n"
+                '        with: { script: "console.log(${{ github.head_ref }})" }\n'
+                f"      - uses: actions/github-script@{VALID_SHA}\n"
+                "        with:\n"
+                "          script: console.log(\n"
+                "            '${{ github.ref_name }}')\n"
+            )
+            (root / ".github" / "workflows" / "extra.yml").write_text(extra_bypass, encoding="utf-8")
+            errs_e = "\n".join(LINT.check_github_actions(root))
+            self.assertIn("pull_request_target", errs_e)
+            self.assertIn("must not target environment: production", errs_e)
+            self.assertIn("must not invoke wrangler deploy or reference Cloudflare deploy secrets", errs_e)
+            self.assertGreaterEqual(errs_e.count("github-script with.script"), 2, errs_e)
+
+            # Dispatch github.ref bypassed with || true and commented-out gh api git/ref/heads/
+            (root / ".github" / "workflows" / "extra.yml").unlink()
+            sneaky_deploy = (
+                "name: Deploy\n"
+                "on:\n"
+                "  workflow_dispatch:\n"
+                "  workflow_run:\n"
+                "    workflows: [CI]\n"
+                "    branches: [main]\n"
+                "    types: [completed]\n"
+                "permissions:\n"
+                "  contents: read\n"
+                "jobs:\n"
+                "  deploy:\n"
+                "    if: (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || true))\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                "      # gh api repos/o/r/git/ref/heads/main\n"
+                "      - run: echo ok\n"
+            )
+            (root / ".github" / "workflows" / "deploy.yml").write_text(sneaky_deploy, encoding="utf-8")
+            errs_sd = "\n".join(LINT.check_github_actions(root))
+            self.assertIn("top-level AND term", errs_sd)
+            self.assertIn("git/ref/heads/", errs_sd)
+
 
 if __name__ == "__main__":
     unittest.main()

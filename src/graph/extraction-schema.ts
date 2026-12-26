@@ -1,24 +1,45 @@
 import { z } from "zod";
 
+export const MAX_ENTITY_LABELS = 20;
+export const MAX_ENTITY_LABEL_CHARS = 64;
+export const MAX_ATTRIBUTES_KEYS = 50;
+export const MAX_ATTRIBUTE_STRING_CHARS = 1024;
+
 export const JsonScalarSchema = z.union([z.string(), z.number(), z.boolean(), z.null()]);
 export type JsonScalar = z.infer<typeof JsonScalarSchema>;
 
+export const BoundedAttributesSchema = z
+  .record(z.string().max(64), JsonScalarSchema)
+  .refine(
+    (rec) =>
+      Object.keys(rec).length <= MAX_ATTRIBUTES_KEYS &&
+      Object.values(rec).every(
+        (v) => typeof v !== "string" || v.length <= MAX_ATTRIBUTE_STRING_CHARS,
+      ),
+    {
+      message: `attributes must not exceed ${MAX_ATTRIBUTES_KEYS} keys or ${MAX_ATTRIBUTE_STRING_CHARS} chars per string value`,
+    },
+  );
+
 export const ExtractedEntitySchema = z.object({
-  name: z.string().min(1),
-  labels: z.array(z.string()).default(["Entity"]),
-  summary: z.string().default(""),
-  attributes: z.record(z.string(), JsonScalarSchema).nullable().optional(),
+  name: z.string().min(1).max(512),
+  labels: z
+    .array(z.string().max(MAX_ENTITY_LABEL_CHARS))
+    .max(MAX_ENTITY_LABELS)
+    .default(["Entity"]),
+  summary: z.string().max(8192).default(""),
+  attributes: BoundedAttributesSchema.nullable().optional(),
 });
 export type ExtractedEntity = z.infer<typeof ExtractedEntitySchema>;
 
 export const ExtractedFactSchema = z.object({
-  source_entity_name: z.string().min(1),
-  target_entity_name: z.string().min(1),
-  name: z.string().min(1),
-  fact: z.string().min(1),
+  source_entity_name: z.string().min(1).max(512),
+  target_entity_name: z.string().min(1).max(512),
+  name: z.string().min(1).max(512),
+  fact: z.string().min(1).max(8192),
   valid_at: z.string().nullable().optional(),
   invalid_at: z.string().nullable().optional(),
-  attributes: z.record(z.string(), JsonScalarSchema).nullable().optional(),
+  attributes: BoundedAttributesSchema.nullable().optional(),
 });
 export type ExtractedFact = z.infer<typeof ExtractedFactSchema>;
 

@@ -12,6 +12,27 @@ export const MAX_DLQ_LIMIT = 200;
 export const MAX_EPISODE_BODY_CHARS = 32_768;
 export const MAX_SCHEMA_TYPE_ENTRIES = 20;
 export const MAX_SCHEMA_TYPE_VALUE_CHARS = 100;
+export const MAX_JSON_ATTRIBUTES_KEYS = 50;
+export const MAX_JSON_ATTRIBUTE_KEY_CHARS = 64;
+export const MAX_JSON_ATTRIBUTES_CHARS = 8192;
+
+export const BoundedJsonAttributesSchema = z
+  .record(z.string().max(MAX_JSON_ATTRIBUTE_KEY_CHARS), z.unknown())
+  .refine(
+    (rec) => {
+      if (Object.keys(rec).length > MAX_JSON_ATTRIBUTES_KEYS) {
+        return false;
+      }
+      try {
+        return JSON.stringify(rec).length <= MAX_JSON_ATTRIBUTES_CHARS;
+      } catch {
+        return false;
+      }
+    },
+    {
+      message: `attributes must not exceed ${MAX_JSON_ATTRIBUTES_KEYS} keys or ${MAX_JSON_ATTRIBUTES_CHARS} serialized chars`,
+    },
+  );
 
 export const BoundedTypeHintRecordSchema = z
   .record(
@@ -52,10 +73,12 @@ export type EpisodeSource = z.infer<typeof EpisodeSourceSchema>;
 export const NonEmptyStringSchema = z.string().trim().min(1);
 export const RecordIdSchema = z.string().trim().min(1).max(128);
 
+export const MAX_ISO_YEAR = 2100;
+
 export function canonicalizeIsoTimestamp(value: string): string {
   const parsedMs = Date.parse(value);
-  if (!Number.isFinite(parsedMs)) {
-    throw new Error("Must be a valid ISO-8601 timestamp");
+  if (!Number.isFinite(parsedMs) || new Date(parsedMs).getUTCFullYear() > MAX_ISO_YEAR) {
+    throw new Error(`Must be a valid ISO-8601 timestamp on or before year ${MAX_ISO_YEAR}`);
   }
   return new Date(parsedMs).toISOString();
 }
@@ -64,9 +87,15 @@ export const IsoTimestampSchema = z
   .string()
   .trim()
   .min(1)
-  .refine((value) => Number.isFinite(Date.parse(value)), {
-    message: "Must be a valid ISO-8601 timestamp",
-  });
+  .refine(
+    (value) => {
+      const parsedMs = Date.parse(value);
+      return Number.isFinite(parsedMs) && new Date(parsedMs).getUTCFullYear() <= MAX_ISO_YEAR;
+    },
+    {
+      message: `Must be a valid ISO-8601 timestamp on or before year ${MAX_ISO_YEAR}`,
+    },
+  );
 
 export const CanonicalIsoTimestampSchema = IsoTimestampSchema.transform(canonicalizeIsoTimestamp);
 

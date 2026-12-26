@@ -280,4 +280,68 @@ describe("src/observability: secret redaction & structured logger", () => {
     const longUnclosed = `{"nested":"{\\"api_key\\":\\"${"a".repeat(5000)}`;
     expect(typeof redactText(longUnclosed)).toBe("string");
   });
+
+  it("redacts camelCase/prefixed names, 3x JSON strings, structured/numeric/truncated values, Digest/SigV4, bare Basic, URL userinfo, and secret object keys while preserving non-secrets (SEC-019)", () => {
+    const secretVal = "superSecretVal98765";
+    const tripleJson = JSON.stringify({
+      outer: JSON.stringify({ mid: JSON.stringify({ api_key: secretVal }) }),
+    });
+
+    const cases: string[] = [
+      `accessToken=${secretVal}`,
+      `refreshToken="${secretVal}"`,
+      `clientSecret: ${secretVal}`,
+      `private_key: "${secretVal}"`,
+      `DB_PASSWORD=${secretVal}`,
+      `CLOUDFLARE_API_TOKEN=${secretVal}`,
+      tripleJson,
+      `tokens=["${secretVal}"]`,
+      `api_key={"nested":"${secretVal}"}`,
+      `secret=1234567890`,
+      `password="${secretVal}`,
+      `Authorization: Digest username="u", response="${secretVal}"`,
+      `Authorization: AWS4-HMAC-SHA256 Credential=${secretVal}`,
+      `Basic dXNlcjpwYXNzMTIzNDU=`,
+      `https://alice:${secretVal}@example.com/path`,
+      `dbPassword=${secretVal}`,
+      `oauthClientSecret=${secretVal}`,
+      `{"aws_secret_access_key":"${"a1B2/+=c".repeat(5)}"}`,
+      JSON.stringify({ outer: JSON.stringify({ api_key: 1234567890 }) }).replace(
+        "1234567890",
+        secretVal.slice(0, 10).replace(/\D/g, "9"),
+      ),
+      JSON.stringify({ outer: JSON.stringify({ api_key: [secretVal] }) }),
+      JSON.stringify({ outer: JSON.stringify({ api_key: { x: secretVal } }) }),
+      `{"api_key":{"a":{"b":"${secretVal}"}}}`,
+      `{"tokens":["a]b","${secretVal}"]}`,
+    ];
+
+    for (const raw of cases) {
+      const out = redactText(raw);
+      expect(out, `failed to redact ${raw}`).not.toContain(secretVal);
+      expect(out, `missing [REDACTED] for ${raw}`).toContain("[REDACTED]");
+    }
+    expect(redactText(`{"aws_secret_access_key":"${"a1B2/+=c".repeat(5)}"}`)).not.toContain(
+      "a1B2/+=c",
+    );
+    expect(
+      redactObject({ aws_secret_access_key: "a1B2/+=c".repeat(5) }).aws_secret_access_key,
+    ).toBe("[REDACTED]");
+    expect(redactText("Basic dXNlcjpwYXNzMTIzNDU=")).not.toContain("dXNlcjpwYXNzMTIzNDU=");
+    expect(redactText("Basic authentication failed")).toBe("Basic authentication failed");
+    expect(redactText("Basic configuration")).toBe("Basic configuration");
+    expect(redactText("Authorization: \nnext")).toBe("Authorization: \nnext");
+    expect(redactText("secret=1234567890")).not.toContain("1234567890");
+
+    // Secret strings used as object keys in redactObject() are redacted too
+    const fgKey = ["fg", "0123456789abcdef", "A".repeat(24)].join("_");
+    const objOut = redactObject({ [fgKey]: "val", max_tokens: 4096, tokenizer: "cl100k" });
+    expect(JSON.stringify(objOut)).not.toContain(fgKey);
+    expect(objOut.max_tokens).toBe(4096);
+    expect(objOut.tokenizer).toBe("cl100k");
+
+    // Non-secret keys and normal URLs stay intact
+    expect(redactText("max_tokens=4096 tokenizer=o200k")).toBe("max_tokens=4096 tokenizer=o200k");
+    expect(redactText("https://example.com/api/v1")).toBe("https://example.com/api/v1");
+  });
 });

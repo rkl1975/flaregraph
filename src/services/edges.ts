@@ -11,7 +11,8 @@ import {
   GetEdgeSchema,
 } from "../schemas/core";
 import type { IssueConfirmTokenResult } from "../security/confirm-token";
-import { parseInput } from "./errors";
+import { detectSecretInUnknownValue } from "../security/ingest-hygiene";
+import { parseInput, ServiceError } from "./errors";
 import { assertGroupRegisteredIfStrict } from "./groups";
 import {
   deleteVectorsIfPresent,
@@ -30,6 +31,20 @@ export async function addTripletService(
   requireScope(auth, "write");
   const parsed = parseInput(AddTripletSchema, input);
   assertGroupAllowed(auth, parsed.group_id);
+
+  const secretMatch = detectSecretInUnknownValue({
+    group_id: parsed.group_id,
+    source_entity: parsed.source_entity,
+    target_entity: parsed.target_entity,
+    edge: parsed.edge,
+  });
+  if (secretMatch) {
+    throw new ServiceError(
+      400,
+      "secret_detected",
+      `Triplet rejected: detected potential secret or credential (${secretMatch.category}). Remove secrets before storing in memory.`,
+    );
+  }
 
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
   await assertGroupRegisteredIfStrict(deps.db, auth, tenantId, parsed.group_id);

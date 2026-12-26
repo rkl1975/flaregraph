@@ -6,7 +6,7 @@ import {
   TenantIdSchema,
 } from "./primitives";
 
-export const ClearGraphSchema = z.object({
+export const ClearGraphSchema = z.strictObject({
   tenant_id: TenantIdSchema.optional(),
   group_id: GroupIdSchema.optional(),
   group_ids: z.array(GroupIdSchema).min(1).max(MAX_SEARCH_LIMIT).optional(),

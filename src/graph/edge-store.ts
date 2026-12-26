@@ -106,6 +106,7 @@ export async function fetchExistingSelfEdges(
 export function createInvalidateEdgeStatement(
   db: D1Database,
   tenantId: string,
+  groupId: string,
   edgeUuid: string,
   invalidAt: string,
   expiredAt: string,
@@ -116,10 +117,11 @@ export function createInvalidateEdgeStatement(
           SET invalid_at = ?,
               expired_at = ?
         WHERE tenant_id = ?
+          AND group_id = ?
           AND uuid = ?
           AND invalid_at IS NULL`,
     )
-    .bind(invalidAt, expiredAt, tenantId, edgeUuid);
+    .bind(invalidAt, expiredAt, tenantId, groupId, edgeUuid);
 }
 
 export function createEdgeUpsertStatement(db: D1Database, edge: EdgeRecord): D1PreparedStatement {
@@ -130,6 +132,10 @@ export function createEdgeUpsertStatement(db: D1Database, edge: EdgeRecord): D1P
         name, fact, text_sha256, episodes, created_at, valid_at, invalid_at, expired_at, attributes
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(tenant_id, uuid) DO UPDATE SET
+        group_id = CASE
+          WHEN edges.group_id = excluded.group_id THEN edges.group_id
+          ELSE NULL
+        END,
         name = excluded.name,
         fact = excluded.fact,
         text_sha256 = excluded.text_sha256,

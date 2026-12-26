@@ -24,6 +24,8 @@ export interface McpRoutesOptions {
   depsFactory?: DepsFactory;
 }
 
+export const MAX_MCP_BATCH_SIZE = 5;
+
 /**
  * Worker-safe JSON Schema validator provider implementing the MCP SDK's
  * `jsonSchemaValidator` interface without `eval` / `new Function` (avoiding
@@ -69,6 +71,31 @@ export function createMcpRoutes(options?: McpRoutesOptions): Hono<HonoAppEnv> {
       deps = getDeps(c);
 
       const requestId = getContextRequestId(c);
+      const rawBody = await c.req.raw.text();
+      if (rawBody.trimStart().startsWith("[")) {
+        let parsedBody: unknown;
+        try {
+          parsedBody = JSON.parse(rawBody);
+        } catch {
+          // Let MCP transport report standard JSON-RPC parse error below.
+        }
+        if (Array.isArray(parsedBody) && parsedBody.length > MAX_MCP_BATCH_SIZE) {
+          return c.json(
+            {
+              error: "batch_limit_exceeded",
+              message: `MCP JSON-RPC batch must not exceed ${MAX_MCP_BATCH_SIZE} requests`,
+            },
+            400,
+          );
+        }
+      }
+
+      const clonedRequest = new Request(c.req.raw.url, {
+        method: c.req.raw.method,
+        headers: c.req.raw.headers,
+        body: rawBody,
+      });
+
       const server = createMcpServer(deps, auth, { requestId });
       const transport = new WebStandardStreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
@@ -78,7 +105,7 @@ export function createMcpRoutes(options?: McpRoutesOptions): Hono<HonoAppEnv> {
 
       await server.connect(transport);
       try {
-        return await transport.handleRequest(c.req.raw);
+        return await transport.handleRequest(clonedRequest);
       } finally {
         await server.close();
       }

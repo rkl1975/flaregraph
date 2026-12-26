@@ -930,4 +930,66 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
     const body = (await res.json()) as { error: string };
     expect(body.error).toBe("internal_error");
   });
+
+  it("caps MCP JSON-RPC batch size at 5 (SEC-008) and marks all read tools with untrusted-data notice (SEC-031)", async () => {
+    const oversizedBatch = Array.from({ length: 6 }, (_, i) => ({
+      jsonrpc: "2.0",
+      id: i + 1,
+      method: "tools/list",
+    }));
+    const batchRes = await harness.app.fetch(
+      new Request("https://graphiti.test/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${readKey}`,
+          Accept: MCP_ACCEPT_HEADER,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(oversizedBatch),
+      }),
+      harness.env,
+    );
+    expect(batchRes.status).toBe(400);
+    expect(((await batchRes.json()) as { error: string }).error).toBe("batch_limit_exceeded");
+
+    const okBatch = Array.from({ length: 2 }, (_, i) => ({
+      jsonrpc: "2.0",
+      id: i + 1,
+      method: "tools/list",
+    }));
+    const okBatchRes = await harness.app.fetch(
+      new Request("https://graphiti.test/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${readKey}`,
+          Accept: MCP_ACCEPT_HEADER,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(okBatch),
+      }),
+      harness.env,
+    );
+    expect(okBatchRes.status).toBe(200);
+
+    const { json } = await postMcpRpc<{
+      tools: Array<{ name: string; description: string }>;
+    }>(
+      harness.app,
+      harness.env,
+      { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      { token: readKey },
+    );
+    const byName = new Map(json.result.tools.map((t) => [t.name, t.description]));
+    for (const readTool of [
+      "search_memory_facts",
+      "search_nodes",
+      "get_episodes",
+      "get_entity_edge",
+      "get_episode_entities",
+    ]) {
+      expect(byName.get(readTool), `missing notice on ${readTool}`).toContain(
+        "untrusted stored data",
+      );
+    }
+  });
 });

@@ -6,7 +6,7 @@
 63a95bc53f91a4106d515711c5b422e3897110ca8d1864b45b9f574d219229cf
 
 # src/db/api-keys.ts: getApiKeyById bootstrap admin API key lookup by key_id across tenants
-8c82c31c346e3cbb8ce978ec7f2d011b983cef389d868525167a5c64d4146ee3
+0a219fa88ea552091823e6d64f43ad9e385d70c68ed22d3f7c3a5605d28b09b8
 
 # src/db/dlq.ts: Bootstrap admin DLQ row resolution by id when tenant_id omitted
 4f931b2bc262c4e310ca00c8baab4744c7e94c89b616bf66eee8f84a1de8a3cc
@@ -21,4 +21,4 @@
 404255738bb193ba5ad738baf7a8588ef7187a5bf4d4fec165d93368092f5a46
 
 # src/workflows/scheduled-communities.ts: Cron sweep finding stale (tenant_id, group_id) pairs across tenants
-4dcccdfdd230d3ed24bb3b929bbb2284c995ee36f1ae7921d1d3f5e98a78ea0b
+3633876df4ff82113cc782f2e0108f646b93c08adf4ec729d6ee44dd735d0c65

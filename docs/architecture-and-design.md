@@ -78,6 +78,7 @@ All graph state lives in Cloudflare D1 with forward-only SQL migrations in `migr
 2. **`0002_groups_registry.sql`**: Per-tenant `groups` registry table (`tenant_id`, `group_id`, `description`, `created_at`) enforcing canonical project namespaces.
 3. **`0003_agent_attribution.sql`**: Multi-agent audit columns (`api_keys.label`, `episodes.created_by_key_id`, `episodes.agent_id`).
 4. **`0004_query_indexes.sql`**: Composite query and partial indexes for hot `episodes`, `ingestion_dlq`, `communities`, and `episode_entities` access patterns, dropping redundant single-prefix indexes.
+5. **`0005_api_key_lineage.sql`**: Adds `api_keys.created_by_key_id` and `idx_api_keys_tenant_creator(tenant_id, created_by_key_id)` for API key minting lineage and revocation impact visibility.
 
 ### Bi-Temporal Semantics
 Every fact edge tracks two independent timelines:
@@ -88,8 +89,8 @@ Out-of-order historical episodes are inserted safely: if an incoming fact has an
 
 ### Multi-Tenant & Group Isolation
 - Every D1 table and query is strictly scoped by `tenant_id` (derived from the authenticated API key) and `group_id` (canonical lowercase slug `^[a-z0-9_][a-z0-9._-]{0,63}$`).
-- Vectorize IDs use a fixed 51-byte deterministic format: `<sha256_16hex(tenant_id)>:<kind>:<uuid_32hex>` with string metadata indexes on `tenant_id`, `group_id`, and `kind`. Canonical lowercase hyphenated UUIDs embed their 32 hex digits directly; every other exact record UUID string uses the first 32 hex characters of `sha256(uuid)`, so UUID formatting variants no longer share the same Vectorize ID. Legacy pre-canonical vector IDs are removed during upsert/delete when their stored metadata belongs to the same record.
-- Once a tenant registers at least one group via `register_group` or `POST /v1/groups`, writes to unregistered `group_id`s fail fast with `400 unknown_group` and return the valid registered list so agents can self-correct.
+- Vectorize IDs use a fixed 51-byte deterministic format for canonical lowercase hyphenated UUIDs (`<sha256_16hex(tenant_id)>:<kind>:<uuid_32hex>`) and a disjoint 52-byte hashed namespace (`<sha256_16hex(tenant_id)>:<kind>:h<sha256_32hex(uuid)>`) for non-canonical record UUID strings, with string metadata indexes on `tenant_id`, `group_id`, and `kind`. Separating the namespaces ensures non-canonical IDs can never collide with canonical UUIDs. Legacy unprefixed hashed and compact UUID vector IDs are removed during upsert/delete only when their stored metadata belongs to the same record.
+- Once a tenant registers at least one group via `register_group` or `POST /v1/groups` (inserting the first group row requires `admin` scope or an unrestricted key), writes to unregistered `group_id`s fail fast with `400 unknown_group` and return the valid registered list so agents can self-correct.
 
 ---
 

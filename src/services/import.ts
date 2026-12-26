@@ -14,6 +14,7 @@ import type { TenantRecord } from "../db/types";
 import { computeEdgeTextSha256, computeEntityTextSha256, normalizeEntityName } from "../graph/text";
 import { sha256Hex } from "../lib/crypto";
 import { type ImportRecordsInput, ImportRecordsSchema } from "../schemas/admin";
+import { detectSecretInUnknownValue } from "../security/ingest-hygiene";
 import type { VectorUpsertRecord } from "../vector/client";
 import { parseInput, ServiceError } from "./errors";
 import { resolveAiForTenant, resolveServiceTenantId, type ServiceRuntimeDeps } from "./runtime";
@@ -308,6 +309,20 @@ export async function importRecordsService(
   };
   if (counts.episodes + counts.entities + counts.episode_entities + counts.edges === 0) {
     return { tenant_id: targetTenantId, imported: counts, embedded_count: 0, vector_count: 0 };
+  }
+
+  const secretMatch = detectSecretInUnknownValue({
+    episodes: parsed.episodes,
+    entities: parsed.entities,
+    episode_entities: parsed.episode_entities,
+    edges: parsed.edges,
+  });
+  if (secretMatch) {
+    throw new ServiceError(
+      400,
+      "secret_detected",
+      `Import rejected: detected potential secret or credential (${secretMatch.category}). Remove secrets before storing in memory.`,
+    );
   }
 
   const edgeUuids = parsed.edges.map((e) => e.uuid);

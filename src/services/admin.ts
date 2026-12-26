@@ -6,7 +6,7 @@ import {
   requireScope,
 } from "../auth/scopes";
 import { type AuthContext, AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
-import { getApiKeyById, insertApiKey, revokeApiKey } from "../db/api-keys";
+import { getApiKeyById, insertApiKey, listChildApiKeyIds, revokeApiKey } from "../db/api-keys";
 import { createTenant, getTenantById } from "../db/tenants";
 import type { ApiKeyRecord, TenantRecord } from "../db/types";
 import {
@@ -84,6 +84,7 @@ export async function createKeyService(
   }
 
   const generated = await generateApiKey(deps.env.API_KEY_PEPPER);
+  const createdByKeyId = auth.kind === "bootstrap" ? "bootstrap" : auth.keyId;
   const record = await insertApiKey(deps.db, {
     id: generated.keyId,
     tenantId: targetTenantId,
@@ -93,6 +94,16 @@ export async function createKeyService(
     allowedGroupIds: parsed.allowed_group_ids ?? null,
     createdAt,
     expiresAt: requestedExpiresAt,
+    createdByKeyId,
+  });
+
+  deps.logger?.info("key_minted", {
+    key_id: record.id,
+    tenant_id: targetTenantId,
+    created_by_key_id: createdByKeyId,
+    scopes: record.scopes,
+    allowed_group_ids: record.allowed_group_ids,
+    expires_at: record.expires_at,
   });
 
   return {
@@ -171,10 +182,13 @@ export async function revokeKeyService(
   }
 
   const nowMs = deps.nowMs?.() ?? Date.now();
+  const childKeyIds = await listChildApiKeyIds(deps.db, targetTenantId, keyRecord.id);
   const impact = {
     key_id: keyRecord.id,
     tenant_id: targetTenantId,
     already_revoked: keyRecord.revoked_at !== null,
+    child_key_count: childKeyIds.length,
+    child_key_ids: childKeyIds,
   };
   const dryRunResult = await runConfirmTokenGate({
     deps,

@@ -434,39 +434,53 @@ export async function addTriplet(
     await deps.db.batch(stampStatements);
   }
 
+  const canReadStored = auth.kind === "bootstrap" || auth.scopes.includes("read");
+  const formatEntityResult = (
+    draft: ResolvedEntityDraft,
+    entityInput: TripletEntityInput,
+  ): AddTripletEntityResult => {
+    if (canReadStored || draft.created) {
+      return {
+        uuid: draft.uuid,
+        name: draft.name,
+        normalized_name: draft.normalizedName,
+        labels: draft.labels,
+        summary: draft.summary,
+        text_sha256: draft.textSha256,
+        created: draft.created,
+        embedded: draft.needsEmbed,
+      };
+    }
+    const callerName = entityInput.name.trim();
+    return {
+      uuid: draft.uuid,
+      name: callerName,
+      normalized_name: normalizeEntityName(callerName),
+      labels: entityInput.labels !== undefined ? draft.labels : [],
+      summary: entityInput.summary !== undefined ? draft.summary : "",
+      text_sha256: "",
+      created: false,
+      embedded: draft.needsEmbed,
+    };
+  };
+
   return {
     tenant_id: tenantId,
     group_id: groupId,
-    source_entity: {
-      uuid: finalSourceDraft.uuid,
-      name: finalSourceDraft.name,
-      normalized_name: finalSourceDraft.normalizedName,
-      labels: finalSourceDraft.labels,
-      summary: finalSourceDraft.summary,
-      text_sha256: finalSourceDraft.textSha256,
-      created: finalSourceDraft.created,
-      embedded: finalSourceDraft.needsEmbed,
-    },
-    target_entity: {
-      uuid: targetDraft.uuid,
-      name: targetDraft.name,
-      normalized_name: targetDraft.normalizedName,
-      labels: targetDraft.labels,
-      summary: targetDraft.summary,
-      text_sha256: targetDraft.textSha256,
-      created: targetDraft.created,
-      embedded: targetDraft.needsEmbed,
-    },
+    source_entity: formatEntityResult(finalSourceDraft, input.sourceEntity),
+    target_entity: formatEntityResult(targetDraft, input.targetEntity),
     edge: {
       uuid: edgeUuid,
       source_node_uuid: finalSourceDraft.uuid,
       target_node_uuid: targetDraft.uuid,
       name: edgeName,
       fact: edgeFact,
-      text_sha256: edgeTextSha256,
-      valid_at: validAt,
-      invalid_at: invalidAt,
-      expired_at: expiredAt,
+      text_sha256: canReadStored || edgeCreated ? edgeTextSha256 : "",
+      valid_at: canReadStored || edgeCreated || edgeValidAtInput !== undefined ? validAt : null,
+      invalid_at:
+        canReadStored || edgeCreated || edgeInvalidAtInput !== undefined ? invalidAt : null,
+      expired_at:
+        canReadStored || edgeCreated || edgeExpiredAtInput !== undefined ? expiredAt : null,
       created: edgeCreated,
       embedded: finalEdgeNeedsEmbed,
     },

@@ -18,6 +18,7 @@ export interface EpisodeSecretScanInput {
   uuid?: string;
   name: string;
   content: string;
+  source?: "text" | "json" | "message";
   sourceDescription?: string;
   agentId?: string;
   referenceTime?: string;
@@ -27,7 +28,10 @@ export interface EpisodeSecretScanInput {
   edgeTypes?: Record<string, unknown>;
 }
 
-function detectSecretInUnknown(value: unknown, seen: Set<unknown>): SecretMatch | null {
+export function detectSecretInUnknownValue(
+  value: unknown,
+  seen: Set<unknown> = new Set<unknown>(),
+): SecretMatch | null {
   if (typeof value === "string") {
     return detectSecretInText(value);
   }
@@ -41,7 +45,7 @@ function detectSecretInUnknown(value: unknown, seen: Set<unknown>): SecretMatch 
 
   if (Array.isArray(value)) {
     for (const item of value) {
-      const match = detectSecretInUnknown(item, seen);
+      const match = detectSecretInUnknownValue(item, seen);
       if (match) {
         return match;
       }
@@ -54,7 +58,7 @@ function detectSecretInUnknown(value: unknown, seen: Set<unknown>): SecretMatch 
     if (keyMatch) {
       return keyMatch;
     }
-    const valMatch = detectSecretInUnknown(entryValue, seen);
+    const valMatch = detectSecretInUnknownValue(entryValue, seen);
     if (valMatch) {
       return valMatch;
     }
@@ -66,7 +70,7 @@ function detectSecretInRecord(record: Record<string, unknown> | undefined): Secr
   if (!record) {
     return null;
   }
-  const deepMatch = detectSecretInUnknown(record, new Set<unknown>());
+  const deepMatch = detectSecretInUnknownValue(record, new Set<unknown>());
   if (deepMatch) {
     return deepMatch;
   }
@@ -96,6 +100,17 @@ export function detectSecretInEpisodeFields(input: EpisodeSecretScanInput): Secr
     const match = detectSecretInText(candidate);
     if (match) {
       return match;
+    }
+  }
+  if (input.source === "json" || input.content.startsWith("{") || input.content.startsWith("[")) {
+    try {
+      const parsedJson: unknown = JSON.parse(input.content);
+      const parsedMatch = detectSecretInUnknownValue(parsedJson);
+      if (parsedMatch) {
+        return parsedMatch;
+      }
+    } catch {
+      // Non-JSON content already scanned as raw text above.
     }
   }
   return detectSecretInRecord(input.entityTypes) ?? detectSecretInRecord(input.edgeTypes);

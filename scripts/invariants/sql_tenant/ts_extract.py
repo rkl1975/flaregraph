@@ -242,12 +242,116 @@ def _has_balanced_sql_parens(sql: str) -> bool:
     return depth == 0
 
 
+def _strip_js_comments_preserve_newlines(source: str) -> str:
+    """Replace JS/TS comment characters outside strings with spaces, preserving 1:1 offsets."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        if ch in ("'", '"', "`"):
+            end = _skip_js_string(source, i)
+            out.append(source[i:end])
+            i = end
+            continue
+        if ch == "/" and i + 1 < n and source[i + 1] == "/":
+            out.append("  ")
+            i += 2
+            while i < n and source[i] not in ("\n", "\r"):
+                out.append(" ")
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and source[i + 1] == "*":
+            end = source.find("*/", i + 2)
+            if end == -1:
+                segment = source[i:]
+                out.append("".join(c if c in ("\n", "\r") else " " for c in segment))
+                break
+            segment = source[i : end + 2]
+            out.append("".join(c if c in ("\n", "\r") else " " for c in segment))
+            i = end + 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _decode_js_escapes(raw: str) -> str:
+    """Decode JS string escape sequences (e.g. \\n, \\t, \\xHH, \\uHHHH, \\u{H+}) before SQL analysis."""
+    _simple = {
+        "n": "\n",
+        "r": "\r",
+        "t": "\t",
+        "b": "\b",
+        "f": "\f",
+        "v": "\v",
+        "0": "\0",
+        "'": "'",
+        '"': '"',
+        "`": "`",
+        "\\": "\\",
+    }
+
+    def _repl(match: re.Match[str]) -> str:
+        seq = match.group(1)
+        if seq in _simple:
+            return _simple[seq]
+        if seq.startswith("\r") or seq.startswith("\n"):
+            return ""
+        if seq.startswith("x") and len(seq) == 3:
+            return chr(int(seq[1:], 16))
+        if seq.startswith("u{") and seq.endswith("}"):
+            code = int(seq[2:-1], 16)
+            return chr(code) if 0 <= code <= 0x10FFFF else match.group(0)
+        if seq.startswith("u") and len(seq) == 5:
+            return chr(int(seq[1:], 16))
+        return match.group(0)
+
+    return re.sub(
+        r"\\(u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|\r\n|\n|\r|[nrtbfv0'\"`\\])",
+        _repl,
+        raw,
+    )
+
+
+def _has_balanced_sql_quotes(sql: str) -> bool:
+    in_sq = False
+    in_dq = False
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if in_sq:
+            if ch == "'" and i + 1 < n and sql[i + 1] == "'":
+                i += 2
+                continue
+            if ch == "'":
+                in_sq = False
+        elif in_dq:
+            if ch == '"' and i + 1 < n and sql[i + 1] == '"':
+                i += 2
+                continue
+            if ch == '"':
+                in_dq = False
+        elif ch == "'":
+            in_sq = True
+        elif ch == '"':
+            in_dq = True
+        i += 1
+    return not in_sq and not in_dq
+
+
 def _validate_condition_elem(elem: str) -> tuple[bool, bool]:
     """Return (is_safe, has_valid_tenant_predicate) for a conditions element or push argument."""
     lit = _extract_single_string_literal(elem)
     if lit is None:
         return (False, False)
-    elem_sql = _strip_sql_comments(lit).strip()
+    decoded = _decode_js_escapes(lit)
+    if not _has_balanced_sql_quotes(decoded):
+        return (False, False)
+    elem_sql = _strip_sql_comments(decoded).strip()
+    if elem_sql != decoded.strip():
+        return (False, False)
     if not elem_sql:
         return (False, False)
     elem_sql = re.sub(
@@ -632,7 +736,7 @@ def _resolve_local_const_sql(text: str, var_name: str, before_pos: int) -> tuple
                     tail_ws += 1
                     continue
                 break
-            if tail_ws < n and text[tail_ws] == "+":
+            if tail_ws < n and text[tail_ws] in ("+", ".", "["):
                 return (None, m.start())
             return (text[start:i], m.start())
         i += 1

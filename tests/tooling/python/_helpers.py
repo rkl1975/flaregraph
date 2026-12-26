@@ -137,7 +137,7 @@ def make_valid_deploy_yml() -> str:
         "jobs:\n"
         "  deploy:\n"
         "    if: >-\n"
-        "      github.event_name == 'workflow_dispatch' || (\n"
+        "      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (\n"
         "        github.event_name == 'workflow_run' &&\n"
         "        github.event.workflow_run.event == 'push' &&\n"
         "        github.event.workflow_run.head_repository.full_name == github.repository &&\n"
@@ -150,6 +150,7 @@ def make_valid_deploy_yml() -> str:
         f"      - uses: actions/checkout@{VALID_SHA}\n"
         "        with:\n"
         "          persist-credentials: false\n"
+        "      - run: gh api \"repos/${GITHUB_REPOSITORY}/git/ref/heads/main\" --jq '.object.sha'\n"
     )
 
 

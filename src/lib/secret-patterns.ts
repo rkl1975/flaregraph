@@ -7,6 +7,12 @@ export type SecretPatternCategory =
   | "github_token"
   | "github_pat"
   | "aws_access_key"
+  | "aws_secret_access_key"
+  | "slack_token"
+  | "stripe_live_key"
+  | "gitlab_pat"
+  | "npm_token"
+  | "huggingface_token"
   | "private_key"
   | "bearer_token";
 
@@ -26,10 +32,15 @@ export interface SecretPatternRule {
 const PEM_LABEL = "[A-Z0-9 ]{0,32}";
 const PEM_HEADER = `-----BEGIN ${PEM_LABEL}PRIVATE KEY(?: BLOCK)?-----`;
 const PEM_FOOTER = `-----END ${PEM_LABEL}PRIVATE KEY(?: BLOCK)?-----`;
-const PEM_COMPLETE_BODY = `(?:(?!-----BEGIN )[\\s\\S]){0,16384}?${PEM_FOOTER}`;
-const PEM_ARMOR_HEADERS =
-  "(?:(?:\\\\r|\\\\n|[\\r\\n])+(?:Proc-Type|DEK-Info|Version|Comment|Charset|Hash):[ \\tA-Za-z0-9,._+()/@:;-]*){0,16}";
-const PEM_TRUNCATED_BODY = `${PEM_ARMOR_HEADERS}(?:(?:\\\\r|\\\\n|[\\r\\n \\t])+(?!-----BEGIN )[A-Za-z0-9+/=_-]+){0,256}`;
+const PEM_HEADER_RE = new RegExp(PEM_HEADER, "g");
+const PEM_FOOTER_RE = new RegExp(PEM_FOOTER);
+const PEM_ARMOR_LINE_RE =
+  /^(?:Proc-Type|DEK-Info|Version|Comment|Charset|Hash):[ \tA-Za-z0-9,._+()/@:;-]*$/i;
+const PEM_BODY_LINE_RE = /^[A-Za-z0-9+/=_-]+$/;
+
+// Allow JSON-escaped whitespace sequences (\n, \t, \r, \b, \f, \uXXXX) directly
+// before non-PEM tokens so normalized JSON episodes and logs cannot bypass scanning.
+const LEAD = "(?:(?<![A-Za-z0-9])|(?<=\\\\[bfnrt])|(?<=\\\\u[0-9a-fA-F]{4}))";
 
 function freezeRule(rule: SecretPatternRule): SecretPatternRule {
   return Object.freeze({
@@ -38,124 +49,164 @@ function freezeRule(rule: SecretPatternRule): SecretPatternRule {
   });
 }
 
-const FLAREGRAPH_API_KEY_RULE = freezeRule({
-  id: "flaregraph_api_key",
-  category: "flaregraph_api_key",
-  detectPattern: /(?<![A-Za-z0-9])fg_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/,
-  redactPattern: {
-    source: "(?<![A-Za-z0-9])fg_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])",
-    flags: "g",
-  },
-  replacement: "fg_[REDACTED]",
-});
+function makeSimpleRule(
+  id: string,
+  category: SecretPatternCategory,
+  patternBody: string,
+  replacement: string,
+  flags = "g",
+): SecretPatternRule {
+  const full = `${LEAD}${patternBody}`;
+  const detectFlags = flags.replace(/g/g, "");
+  return freezeRule({
+    id,
+    category,
+    detectPattern: new RegExp(full, detectFlags),
+    redactPattern: { source: full, flags },
+    replacement,
+  });
+}
 
-const LEGACY_GRAPHITI_API_KEY_RULE = freezeRule({
-  id: "legacy_graphiti_api_key",
-  category: "legacy_graphiti_api_key",
-  detectPattern: /(?<![A-Za-z0-9])gcf_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/,
-  redactPattern: {
-    source: "(?<![A-Za-z0-9])gcf_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])",
-    flags: "g",
-  },
-  replacement: "gcf_[REDACTED]",
-});
+const FLAREGRAPH_API_KEY_RULE = makeSimpleRule(
+  "flaregraph_api_key",
+  "flaregraph_api_key",
+  "fg_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])",
+  "fg_[REDACTED]",
+);
 
-const CONFIRM_TOKEN_RULE = freezeRule({
-  id: "confirm_token",
-  category: "confirm_token",
-  detectPattern: /(?<![A-Za-z0-9])fgct_[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])/,
-  redactPattern: {
-    source: "(?<![A-Za-z0-9])fgct_[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])",
-    flags: "g",
-  },
-  replacement: "fgct_[REDACTED]",
-});
+const LEGACY_GRAPHITI_API_KEY_RULE = makeSimpleRule(
+  "legacy_graphiti_api_key",
+  "legacy_graphiti_api_key",
+  "gcf_[0-9a-fA-F]{16}_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])",
+  "gcf_[REDACTED]",
+);
 
-const LEGACY_CONFIRM_TOKEN_RULE = freezeRule({
-  id: "legacy_confirm_token",
-  category: "confirm_token",
-  detectPattern: /(?<![A-Za-z0-9])gcfct_[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])/,
-  redactPattern: {
-    source: "(?<![A-Za-z0-9])gcfct_[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])",
-    flags: "g",
-  },
-  replacement: "gcfct_[REDACTED]",
-});
+const CONFIRM_TOKEN_RULE = makeSimpleRule(
+  "confirm_token",
+  "confirm_token",
+  "fgct_[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])",
+  "fgct_[REDACTED]",
+);
 
-const GOOGLE_API_KEY_RULE = freezeRule({
-  id: "google_api_key",
-  category: "google_api_key",
-  detectPattern: /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{33,}(?![A-Za-z0-9_-])/,
-  redactPattern: {
-    source: "(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{33,}(?![A-Za-z0-9_-])",
-    flags: "g",
-  },
-  replacement: "AIza[REDACTED]",
-});
+const LEGACY_CONFIRM_TOKEN_RULE = makeSimpleRule(
+  "legacy_confirm_token",
+  "confirm_token",
+  "gcfct_[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])",
+  "gcfct_[REDACTED]",
+);
 
-const OPENAI_API_KEY_RULE = freezeRule({
-  id: "openai_api_key",
-  category: "openai_api_key",
-  detectPattern: /(?<![A-Za-z0-9])sk-(?:proj-)?[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/,
-  redactPattern: {
-    source: "(?<![A-Za-z0-9])sk-(?:proj-)?[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])",
-    flags: "g",
-  },
-  replacement: "sk-[REDACTED]",
-});
+const GOOGLE_API_KEY_RULE = makeSimpleRule(
+  "google_api_key",
+  "google_api_key",
+  "AIza[0-9A-Za-z_-]{33,}(?![A-Za-z0-9_-])",
+  "AIza[REDACTED]",
+);
 
-const GITHUB_APP_INSTALLATION_TOKEN_RULE = freezeRule({
-  id: "github_app_token",
-  category: "github_token",
-  detectPattern:
-    /(?<![A-Za-z0-9])ghs_\d+_[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9._-])/,
-  redactPattern: {
-    source:
-      "(?<![A-Za-z0-9])ghs_\\d+_[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9._-])",
-    flags: "g",
-  },
-  replacement: "ghs_[REDACTED]",
-});
+const OPENAI_API_KEY_RULE = makeSimpleRule(
+  "openai_api_key",
+  "openai_api_key",
+  "sk-(?:proj-)?[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])",
+  "sk-[REDACTED]",
+);
+
+const GITHUB_APP_INSTALLATION_TOKEN_RULE = makeSimpleRule(
+  "github_app_token",
+  "github_token",
+  "ghs_\\d{1,20}_[A-Za-z0-9_-]{4,512}\\.[A-Za-z0-9_-]{4,2048}\\.[A-Za-z0-9_-]{4,1024}(?![A-Za-z0-9._-])",
+  "ghs_[REDACTED]",
+);
 
 const GITHUB_TOKEN_RULE = freezeRule({
   id: "github_token",
   category: "github_token",
-  detectPattern: /(?<![A-Za-z0-9])(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}(?![A-Za-z0-9])/,
+  detectPattern: new RegExp(`${LEAD}(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}(?![A-Za-z0-9])`),
   redactPattern: {
-    source: "(?<![A-Za-z0-9])((?:ghp|gho|ghu|ghs|ghr))_[A-Za-z0-9]{20,}(?![A-Za-z0-9])",
+    source: `${LEAD}((?:ghp|gho|ghu|ghs|ghr))_[A-Za-z0-9]{20,}(?![A-Za-z0-9])`,
     flags: "g",
   },
   replacement: "$1_[REDACTED]",
 });
 
-const GITHUB_PAT_RULE = freezeRule({
-  id: "github_pat",
-  category: "github_pat",
-  detectPattern: /(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])/,
+const GITHUB_PAT_RULE = makeSimpleRule(
+  "github_pat",
+  "github_pat",
+  "github_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])",
+  "github_pat_[REDACTED]",
+);
+
+const AWS_ACCESS_KEY_RULE = makeSimpleRule(
+  "aws_access_key",
+  "aws_access_key",
+  "AKIA[0-9A-Z]{16}(?![A-Za-z0-9])",
+  "AKIA[REDACTED]",
+);
+
+const AWS_TEMP_ACCESS_KEY_RULE = makeSimpleRule(
+  "aws_temp_access_key",
+  "aws_access_key",
+  "ASIA[0-9A-Z]{16}(?![A-Za-z0-9])",
+  "ASIA[REDACTED]",
+);
+
+const AWS_SECRET_ACCESS_KEY_RULE = freezeRule({
+  id: "aws_secret_access_key",
+  category: "aws_secret_access_key",
+  detectPattern: new RegExp(
+    `${LEAD}aws_secret_access_key["']?\\s*[=:]\\s*["']?[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])`,
+    "i",
+  ),
   redactPattern: {
-    source: "(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])",
-    flags: "g",
+    source: `${LEAD}(aws_secret_access_key["']?\\s*[=:]\\s*["']?)[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])`,
+    flags: "gi",
   },
-  replacement: "github_pat_[REDACTED]",
+  replacement: "$1[REDACTED]",
 });
 
-const AWS_ACCESS_KEY_RULE = freezeRule({
-  id: "aws_access_key",
-  category: "aws_access_key",
-  detectPattern: /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])/,
+const SLACK_TOKEN_RULE = makeSimpleRule(
+  "slack_token",
+  "slack_token",
+  "xox[abprs]-[A-Za-z0-9-]{10,256}(?![A-Za-z0-9-])",
+  "xox-[REDACTED]",
+);
+
+const STRIPE_LIVE_KEY_RULE = freezeRule({
+  id: "stripe_live_key",
+  category: "stripe_live_key",
+  detectPattern: new RegExp(`${LEAD}(?:sk|rk)_live_[A-Za-z0-9]{16,256}(?![A-Za-z0-9])`),
   redactPattern: {
-    source: "(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])",
+    source: `${LEAD}((?:sk|rk)_live_)[A-Za-z0-9]{16,256}(?![A-Za-z0-9])`,
     flags: "g",
   },
-  replacement: "AKIA[REDACTED]",
+  replacement: "$1[REDACTED]",
 });
+
+const GITLAB_PAT_RULE = makeSimpleRule(
+  "gitlab_pat",
+  "gitlab_pat",
+  "glpat-[A-Za-z0-9_-]{20,256}(?![A-Za-z0-9_-])",
+  "glpat-[REDACTED]",
+);
+
+const NPM_TOKEN_RULE = makeSimpleRule(
+  "npm_token",
+  "npm_token",
+  "npm_[A-Za-z0-9]{36,256}(?![A-Za-z0-9])",
+  "npm_[REDACTED]",
+);
+
+const HUGGINGFACE_TOKEN_RULE = makeSimpleRule(
+  "huggingface_token",
+  "huggingface_token",
+  "hf_[A-Za-z0-9]{20,256}(?![A-Za-z0-9])",
+  "hf_[REDACTED]",
+);
 
 const PRIVATE_KEY_RULE = freezeRule({
   id: "private_key",
   category: "private_key",
   detectPattern: new RegExp(PEM_HEADER),
   redactPattern: {
-    source: `${PEM_HEADER}(?:${PEM_COMPLETE_BODY}|${PEM_TRUNCATED_BODY})`,
+    source: `${PEM_HEADER}`,
     flags: "g",
   },
   replacement: "[REDACTED_PRIVATE_KEY]",
@@ -164,10 +215,12 @@ const PRIVATE_KEY_RULE = freezeRule({
 const BEARER_TOKEN_RULE = freezeRule({
   id: "bearer_token",
   category: "bearer_token",
-  detectPattern:
-    /(?<![A-Za-z0-9])Bearer\s+(?:[A-Za-z0-9._~+/=-]{20,}(?::[A-Za-z0-9._~+/=-]+)*|[A-Za-z0-9._~+/=-]{4,}:[A-Za-z0-9._~+/=-]{4,}(?::[A-Za-z0-9._~+/=-]+)*)(?![A-Za-z0-9._~+/=-])/i,
+  detectPattern: new RegExp(
+    `${LEAD}Bearer\\s+(?:[A-Za-z0-9._~+/=-]{20,}(?::[A-Za-z0-9._~+/=-]+)*|[A-Za-z0-9._~+/=-]{4,}:[A-Za-z0-9._~+/=-]{4,}(?::[A-Za-z0-9._~+/=-]+)*)(?![A-Za-z0-9._~+/=-])`,
+    "i",
+  ),
   redactPattern: {
-    source: "(?<![A-Za-z0-9])Bearer\\s+[A-Za-z0-9._~+/=-]+(?::[A-Za-z0-9._~+/=-]+)*",
+    source: `${LEAD}Bearer\\s+[A-Za-z0-9._~+/=-]+(?::[A-Za-z0-9._~+/=-]+)*`,
     flags: "gi",
   },
   replacement: "Bearer [REDACTED]",
@@ -186,12 +239,19 @@ export const SECRET_DETECT_RULES: readonly SecretPatternRule[] = Object.freeze([
   GITHUB_TOKEN_RULE,
   GITHUB_PAT_RULE,
   AWS_ACCESS_KEY_RULE,
+  AWS_TEMP_ACCESS_KEY_RULE,
+  AWS_SECRET_ACCESS_KEY_RULE,
+  SLACK_TOKEN_RULE,
+  STRIPE_LIVE_KEY_RULE,
+  GITLAB_PAT_RULE,
+  NPM_TOKEN_RULE,
+  HUGGINGFACE_TOKEN_RULE,
   PRIVATE_KEY_RULE,
   BEARER_TOKEN_RULE,
 ]);
 
 // Redaction order puts bearer_token first so "Bearer fg_..." redacts the entire
-// credential segment to "Bearer [REDACTED]".
+// credential segment to "Bearer [REDACTED]". PEM blocks are handled by redactPemBlocks.
 export const SECRET_REDACT_RULES: readonly SecretPatternRule[] = Object.freeze([
   BEARER_TOKEN_RULE,
   FLAREGRAPH_API_KEY_RULE,
@@ -204,9 +264,168 @@ export const SECRET_REDACT_RULES: readonly SecretPatternRule[] = Object.freeze([
   GITHUB_TOKEN_RULE,
   GITHUB_PAT_RULE,
   AWS_ACCESS_KEY_RULE,
-  PRIVATE_KEY_RULE,
+  AWS_TEMP_ACCESS_KEY_RULE,
+  AWS_SECRET_ACCESS_KEY_RULE,
+  SLACK_TOKEN_RULE,
+  STRIPE_LIVE_KEY_RULE,
+  GITLAB_PAT_RULE,
+  NPM_TOKEN_RULE,
+  HUGGINGFACE_TOKEN_RULE,
 ]);
 
 export function createRedactRegExp(rule: SecretPatternRule): RegExp {
   return new RegExp(rule.redactPattern.source, rule.redactPattern.flags);
+}
+
+function matchSinglePemNewlineDelimLength(input: string, pos: number, limit: number): number {
+  if (pos >= limit) {
+    return 0;
+  }
+  const ch = input[pos];
+  if (ch === "\r") {
+    return pos + 1 < limit && input[pos + 1] === "\n" ? 2 : 1;
+  }
+  if (ch === "\n") {
+    return 1;
+  }
+  if (ch === "\\") {
+    let p = pos;
+    while (p < limit && input[p] === "\\") {
+      p += 1;
+    }
+    const slashCount = p - pos;
+    if (p < limit && input[p] === "n") {
+      return slashCount + 1;
+    }
+    if (p < limit && input[p] === "r") {
+      let afterR = p + 1;
+      let q = afterR;
+      while (q < limit && input[q] === "\\") {
+        q += 1;
+      }
+      if (q > afterR && q < limit && input[q] === "n") {
+        afterR = q + 1;
+      }
+      return afterR - pos;
+    }
+  }
+  return 0;
+}
+
+function matchPemNewlineDelimLength(input: string, pos: number, limit: number): number {
+  let cursor = pos;
+  while (cursor < limit) {
+    const step = matchSinglePemNewlineDelimLength(input, cursor, limit);
+    if (step === 0) {
+      break;
+    }
+    cursor += step;
+  }
+  return cursor - pos;
+}
+
+function findNextPemDelimEnd(
+  input: string,
+  from: number,
+  limit = input.length,
+): { nextLineStart: number; lineEnd: number } {
+  let idx = from;
+  while (idx < limit) {
+    const step = matchPemNewlineDelimLength(input, idx, limit);
+    if (step > 0) {
+      return { lineEnd: idx, nextLineStart: idx + step };
+    }
+    if (input[idx] === "\\") {
+      // Skip consecutive backslashes in one O(n) pass so long runs never re-scan quadratically.
+      while (idx < limit && input[idx] === "\\") {
+        idx += 1;
+      }
+      continue;
+    }
+    idx += 1;
+  }
+  return { lineEnd: limit, nextLineStart: limit };
+}
+
+/**
+ * Linear-time PEM/PGP private key block redactor.
+ * Handles arbitrarily large complete blocks and truncated blocks at any JSON
+ * backslash escape depth while preserving prose immediately after a valid footer.
+ */
+export function redactPemBlocks(input: string): string {
+  if (!input.includes("PRIVATE KEY")) {
+    return input;
+  }
+
+  PEM_HEADER_RE.lastIndex = 0;
+  let result = "";
+  let cursor = 0;
+
+  while (cursor < input.length) {
+    PEM_HEADER_RE.lastIndex = cursor;
+    const headerMatch = PEM_HEADER_RE.exec(input);
+    if (!headerMatch) {
+      result += input.slice(cursor);
+      break;
+    }
+
+    const headerStart = headerMatch.index;
+    const headerEnd = headerStart + headerMatch[0].length;
+    result += input.slice(cursor, headerStart);
+
+    // Search forward for either a closing footer or another BEGIN header.
+    const nextBeginIdx = input.indexOf("-----BEGIN ", headerEnd);
+    const searchSliceEnd = nextBeginIdx === -1 ? input.length : nextBeginIdx;
+    const searchSlice = input.slice(headerEnd, searchSliceEnd);
+    const footerMatch = PEM_FOOTER_RE.exec(searchSlice);
+    if (footerMatch) {
+      result += "[REDACTED_PRIVATE_KEY]";
+      cursor = headerEnd + footerMatch.index + footerMatch[0].length;
+      continue;
+    }
+
+    // Truncated block: consume armor headers and base64/key-like lines across raw
+    // or arbitrarily escaped newline delimiters until prose or the next BEGIN marker.
+    let pos = headerEnd;
+    let inBody = false;
+    while (pos < searchSliceEnd) {
+      const delimLen = matchPemNewlineDelimLength(input, pos, searchSliceEnd);
+      if (delimLen === 0) {
+        break;
+      }
+      const lineStart = pos + delimLen;
+      if (lineStart >= searchSliceEnd) {
+        pos = lineStart;
+        break;
+      }
+      const { lineEnd, nextLineStart } = findNextPemDelimEnd(input, lineStart, searchSliceEnd);
+      const boundedEnd = Math.min(lineEnd, searchSliceEnd);
+      const rawLine = input.slice(lineStart, boundedEnd);
+      const trimmedLine = rawLine.trim();
+
+      if (trimmedLine.length === 0) {
+        pos = Math.min(nextLineStart, searchSliceEnd);
+        continue;
+      }
+      if (!inBody && PEM_ARMOR_LINE_RE.test(trimmedLine)) {
+        pos = boundedEnd;
+        continue;
+      }
+      if (PEM_BODY_LINE_RE.test(trimmedLine)) {
+        inBody = true;
+        pos = boundedEnd;
+        continue;
+      }
+      const trailingKey = /^([A-Za-z0-9+/=_-]+)(?=\\*["']|[\s"'}\],;]|$)/.exec(rawLine);
+      if (trailingKey?.[1] && (inBody || rawLine === trimmedLine)) {
+        pos = lineStart + trailingKey[1].length;
+      }
+      break;
+    }
+
+    result += "[REDACTED_PRIVATE_KEY]";
+    cursor = pos;
+  }
+
+  return result;
 }

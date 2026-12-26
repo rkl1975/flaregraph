@@ -8,7 +8,9 @@ import type { TenantVectorizeClient } from "../vector/client";
 import {
   type ClusterGraphResult,
   executeClusterGraphStep,
+  executePruneReplacedCommunitiesStep,
   executeSummarizeCommunityBatchStep,
+  type PruneReplacedCommunitiesResult,
   type SummarizeCommunityBatchResult,
 } from "./build-communities-steps";
 
@@ -42,8 +44,7 @@ export async function runBuildCommunitiesPipeline(
 
   const clusterResult = await deps.step.do(
     "cluster-graph",
-    (): Promise<ClusterGraphResult> =>
-      executeClusterGraphStep(deps.db, deps.vectorize, params, nowFn),
+    (): Promise<ClusterGraphResult> => executeClusterGraphStep(deps.db, deps.vectorize, params),
   );
 
   if (clusterResult.communityUuids.length === 0) {
@@ -57,21 +58,34 @@ export async function runBuildCommunitiesPipeline(
   }
 
   let summarizedCount = 0;
-  const batches = chunkArray(clusterResult.communityUuids, COMMUNITY_SUMMARIZE_BATCH_SIZE);
+  const batches = chunkArray(clusterResult.clusters, COMMUNITY_SUMMARIZE_BATCH_SIZE);
 
   for (let batchIdx = 0; batchIdx < batches.length; batchIdx++) {
-    const batchUuids = batches[batchIdx] ?? [];
-    if (batchUuids.length === 0) {
+    const batchClusters = batches[batchIdx] ?? [];
+    if (batchClusters.length === 0) {
       continue;
     }
 
     const batchRes = await deps.step.do(
       `summarize-community-batch-${batchIdx}`,
       (): Promise<SummarizeCommunityBatchResult> =>
-        executeSummarizeCommunityBatchStep(deps, params, batchUuids, nowFn),
+        executeSummarizeCommunityBatchStep(deps, params, batchClusters, nowFn),
     );
 
     summarizedCount += batchRes.updatedCount;
+  }
+
+  if (clusterResult.previousCommunityUuids.length > 0) {
+    await deps.step.do(
+      "prune-replaced-communities",
+      (): Promise<PruneReplacedCommunitiesResult> =>
+        executePruneReplacedCommunitiesStep(
+          deps.db,
+          deps.vectorize,
+          params,
+          clusterResult.previousCommunityUuids,
+        ),
+    );
   }
 
   return {

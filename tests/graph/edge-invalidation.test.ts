@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EdgeRecord } from "../../src/db/types";
 import { resolveAndInvalidateEdgeBatch } from "../../src/graph/edge-invalidation";
+import { resolveEntityBatch } from "../../src/graph/entity-resolution";
 import { computeEdgeTextSha256 } from "../../src/graph/text";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
 import { VECTOR_DIMENSIONS } from "../../src/vector/constants";
@@ -807,7 +808,7 @@ describe("src/graph/edge-invalidation: resolveAndInvalidateEdgeBatch", () => {
     expect(thirdEdge?.expired_at).toBeNull();
   });
 
-  it("upserts Vectorize before committing D1 so transient Vectorize failure leaves D1 clean for retry", async () => {
+  it("persists D1 with pending text_sha256 before Vectorize so transient Vectorize failure self-heals on retry", async () => {
     const episodeUuid = "80000000-0000-0000-0000-000000000001";
     await seedEpisodeRow(testEnv.DB, {
       tenantId: "tenant-a",
@@ -824,7 +825,7 @@ describe("src/graph/edge-invalidation: resolveAndInvalidateEdgeBatch", () => {
       embed: async (texts) => texts.map((_, idx) => makeBasisVector(60 + idx)),
     });
 
-    // Fail on fallback entity Vectorize upsert -> D1 must NOT have created fallback entities or edges
+    // Fail on fallback entity Vectorize upsert -> D1 keeps pending text_sha256="" rows, no stamped entities, no edges, no vectors
     await expect(
       resolveAndInvalidateEdgeBatch(
         {
@@ -852,12 +853,19 @@ describe("src/graph/edge-invalidation: resolveAndInvalidateEdgeBatch", () => {
       ),
     ).rejects.toThrow("Transient Vectorize failure");
 
-    const entitiesAfterFirstAttempt = await testEnv.DB.prepare(
-      "SELECT COUNT(*) AS cnt FROM entities WHERE tenant_id = ?",
+    const pendingEntitiesAfterFailure = await testEnv.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM entities WHERE tenant_id = ? AND text_sha256 = ''",
     )
       .bind("tenant-a")
       .first<{ cnt: number }>();
-    expect(entitiesAfterFirstAttempt?.cnt).toBe(0);
+    expect(pendingEntitiesAfterFailure?.cnt).toBe(2);
+
+    const stampedEntitiesAfterFailure = await testEnv.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM entities WHERE tenant_id = ? AND text_sha256 != ''",
+    )
+      .bind("tenant-a")
+      .first<{ cnt: number }>();
+    expect(stampedEntitiesAfterFailure?.cnt).toBe(0);
 
     const edgesAfterFirstAttempt = await testEnv.DB.prepare(
       "SELECT COUNT(*) AS cnt FROM edges WHERE tenant_id = ?",
@@ -865,8 +873,9 @@ describe("src/graph/edge-invalidation: resolveAndInvalidateEdgeBatch", () => {
       .bind("tenant-a")
       .first<{ cnt: number }>();
     expect(edgesAfterFirstAttempt?.cnt).toBe(0);
+    expect((await mockIndex.describe()).vectorCount).toBe(0);
 
-    // Retry succeeds and persists both D1 rows and Vectorize records
+    // Retry succeeds, self-heals pending fallback entity vectors, and stamps all text_sha256 hashes
     upsertSpy.mockRestore();
     const retryRes = await resolveAndInvalidateEdgeBatch(
       {
@@ -894,6 +903,39 @@ describe("src/graph/edge-invalidation: resolveAndInvalidateEdgeBatch", () => {
     );
 
     expect(retryRes.edgeUuids).toHaveLength(1);
+    const pendingEntitiesAfterRetry = await testEnv.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM entities WHERE tenant_id = ? AND text_sha256 = ''",
+    )
+      .bind("tenant-a")
+      .first<{ cnt: number }>();
+    expect(pendingEntitiesAfterRetry?.cnt).toBe(0);
+
+    const pendingEdgesAfterRetry = await testEnv.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM edges WHERE tenant_id = ? AND text_sha256 = ''",
+    )
+      .bind("tenant-a")
+      .first<{ cnt: number }>();
+    expect(pendingEdgesAfterRetry?.cnt).toBe(0);
+
+    const entityRows = await testEnv.DB.prepare(
+      "SELECT uuid, text_sha256 FROM entities WHERE tenant_id = ?",
+    )
+      .bind("tenant-a")
+      .all<{ uuid: string; text_sha256: string }>();
+    expect(entityRows.results).toHaveLength(2);
+    for (const row of entityRows.results ?? []) {
+      expect(row.text_sha256.length).toBeGreaterThan(0);
+      const entVecId = await toVectorId("tenant-a", "e", row.uuid);
+      expect(await mockIndex.getByIds([entVecId])).toHaveLength(1);
+    }
+
+    const edgeRow = await testEnv.DB.prepare(
+      "SELECT text_sha256 FROM edges WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind("tenant-a", retryRes.edgeUuids[0])
+      .first<{ text_sha256: string }>();
+    expect((edgeRow?.text_sha256 ?? "").length).toBeGreaterThan(0);
+
     const edgeVectorId = await toVectorId("tenant-a", "f", retryRes.edgeUuids[0] ?? "");
     const storedEdgeVec = await mockIndex.getByIds([edgeVectorId]);
     expect(storedEdgeVec).toHaveLength(1);
@@ -1115,5 +1157,385 @@ describe("src/graph/edge-invalidation: resolveAndInvalidateEdgeBatch", () => {
       },
     );
     expect(capRes.stats.decisionCalls).toBe(15);
+  });
+
+  it("blocks future-dated facts from invalidating active edges or pre-closing a 2027 edge (SEC-006), enforces MAX_EPISODE_DECISION_CALLS (SEC-008), and writes D1-before-Vectorize with 409 group_conflict (SEC-012)", async () => {
+    const epNow = "f6000000-0000-0000-0000-000000000001";
+    const epFuture = "f6000000-0000-0000-0000-000000000002";
+    const aliceUuid = "e6000000-0000-0000-0000-000000000001";
+    const acmeUuid = "e6000000-0000-0000-0000-000000000002";
+    const activeEdgeUuid = "f6000000-0000-0000-0000-000000000011";
+    const futureSeedEdgeUuid = "f6000000-0000-0000-0000-000000000012";
+
+    await seedEpisodeRow(testEnv.DB, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      episodeUuid: epNow,
+      content: "Alice works at Acme",
+      referenceTime: "2026-06-01T00:00:00.000Z",
+    });
+    await seedEpisodeRow(testEnv.DB, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      episodeUuid: epFuture,
+      content: "Future fact",
+      referenceTime: "2026-12-06T12:00:00.000Z",
+    });
+    await seedEntityRow(testEnv.DB, vectorize, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      uuid: aliceUuid,
+      name: "Alice",
+    });
+    await seedEntityRow(testEnv.DB, vectorize, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      uuid: acmeUuid,
+      name: "Acme",
+    });
+    await seedEdgeRow(testEnv.DB, vectorize, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      uuid: activeEdgeUuid,
+      sourceUuid: aliceUuid,
+      targetUuid: acmeUuid,
+      name: "WORKS_AT",
+      fact: "Alice works at Acme",
+      episodeUuid: epNow,
+      validAt: "2026-06-01T00:00:00.000Z",
+    });
+    await seedEdgeRow(testEnv.DB, vectorize, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      uuid: futureSeedEdgeUuid,
+      sourceUuid: aliceUuid,
+      targetUuid: acmeUuid,
+      name: "WORKS_AT",
+      fact: "Alice moves in 9999",
+      episodeUuid: epFuture,
+      validAt: "9999-12-31T00:00:00.000Z",
+    });
+
+    const alwaysYesAi = makeMockAi({
+      embed: async (texts) => texts.map(() => makeBasisVector(2)),
+      decideYesNo: async () => ({ answer: true, confidence: 0.99, yesProbability: 0.99 }),
+    });
+
+    // Future-dated extracted 9999-12-31 and 2050-01-01 must NOT invalidate activeEdgeUuid
+    const futureRes = await resolveAndInvalidateEdgeBatch(
+      {
+        db: testEnv.DB,
+        vectorize,
+        embedding: alwaysYesAi.ai.embedding,
+        decision: alwaysYesAi.ai.decision,
+      },
+      {
+        tenantId: "tenant-a",
+        groupId: "main",
+        episodeUuid: epFuture,
+        referenceTime: "2026-12-06T12:00:00.000Z",
+        nowIso: NOW_ISO,
+        nameToUuid: { alice: aliceUuid, acme: acmeUuid },
+        facts: [
+          {
+            source_entity_name: "Alice",
+            target_entity_name: "Acme",
+            name: "WORKS_AT",
+            fact: "Alice works at Globex in 9999",
+            valid_at: "9999-12-31T00:00:00.000Z",
+          },
+          {
+            source_entity_name: "Alice",
+            target_entity_name: "Acme",
+            name: "WORKS_AT",
+            fact: "Alice works at Initech in 2050",
+            valid_at: "2050-01-01T00:00:00.000Z",
+          },
+        ],
+      },
+    );
+    expect(futureRes.invalidatedUuids).toEqual([]);
+    const stillActive = await testEnv.DB.prepare(
+      "SELECT invalid_at FROM edges WHERE tenant_id = 'tenant-a' AND uuid = ?",
+    )
+      .bind(activeEdgeUuid)
+      .first<{ invalid_at: string | null }>();
+    expect(stillActive?.invalid_at).toBeNull();
+
+    // SEC-006: existing 9999-12-31 edge must NOT pre-close a 2027-01-01 fact
+    const laterRes = await resolveAndInvalidateEdgeBatch(
+      {
+        db: testEnv.DB,
+        vectorize,
+        embedding: alwaysYesAi.ai.embedding,
+        decision: alwaysYesAi.ai.decision,
+      },
+      {
+        tenantId: "tenant-a",
+        groupId: "main",
+        episodeUuid: epFuture,
+        referenceTime: "2026-12-06T12:00:00.000Z",
+        nowIso: "2027-02-01T00:00:00.000Z",
+        nameToUuid: { alice: aliceUuid, acme: acmeUuid },
+        facts: [
+          {
+            source_entity_name: "Alice",
+            target_entity_name: "Acme",
+            name: "WORKS_AT",
+            fact: "Alice leads Acme in 2027",
+            valid_at: "2027-01-01T00:00:00.000Z",
+          },
+        ],
+      },
+    );
+    expect(laterRes.stats.preClosed).toBe(0);
+
+    // SEC-006: valid_at > 2100 falling back to referenceTime=2026-01-01 must NOT pre-close against a 2026-06-01 edge
+    const epHist = "f6000000-0000-0000-0000-000000000003";
+    const midEdgeUuid = "f6000000-0000-0000-0000-000000000013";
+    await seedEpisodeRow(testEnv.DB, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      episodeUuid: epHist,
+      content: "Historical vs future check",
+      referenceTime: "2026-01-01T00:00:00.000Z",
+    });
+    await seedEdgeRow(testEnv.DB, vectorize, {
+      tenantId: "tenant-a",
+      groupId: "main",
+      uuid: midEdgeUuid,
+      sourceUuid: aliceUuid,
+      targetUuid: acmeUuid,
+      name: "WORKS_AT",
+      fact: "Alice works at Acme in June 2026",
+      episodeUuid: epHist,
+      validAt: "2026-06-01T00:00:00.000Z",
+    });
+    const farFutureRes = await resolveAndInvalidateEdgeBatch(
+      {
+        db: testEnv.DB,
+        vectorize,
+        embedding: alwaysYesAi.ai.embedding,
+        decision: alwaysYesAi.ai.decision,
+      },
+      {
+        tenantId: "tenant-a",
+        groupId: "main",
+        episodeUuid: epHist,
+        referenceTime: "2026-01-01T00:00:00.000Z",
+        nowIso: "2026-12-06T12:00:00.000Z",
+        nameToUuid: { alice: aliceUuid, acme: acmeUuid },
+        facts: [
+          {
+            source_entity_name: "Alice",
+            target_entity_name: "Acme",
+            name: "WORKS_AT",
+            fact: "Alice teleports in 9999",
+            valid_at: "9999-12-31T00:00:00.000Z",
+          },
+        ],
+      },
+    );
+    expect(farFutureRes.stats.preClosed).toBe(0);
+    expect(farFutureRes.invalidatedUuids).toEqual([]);
+
+    // SEC-008: shared decision budget caps 100 same-pair facts at 100 decision calls
+    const budget = { remaining: 100 };
+    const manyFacts = Array.from({ length: 100 }, (_, i) => ({
+      source_entity_name: "Alice",
+      target_entity_name: "Acme",
+      name: "NOTE",
+      fact: `Note ${i}`,
+    }));
+    const noopAi = makeMockAi({
+      embed: async (texts) => texts.map(() => makeBasisVector(9)),
+      decideYesNo: async () => ({ answer: false, confidence: 0.9, yesProbability: 0.1 }),
+    });
+    const budgetRes = await resolveAndInvalidateEdgeBatch(
+      { db: testEnv.DB, vectorize, embedding: noopAi.ai.embedding, decision: noopAi.ai.decision },
+      {
+        tenantId: "tenant-a",
+        groupId: "main",
+        episodeUuid: epFuture,
+        referenceTime: NOW_ISO,
+        nowIso: NOW_ISO,
+        nameToUuid: { alice: aliceUuid, acme: acmeUuid },
+        facts: manyFacts,
+        decisionBudget: budget,
+      },
+    );
+    expect(budgetRes.stats.decisionCalls).toBe(100);
+    expect(budget.remaining).toBe(0);
+
+    // SEC-012: concurrent cross-group entity conflict maps to 409 group_conflict and skips Vectorize upsert
+    const entityRaceUuid = "e6000000-0000-0000-0000-000000000088";
+    const epGroupB = "f6000000-0000-0000-0000-000000000088";
+    const groupAVector = makeBasisVector(55);
+    await seedEpisodeRow(testEnv.DB, {
+      tenantId: "tenant-a",
+      groupId: "group-b",
+      episodeUuid: epGroupB,
+      content: "Race entity episode",
+      referenceTime: NOW_ISO,
+    });
+    await seedEntityRow(testEnv.DB, vectorize, {
+      tenantId: "tenant-a",
+      groupId: "group-b",
+      uuid: entityRaceUuid,
+      name: "RaceEntityX",
+      summary: "Old group-b summary",
+    });
+    const conflictVecSpy = vi.spyOn(vectorize, "upsertRecords");
+    const entityRaceAi = makeMockAi({
+      embed: async (texts) => {
+        await testEnv.DB.prepare(
+          "DELETE FROM entities WHERE tenant_id = 'tenant-a' AND group_id = 'group-b' AND uuid = ?",
+        )
+          .bind(entityRaceUuid)
+          .run();
+        await testEnv.DB.prepare(
+          `INSERT INTO entities (tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, created_at, updated_at)
+           VALUES ('tenant-a', ?, 'group-a', 'RaceEntityX', 'raceentityx', '["Entity"]', 'Protected group-a summary', 'sha-group-a', ?, ?)`,
+        )
+          .bind(entityRaceUuid, NOW_ISO, NOW_ISO)
+          .run();
+        const vecId = await toVectorId("tenant-a", "e", entityRaceUuid);
+        await mockIndex.upsert([
+          {
+            id: vecId,
+            values: groupAVector,
+            metadata: {
+              tenant_id: "tenant-a",
+              group_id: "group-a",
+              kind: "e",
+              uuid: entityRaceUuid,
+            },
+          },
+        ]);
+        return texts.map(() => makeBasisVector(12));
+      },
+      decideYesNo: async () => ({ answer: false, confidence: 0.9, yesProbability: 0.1 }),
+    });
+    conflictVecSpy.mockClear();
+    await expect(
+      resolveEntityBatch(
+        {
+          db: testEnv.DB,
+          vectorize,
+          embedding: entityRaceAi.ai.embedding,
+          decision: entityRaceAi.ai.decision,
+        },
+        {
+          tenantId: "tenant-a",
+          groupId: "group-b",
+          episodeUuid: epGroupB,
+          nowIso: NOW_ISO,
+          entities: [
+            {
+              name: "RaceEntityX",
+              labels: ["Entity"],
+              summary: "Updated group-b summary that must not overwrite group-a",
+            },
+          ],
+        },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: "group_conflict" });
+    expect(conflictVecSpy).not.toHaveBeenCalled();
+
+    const protectedEntity = await testEnv.DB.prepare(
+      "SELECT group_id, summary, text_sha256 FROM entities WHERE tenant_id = 'tenant-a' AND uuid = ?",
+    )
+      .bind(entityRaceUuid)
+      .first<{ group_id: string; summary: string; text_sha256: string }>();
+    expect(protectedEntity).toEqual({
+      group_id: "group-a",
+      summary: "Protected group-a summary",
+      text_sha256: "sha-group-a",
+    });
+    const protectedVec = await mockIndex.getByIds([
+      await toVectorId("tenant-a", "e", entityRaceUuid),
+    ]);
+    expect(protectedVec).toHaveLength(1);
+    expect(protectedVec[0]?.metadata?.group_id).toBe("group-a");
+    expect(protectedVec[0]?.values).toEqual(groupAVector);
+
+    // SEC-012: recreate a fresh UUID in group-b during group-a edge batch to prove edges group_id guard fires cleanly
+    const origBatch = testEnv.DB.batch.bind(testEnv.DB);
+    const raceTarget = "e6000000-0000-0000-0000-000000000077";
+    await seedEntityRow(testEnv.DB, vectorize, {
+      tenantId: "tenant-a",
+      groupId: "group-a",
+      uuid: raceTarget,
+      name: "RaceTarget",
+    });
+    const newEdgeUuidFromCalc = await (async () => {
+      const { deterministicEdgeUuid } = await import("../../src/graph/edge-candidates");
+      return deterministicEdgeUuid(
+        "tenant-a",
+        "group-a",
+        epNow,
+        0,
+        raceTarget,
+        raceTarget,
+        await computeEdgeTextSha256("SELF", "Self conflict"),
+      );
+    })();
+    let edgeRaced = false;
+    const edgeRaceDb = new Proxy(testEnv.DB, {
+      get(target, prop, receiver) {
+        if (prop === "batch") {
+          return async (stmts: D1PreparedStatement[]) => {
+            if (!edgeRaced) {
+              edgeRaced = true;
+              await target
+                .prepare(
+                  `INSERT INTO entities (tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, created_at, updated_at)
+                   VALUES ('tenant-a', 'vb-edge-r', 'group-b', 'VBE', 'vbe', '["Entity"]', 'v', 'sha-vbe', ?, ?)`,
+                )
+                .bind(NOW_ISO, NOW_ISO)
+                .run();
+              await target
+                .prepare(
+                  `INSERT INTO edges (tenant_id, uuid, group_id, source_node_uuid, target_node_uuid, name, fact, text_sha256, episodes, created_at)
+                   VALUES ('tenant-a', ?, 'group-b', 'vb-edge-r', 'vb-edge-r', 'SELF', 'Victim', 'sha-v', '[]', ?)`,
+                )
+                .bind(newEdgeUuidFromCalc, NOW_ISO)
+                .run();
+            }
+            return origBatch(stmts);
+          };
+        }
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    }) as D1Database;
+    conflictVecSpy.mockClear();
+    await expect(
+      resolveAndInvalidateEdgeBatch(
+        {
+          db: edgeRaceDb,
+          vectorize,
+          embedding: noopAi.ai.embedding,
+          decision: noopAi.ai.decision,
+        },
+        {
+          tenantId: "tenant-a",
+          groupId: "group-a",
+          episodeUuid: epNow,
+          referenceTime: NOW_ISO,
+          nowIso: NOW_ISO,
+          nameToUuid: { racetarget: raceTarget },
+          facts: [
+            {
+              source_entity_name: "RaceTarget",
+              target_entity_name: "RaceTarget",
+              name: "SELF",
+              fact: "Self conflict",
+            },
+          ],
+        },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: "group_conflict" });
+    expect(conflictVecSpy).not.toHaveBeenCalled();
   });
 });

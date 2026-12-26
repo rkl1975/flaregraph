@@ -23,6 +23,7 @@ const EXPECTED_TABLES = [
 
 const EXPECTED_INDEXES = [
   "idx_api_keys_tenant",
+  "idx_api_keys_tenant_creator",
   "idx_episodes_tenant_group_created",
   "idx_episodes_tenant_group_reftime",
   "idx_episodes_tenant_group_saga",
@@ -56,7 +57,7 @@ const EXPECTED_TRIGGERS = [
   "edges_au",
 ] as const;
 
-describe("migrations/0001..0004: D1 schema & FTS5 invariants", () => {
+describe("migrations/0001..0005: D1 schema & FTS5 invariants", () => {
   beforeAll(async () => {
     expect(testEnv.TEST_MIGRATIONS).toBeDefined();
     expect(testEnv.TEST_MIGRATIONS?.length).toBeGreaterThan(0);
@@ -65,7 +66,7 @@ describe("migrations/0001..0004: D1 schema & FTS5 invariants", () => {
 
   it("loads D1 migrations cleanly without datetime('now'), INSERT OR REPLACE, or WITHOUT ROWID", () => {
     const migrations = testEnv.TEST_MIGRATIONS ?? [];
-    expect(migrations.length).toBeGreaterThanOrEqual(4);
+    expect(migrations.length).toBeGreaterThanOrEqual(5);
 
     for (const migration of migrations) {
       const sql = migration.queries.join("\n");

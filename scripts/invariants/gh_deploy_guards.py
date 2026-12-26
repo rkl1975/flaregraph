@@ -6,6 +6,31 @@ from pathlib import Path
 import re
 
 
+def decode_yaml_dq_escapes(text: str) -> str:
+    """Decode YAML double-quoted unicode/hex escapes (e.g. \\u0075 -> u) so obfuscated keys cannot bypass checks."""
+    def _repl_dq(match: re.Match[str]) -> str:
+        inner = match.group(1)
+
+        def _repl_esc(esc: re.Match[str]) -> str:
+            code = esc.group(1)
+            if code.startswith("U"):
+                return chr(int(code[1:], 16))
+            if code.startswith("u"):
+                return chr(int(code[1:], 16))
+            if code.startswith("x"):
+                return chr(int(code[1:], 16))
+            return esc.group(0)
+
+        decoded = re.sub(
+            r"\\(U[0-9a-fA-F]{8}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2})",
+            _repl_esc,
+            inner,
+        )
+        return f'"{decoded}"'
+
+    return re.sub(r'"((?:\\.|[^"\\])*)"', _repl_dq, text)
+
+
 def strip_yaml_inline_comment(line: str) -> str:
     in_single = False
     in_double = False
@@ -84,6 +109,7 @@ def check_deploy_workflow_guards(rel: Path, content: str) -> list[str]:
 
     in_on = False
     in_on_flow = False
+    on_flow_depth = 0
     in_workflow_run = False
     wf_run_indent = -1
     wf_run_list_key: str | None = None
@@ -133,7 +159,7 @@ def check_deploy_workflow_guards(rel: Path, content: str) -> list[str]:
         idx += 1
         if not raw.strip() or raw.lstrip().startswith("#"):
             continue
-        clean = strip_yaml_inline_comment(raw)
+        clean = decode_yaml_dq_escapes(strip_yaml_inline_comment(raw))
         stripped = clean.strip()
         if not stripped:
             continue
@@ -141,8 +167,15 @@ def check_deploy_workflow_guards(rel: Path, content: str) -> list[str]:
 
         if in_on_flow:
             _check_on_tokens(stripped, idx)
-            if "]" in stripped:
+            on_flow_depth += (
+                stripped.count("[")
+                + stripped.count("{")
+                - stripped.count("]")
+                - stripped.count("}")
+            )
+            if on_flow_depth <= 0:
                 in_on_flow = False
+                on_flow_depth = 0
                 in_on = False
             continue
 
@@ -150,14 +183,22 @@ def check_deploy_workflow_guards(rel: Path, content: str) -> list[str]:
             m_on = re.match(r"""^['"]?on['"]?\s*:(.*)$""", stripped)
             in_on = bool(m_on)
             in_on_flow = False
+            on_flow_depth = 0
             on_indent = indent if in_on else -1
             on_child_indent = None
             if m_on:
                 inline_val = m_on.group(1).strip()
                 if inline_val:
                     _check_on_tokens(inline_val, idx)
-                    if "[" in inline_val and "]" not in inline_val:
+                    delta = (
+                        inline_val.count("[")
+                        + inline_val.count("{")
+                        - inline_val.count("]")
+                        - inline_val.count("}")
+                    )
+                    if delta > 0:
                         in_on_flow = True
+                        on_flow_depth = delta
             in_jobs = bool(re.match(r"""^['"]?jobs['"]?\s*:""", stripped))
             jobs_child_indent = None
             current_job = None
@@ -168,6 +209,18 @@ def check_deploy_workflow_guards(rel: Path, content: str) -> list[str]:
         if in_on and indent > on_indent:
             if on_child_indent is None:
                 on_child_indent = indent
+                if stripped.startswith("{") or stripped.startswith("["):
+                    _check_on_tokens(stripped, idx)
+                    delta = (
+                        stripped.count("[")
+                        + stripped.count("{")
+                        - stripped.count("]")
+                        - stripped.count("}")
+                    )
+                    if delta > 0:
+                        in_on_flow = True
+                        on_flow_depth = delta
+                    continue
             if indent == on_child_indent:
                 in_workflow_run = False
                 wf_run_list_key = None
@@ -301,11 +354,40 @@ def check_deploy_workflow_guards(rel: Path, content: str) -> list[str]:
                         continue
                     and_terms = [_unwrap_parens(t) for t in _split_top_level_op(b_clean, "&&")]
                     if any(dispatch_re.match(t) for t in and_terms):
+                        def _restricts_github_ref(expr: str) -> bool:
+                            e = _unwrap_parens(expr)
+                            if re.match(
+                                r"^github\.ref\s*==\s*['\"]refs/heads/(?:main|staging)['\"]$",
+                                e,
+                            ):
+                                return True
+                            or_parts = _split_top_level_op(e, "||")
+                            if len(or_parts) > 1:
+                                return all(_restricts_github_ref(p) for p in or_parts)
+                            and_parts = _split_top_level_op(e, "&&")
+                            if len(and_parts) > 1:
+                                return any(_restricts_github_ref(p) for p in and_parts)
+                            return False
+
+                        if not _restricts_github_ref(b_clean):
+                            errors.append(
+                                f"[deploy-guard] jobs.{job_name}.if workflow_dispatch branch in {rel} must restrict github.ref as a top-level AND term"
+                            )
                         continue
                     for label, pattern in required_guards:
                         if not any(pattern.match(t) for t in and_terms):
                             errors.append(
                                 f"[deploy-guard] jobs.{job_name}.if in {rel} missing required workflow_run guard: {label}"
                             )
+
+    uncommented_lines = [
+        strip_yaml_inline_comment(line)
+        for line in content.splitlines()
+        if not line.lstrip().startswith("#")
+    ]
+    if not any(re.search(r"gh\s+api[^\n]*git/ref/heads/", line) for line in uncommented_lines):
+        errors.append(
+            f"[deploy-guard] {rel} missing required gh api branch freshness check (git/ref/heads/)"
+        )
 
     return errors

@@ -185,8 +185,13 @@ export function normalizeCamelAliases(
   const raw = input as Record<string, unknown>;
   const normalized: Record<string, unknown> = { ...raw };
   for (const [camelKey, snakeKey] of Object.entries(aliases)) {
-    if (normalized[snakeKey] === undefined && raw[camelKey] !== undefined) {
-      normalized[snakeKey] = raw[camelKey];
+    if (raw[camelKey] !== undefined) {
+      if (normalized[snakeKey] === undefined) {
+        normalized[snakeKey] = raw[camelKey];
+      }
+      if (camelKey !== snakeKey) {
+        delete normalized[camelKey];
+      }
     }
   }
   return normalized;

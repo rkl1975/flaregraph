@@ -22,12 +22,20 @@ export async function computeEdgeTextSha256(name: string, fact: string): Promise
   return sha256Hex(`${name}\n${fact}`);
 }
 
+export const MAX_ENTITY_LABELS = 20;
+export const MAX_ENTITY_LABEL_CHARS = 64;
+export const MAX_ATTRIBUTES_KEYS = 50;
+export const MAX_ATTRIBUTE_STRING_CHARS = 1024;
+
 function cleanLabels(labels: readonly string[] | undefined): string[] {
   const cleaned: string[] = [];
   for (const label of labels ?? []) {
-    const trimmed = label.trim();
+    const trimmed = label.trim().slice(0, MAX_ENTITY_LABEL_CHARS);
     if (trimmed.length > 0 && !cleaned.includes(trimmed)) {
       cleaned.push(trimmed);
+      if (cleaned.length >= MAX_ENTITY_LABELS) {
+        break;
+      }
     }
   }
   return cleaned.length > 0 ? cleaned : ["Entity"];
@@ -59,6 +67,13 @@ export function parseAttributesJson(raw: string | null): Record<string, JsonScal
   }
 }
 
+function boundAttributeValue(value: JsonScalar): JsonScalar {
+  if (typeof value === "string" && value.length > MAX_ATTRIBUTE_STRING_CHARS) {
+    return value.slice(0, MAX_ATTRIBUTE_STRING_CHARS);
+  }
+  return value;
+}
+
 export function mergeAttributes(
   existing: Record<string, JsonScalar> | null,
   incoming: Record<string, JsonScalar> | null | undefined,
@@ -66,10 +81,20 @@ export function mergeAttributes(
   if (!existing && !incoming) {
     return null;
   }
-  return {
-    ...(existing ?? {}),
-    ...(incoming ?? {}),
-  };
+  const merged: Record<string, JsonScalar> = {};
+  for (const source of [existing, incoming]) {
+    if (!source) {
+      continue;
+    }
+    for (const [rawKey, value] of Object.entries(source)) {
+      const key = rawKey.slice(0, 64);
+      if (!Object.hasOwn(merged, key) && Object.keys(merged).length >= MAX_ATTRIBUTES_KEYS) {
+        continue;
+      }
+      merged[key] = boundAttributeValue(value);
+    }
+  }
+  return Object.keys(merged).length > 0 ? merged : null;
 }
 
 export function arraysEqual(a: readonly string[], b: readonly string[]): boolean {

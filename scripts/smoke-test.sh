@@ -23,6 +23,7 @@ Options:
   --api-key <key>      Least-privilege fg_ read API key (or set API_KEY env var)
   --tenant-id <id>     Optional tenant_id query parameter for /v1/status (or set TENANT_ID env var)
   --max-dlq <n>        Fail check 3 if counts.dlq_pending exceeds <n> (or set MAX_DLQ env var)
+  --require-access     Verify GET /v1/status without Access headers is rejected (401/403/302)
   -h, --help           Show this help message
 
 Optional Cloudflare Access environment variables:
@@ -35,6 +36,7 @@ WORKER_URL="${WORKER_URL:-}"
 API_KEY="${API_KEY:-}"
 TENANT_ID="${TENANT_ID:-}"
 MAX_DLQ="${MAX_DLQ:-}"
+REQUIRE_ACCESS=0
 CF_ACCESS_CLIENT_ID="${SMOKE_CF_ACCESS_CLIENT_ID:-${CF_ACCESS_CLIENT_ID:-}}"
 CF_ACCESS_CLIENT_SECRET="${SMOKE_CF_ACCESS_CLIENT_SECRET:-${CF_ACCESS_CLIENT_SECRET:-}}"
 
@@ -93,6 +95,10 @@ while [[ $# -gt 0 ]]; do
       MAX_DLQ="${1#*=}"
       shift
       ;;
+    --require-access)
+      REQUIRE_ACCESS=1
+      shift
+      ;;
     --)
       shift
       while [[ $# -gt 0 ]]; do
@@ -141,6 +147,10 @@ if [[ -n "$MAX_DLQ" ]] && [[ ! "$MAX_DLQ" =~ ^(0|[1-9][0-9]*)$ ]]; then
 fi
 
 validate_cf_access_pair "$CF_ACCESS_CLIENT_ID" "$CF_ACCESS_CLIENT_SECRET" || exit $?
+if [[ "$REQUIRE_ACCESS" -eq 1 ]] && { [[ -z "$CF_ACCESS_CLIENT_ID" ]] || [[ -z "$CF_ACCESS_CLIENT_SECRET" ]]; }; then
+  echo "ERROR: --require-access requires SMOKE_CF_ACCESS_CLIENT_ID and SMOKE_CF_ACCESS_CLIENT_SECRET." >&2
+  exit 2
+fi
 
 if ! command -v curl >/dev/null 2>&1; then
   echo "ERROR: curl is required but was not found in PATH." >&2
@@ -181,6 +191,9 @@ fi
 
 failures=0
 total_checks=6
+if [[ "$REQUIRE_ACCESS" -eq 1 ]]; then
+  total_checks=7
+fi
 
 echo "Running smoke tests against ${WORKER_URL}..."
 
@@ -306,6 +319,23 @@ if mcp_post_code="$(curl -sS --max-time 15 -X POST -o "$mcp_post_body" -w "%{htt
 else
   echo "FAIL [6/${total_checks}]: Authenticated POST /mcp tools/list request failed" >&2
   failures=$((failures + 1))
+fi
+
+if [[ "$REQUIRE_ACCESS" -eq 1 ]]; then
+  # 7. Access enforcement check: valid API key without Access headers must NOT return HTTP 200
+  no_access_body="${TMP_DIR}/no_access_status.body"
+  no_access_code=""
+  if no_access_code="$(curl -sS --max-time 15 -o "$no_access_body" -w "%{http_code}" -H "Accept: application/json" -K "$AUTH_CONFIG" "${WORKER_URL}${STATUS_PATH}")"; then
+    if [[ "$no_access_code" == "401" || "$no_access_code" == "403" || "$no_access_code" == "302" ]]; then
+      echo "PASS [7/${total_checks}]: GET ${STATUS_PATH} without Access headers was rejected (HTTP ${no_access_code})"
+    else
+      echo "FAIL [7/${total_checks}]: GET ${STATUS_PATH} without Access headers expected HTTP 401/403/302, got HTTP ${no_access_code}" >&2
+      failures=$((failures + 1))
+    fi
+  else
+    echo "FAIL [7/${total_checks}]: GET ${STATUS_PATH} without Access headers request failed" >&2
+    failures=$((failures + 1))
+  fi
 fi
 
 if [[ $failures -gt 0 ]]; then

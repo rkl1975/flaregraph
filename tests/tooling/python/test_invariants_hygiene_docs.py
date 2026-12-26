@@ -171,5 +171,61 @@ class HygieneAndDocsInvariantTests(DiffBaseTestCase):
             self.assertTrue(any("[no-em-dash]" in e and "does not exist" in e for e in errs), errs)
 
 
+    def test_check_lockfile_allow_scripts_catches_unpinned_and_nested_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            scaffold_minimal_repo(root)
+            (root / "package.json").write_text(
+                json.dumps({"allowScripts": {"esbuild@0.28.2": True}}),
+                encoding="utf-8",
+            )
+            (root / "package-lock.json").write_text(
+                json.dumps(
+                    {
+                        "packages": {
+                            "": {"name": "flaregraph"},
+                            "node_modules/esbuild": {"version": "0.28.2", "hasInstallScript": True},
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(LINT.check_lockfile_allow_scripts(root), [])
+
+            # Nested version mismatch fails
+            (root / "package-lock.json").write_text(
+                json.dumps(
+                    {
+                        "packages": {
+                            "": {"name": "flaregraph"},
+                            "node_modules/esbuild": {"version": "0.28.2", "hasInstallScript": True},
+                            "node_modules/vite/node_modules/esbuild": {
+                                "version": "0.28.9",
+                                "hasInstallScript": True,
+                            },
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            errs = LINT.check_lockfile_allow_scripts(root)
+            self.assertTrue(any("vite/node_modules/esbuild" in e for e in errs), errs)
+
+            # Unpinned top-level install script fails
+            (root / "package-lock.json").write_text(
+                json.dumps(
+                    {
+                        "packages": {
+                            "": {"name": "flaregraph"},
+                            "node_modules/evil-pkg": {"version": "1.0.0", "hasInstallScript": True},
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            errs2 = LINT.check_lockfile_allow_scripts(root)
+            self.assertTrue(any("evil-pkg@1.0.0" in e for e in errs2), errs2)
+
+
 if __name__ == "__main__":
     unittest.main()

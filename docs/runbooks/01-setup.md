@@ -199,7 +199,7 @@ npm run deploy:local
 npx wrangler d1 create flaregraph-db-staging -c wrangler.local.jsonc
 ```
 
-If staging uses a custom domain with Cloudflare Access, add a custom route under `env.staging.routes` and set `env.staging.workers_dev` to `false` in `wrangler.local.jsonc`.
+If staging uses a custom domain with Cloudflare Access, add a custom route under `env.staging.routes` and set `env.staging.workers_dev` to `false` in `wrangler.local.jsonc`. Because Wrangler inherits top-level `route`/`routes` into environments that omit them, always declare explicit `env.staging.routes` (including `[]` if using `workers.dev`) whenever top-level routes are configured so staging never takes over production routes.
 
 2. Create the staging 768-dim cosine Vectorize index and metadata indexes:
 
@@ -436,13 +436,13 @@ Configure the following **exclusively inside each GitHub Environment** (**Settin
 | `SMOKE_TEST_API_KEY` | Active in `deploy.yml` | Dedicated least-privilege `fg_` `read` key (`scopes: ["read"]`, `allowed_group_ids: ["smoke"]`) minted in Pass 3 step 3.1. Never use `BOOTSTRAP_ADMIN_TOKEN`. Note: a `["smoke"]`-scoped key only reports `dlq_pending` for `"smoke"`; use a dedicated read-only key with `allowed_group_ids: null` for tenant-wide DLQ backlog monitoring. |
 | `SMOKE_CF_ACCESS_CLIENT_ID` | Active in `deploy.yml` | Cloudflare Access Service Token client ID for post-deploy probes (when Access is enabled for that environment). |
 | `SMOKE_CF_ACCESS_CLIENT_SECRET` | Active in `deploy.yml` | Cloudflare Access Service Token client secret for post-deploy probes. |
+| `WORKER_URL` | Active in `deploy.yml` | Required post-deploy smoke/health probe base URL (`https://...`; stored as a secret to prevent cleartext exposure in public workflow logs; deploy fails closed if unset). |
 
 **Environment-scoped Variables:**
 
 | Variable Name | Example / Value | Status | Purpose |
 | :--- | :--- | :--- | :--- |
-| `vars.WORKER_URL` | `https://flaregraph.yourdomain.com` (prod) / `https://flaregraph-staging.yourdomain.com` (staging) | Active in `deploy.yml` | Required post-deploy smoke/health probe base URL (`https://...`; deploy fails closed if unset). |
-| `vars.SMOKE_ACCESS_REQUIRED` | `"true"` or `"false"` | Active in `deploy.yml` | Signals whether the post-deploy smoke probe must enforce Cloudflare Access headers (`SMOKE_CF_ACCESS_CLIENT_ID` / `SMOKE_CF_ACCESS_CLIENT_SECRET`) and fail closed if missing. |
+| `vars.SMOKE_ACCESS_REQUIRED` | `"true"` or `"false"` | Active in `deploy.yml` | Signals whether the post-deploy smoke probe must enforce Cloudflare Access headers (`SMOKE_CF_ACCESS_CLIENT_ID` / `SMOKE_CF_ACCESS_CLIENT_SECRET`), verify unauthenticated Access-less requests are rejected, and fail closed if missing. |
 
 ### 3. GitHub Environment Branch Protection & Reviewers
 

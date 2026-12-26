@@ -14,8 +14,16 @@ describe("src/search/fts: sanitizeFtsQuery", () => {
     expect(sanitizeFtsQuery('foo* ^bar (baz) -qux +quux "unclosed')).toBe(
       '"foo" OR "bar" OR "baz" OR "qux" OR "quux" OR "unclosed"',
     );
-    expect(sanitizeFtsQuery("___ ___alpha_1___")).toBe('"___alpha_1___"');
-    expect(sanitizeFtsQuery("Café naïve_42")).toBe('"Café" OR "naïve_42"');
+    expect(sanitizeFtsQuery("___ ___alpha_1___")).toBe('"alpha" OR "1"');
+    expect(sanitizeFtsQuery("Café naïve_42")).toBe('"Café" OR "naïve" OR "42"');
+  });
+
+  it("splits underscore-joined tokens, caps token length at 64 chars, and blocks FTS5 DoS bypass (SEC-001)", () => {
+    expect(sanitizeFtsQuery("project_".repeat(8000))).toBe('"project"');
+    const underscoreChain = Array.from({ length: 30 }, (_, idx) => `w${idx}`).join("_");
+    expect(sanitizeFtsQuery(underscoreChain).split(" OR ")).toHaveLength(16);
+    const longToken = "a".repeat(200);
+    expect(sanitizeFtsQuery(longToken)).toBe(`"${"a".repeat(64)}"`);
   });
 
   it("deduplicates tokens and truncates to at most 16 tokens", () => {

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from fnmatch import fnmatchcase
 from pathlib import Path
+import re
 from typing import Any
 
 from .common import parse_wrangler_jsonc
@@ -20,6 +22,55 @@ from .wrangler_common import (
 def _format_local_error(detail: str) -> str:
     """Format a wrangler.local.jsonc finding using only key paths and static descriptions."""
     return f"[wrangler-local-parity] {detail}"
+
+
+def _extract_route_patterns(cfg: dict[str, Any]) -> list[str]:
+    patterns: list[str] = []
+    single = cfg.get("route")
+    if isinstance(single, str) and single.strip():
+        patterns.append(single.strip())
+    elif isinstance(single, dict):
+        pat = single.get("pattern")
+        if isinstance(pat, str) and pat.strip():
+            patterns.append(pat.strip())
+    multi = cfg.get("routes")
+    if isinstance(multi, list):
+        for entry in multi:
+            if isinstance(entry, str) and entry.strip():
+                patterns.append(entry.strip())
+            elif isinstance(entry, dict):
+                pat = entry.get("pattern")
+                if isinstance(pat, str) and pat.strip():
+                    patterns.append(pat.strip())
+    return patterns
+
+
+def _normalize_route_pattern(raw: str) -> str:
+    s = re.sub(r"^https?://", "", raw.strip().lower()).rstrip("/")
+    return re.sub(r"^([^/:]+):(?:443|80)(?=/|$)", r"\1", s)
+
+
+def _routes_overlap(pat_a: str, pat_b: str) -> bool:
+    a = _normalize_route_pattern(pat_a)
+    b = _normalize_route_pattern(pat_b)
+    if not a or not b:
+        return False
+    if a == b or fnmatchcase(a, b) or fnmatchcase(b, a):
+        return True
+    # Treat bare custom domain host (e.g. api.example.com) as overlapping same-host path patterns.
+    if "/" not in a and "*" not in a and b.startswith(f"{a}/"):
+        return True
+    if "/" not in b and "*" not in b and a.startswith(f"{b}/"):
+        return True
+    if a.endswith("*"):
+        prefix = a[:-1].rstrip("/")
+        if prefix and (b == prefix or b.startswith(f"{prefix}/")):
+            return True
+    if b.endswith("*"):
+        prefix = b[:-1].rstrip("/")
+        if prefix and (a == prefix or a.startswith(f"{prefix}/")):
+            return True
+    return False
 
 
 def _check_local_vars_parity(
@@ -253,6 +304,44 @@ def check_wrangler_local_parity(root: Path, base_cfg: dict[str, Any]) -> list[st
         if not isinstance(local_staging, dict):
             errors.append(_format_local_error("Missing env.staging in wrangler.local.jsonc"))
             return errors
+
+        # Enforce distinct staging Worker name so staging never overwrites production (SEC-009).
+        top_name = str(local_cfg.get("name", "")).strip()
+        stg_name = str(local_staging.get("name", "")).strip()
+        if top_name and stg_name != f"{top_name}-staging":
+            errors.append(
+                _format_local_error(
+                    f"wrangler.local.jsonc env.staging.name must be '{top_name}-staging'"
+                )
+            )
+
+        # Prevent Wrangler route/routes inheritance and route overlap between prod and staging (SEC-009).
+        top_routes = _extract_route_patterns(local_cfg)
+        if top_routes:
+            raw_stg_routes = local_staging.get("routes")
+            raw_stg_route = local_staging.get("route")
+            has_explicit_stg_routes = isinstance(raw_stg_routes, list) or (
+                isinstance(raw_stg_route, str) and bool(raw_stg_route.strip())
+            ) or (
+                isinstance(raw_stg_route, dict)
+                and isinstance(raw_stg_route.get("pattern"), str)
+                and bool(raw_stg_route["pattern"].strip())
+            )
+            if not has_explicit_stg_routes:
+                errors.append(
+                    _format_local_error(
+                        "wrangler.local.jsonc env.staging must explicitly set 'routes' (list, may be []) "
+                        "or a non-empty 'route' when top-level defines route/routes to prevent route inheritance"
+                    )
+                )
+            else:
+                stg_routes = _extract_route_patterns(local_staging)
+                if any(_routes_overlap(tr, sr) for tr in top_routes for sr in stg_routes):
+                    errors.append(
+                        _format_local_error(
+                            "wrangler.local.jsonc env.staging route/routes must not overlap top-level production routes"
+                        )
+                    )
 
         if isinstance(base_staging, dict):
             _, stg_extra = diff_key_sets(

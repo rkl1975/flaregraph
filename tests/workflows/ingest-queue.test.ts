@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { revokeApiKey } from "../../src/db/api-keys";
+import { sha256Hex } from "../../src/lib/crypto";
 import { addMemoryService } from "../../src/services/episodes";
 import { resolveServiceDeps } from "../../src/services/runtime";
 import type { AppEnv } from "../../src/types/env";
@@ -8,6 +9,7 @@ import type { AddEpisodeParams } from "../../src/types/workflows";
 import {
   CLOUDFLARE_QUEUE_MESSAGE_MAX_BYTES,
   deriveIngestWorkflowId,
+  handleIngestDlqBatch,
   handleIngestQueueBatch,
   QUEUE_MESSAGE_METADATA_RESERVE_BYTES,
   serializedQueueMessageBytes,
@@ -220,13 +222,25 @@ describe("src/workflows/ingest-queue: batch dispatch, chunking, oversized fallba
     expect(strictQueuedMessages[0]?.content).toBe("Small safe body");
     expect(addEpisode.calls).toHaveLength(1);
     expect(addEpisode.calls[0]?.params?.content).toBe(controlCharacterContent);
-    expect(addEpisode.calls[0]?.id).toBe(await deriveIngestWorkflowId("t-queue", oversizedUuid));
+    expect(addEpisode.calls[0]?.id).toBe(
+      await deriveIngestWorkflowId(
+        "t-queue",
+        "personal",
+        oversizedUuid,
+        await sha256Hex(controlCharacterContent),
+      ),
+    );
   });
 
   it("direct-dispatches oversized addMemoryService calls with deterministic id and handles duplicate create idempotently", async () => {
     const oversizedUuid = "ep-single-oversized-1";
-    const expectedWorkflowId = await deriveIngestWorkflowId("t-queue", oversizedUuid);
     const controlCharacterContent = "\u0000".repeat(24_000);
+    const expectedWorkflowId = await deriveIngestWorkflowId(
+      "t-queue",
+      "personal",
+      oversizedUuid,
+      await sha256Hex(controlCharacterContent),
+    );
     const directCalls: Array<{ id?: string; params?: AddEpisodeParams }> = [];
     let shouldThrowDuplicate = false;
 
@@ -371,7 +385,9 @@ describe("src/workflows/ingest-queue: batch dispatch, chunking, oversized fallba
     expect(sentToQueue[0]?.episodeUuid).toBe(atUuid);
     expect(addEpisode.calls).toHaveLength(1);
     expect(addEpisode.calls[0]?.params?.episodeUuid).toBe(overUuid);
-    expect(addEpisode.calls[0]?.id).toBe(await deriveIngestWorkflowId("t-queue", overUuid));
+    expect(addEpisode.calls[0]?.id).toBe(
+      await deriveIngestWorkflowId("t-queue", "personal", overUuid, await sha256Hex(overBody)),
+    );
   });
 
   it("fails with 503 before calling sendBatch when a mixed batch needs direct dispatch without ADD_EPISODE_WORKFLOW", async () => {
@@ -561,7 +577,15 @@ describe("src/workflows/ingest-queue: batch dispatch, chunking, oversized fallba
 
     // 2. Prior instance "errored" starts a fresh workflow ID
     const epErroredId = "ep-recover-errored";
-    statusMap.set(await deriveIngestWorkflowId("t-queue", epErroredId), "errored");
+    statusMap.set(
+      await deriveIngestWorkflowId(
+        "t-queue",
+        "personal",
+        epErroredId,
+        await sha256Hex("Retry body"),
+      ),
+      "errored",
+    );
     const resErrored = await addMemoryService(depsRecover, auth, {
       uuid: epErroredId,
       group_id: "personal",
@@ -573,7 +597,12 @@ describe("src/workflows/ingest-queue: batch dispatch, chunking, oversized fallba
 
     // 3. Prior instance "running" with no conflict stays idempotent
     const epRunningId = "ep-still-running";
-    const runningWfId = await deriveIngestWorkflowId("t-queue", epRunningId);
+    const runningWfId = await deriveIngestWorkflowId(
+      "t-queue",
+      "personal",
+      epRunningId,
+      await sha256Hex("Still running"),
+    );
     statusMap.set(runningWfId, "running");
     const resRunning = await addMemoryService(depsRecover, auth, {
       uuid: epRunningId,
@@ -583,6 +612,83 @@ describe("src/workflows/ingest-queue: batch dispatch, chunking, oversized fallba
     });
     expect(resRunning.workflow_id).toBe(runningWfId);
     expect(wfRecover.calls).toHaveLength(2);
+
+    // 3b. With instance A running and no D1 row, group B or conflicting content is NOT deduplicated (SEC-016)
+    const resGroupB = await addMemoryService(depsRecover, auth, {
+      uuid: epRunningId,
+      group_id: "work",
+      name: "In flight group B",
+      episode_body: "Still running",
+    });
+    expect(resGroupB.workflow_id).not.toBe(runningWfId);
+    expect(wfRecover.calls).toHaveLength(3);
+
+    const resDiffContent = await addMemoryService(depsRecover, auth, {
+      uuid: epRunningId,
+      group_id: "personal",
+      name: "In flight conflict",
+      episode_body: "Different content",
+    });
+    expect(resDiffContent.workflow_id).not.toBe(runningWfId);
+    expect(wfRecover.calls).toHaveLength(4);
+
+    // 3c. DLQ consumer writes redacted rows to D1 ingestion_dlq and retries when D1 is down (SEC-029)
+    const dlqAcked: string[] = [];
+    const dlqRetried: string[] = [];
+    const dlqSummary = await handleIngestDlqBatch(
+      {
+        queue: "flaregraph-ingest-dlq",
+        messages: [
+          {
+            id: "dlq-msg-1",
+            attempts: 1,
+            body: {
+              tenantId: "t-queue",
+              groupId: "personal",
+              episodeUuid: "ep-dlq-1",
+              content: `token=fg_${"a".repeat(16)}_${"b".repeat(24)}`,
+            },
+            ack() {
+              dlqAcked.push("dlq-msg-1");
+            },
+            retry() {
+              dlqRetried.push("dlq-msg-1");
+            },
+          },
+        ],
+      } as unknown as MessageBatch<unknown>,
+      testEnv(),
+    );
+    expect(dlqSummary).toEqual({ total: 1, acked: 1, deduplicated: 0, rejected: 0, retried: 0 });
+    expect(dlqAcked).toEqual(["dlq-msg-1"]);
+    const storedDlq = await baseEnv.DB.prepare(
+      "SELECT step_name, payload FROM ingestion_dlq WHERE tenant_id = ? AND episode_uuid = ?",
+    )
+      .bind("t-queue", "ep-dlq-1")
+      .first<{ step_name: string; payload: string }>();
+    expect(storedDlq?.step_name).toBe("queue-dlq");
+    expect(storedDlq?.payload).not.toContain(`fg_${"a".repeat(16)}_${"b".repeat(24)}`);
+
+    const dlqDownRetried: string[] = [];
+    const dlqDownSummary = await handleIngestDlqBatch(
+      {
+        queue: "flaregraph-ingest-dlq",
+        messages: [
+          {
+            id: "dlq-msg-2",
+            attempts: 1,
+            body: { tenantId: "t-queue", groupId: "personal", episodeUuid: "ep-dlq-2" },
+            ack() {},
+            retry() {
+              dlqDownRetried.push("dlq-msg-2");
+            },
+          },
+        ],
+      } as unknown as MessageBatch<unknown>,
+      { ...testEnv(), DB: undefined as unknown as D1Database },
+    );
+    expect(dlqDownSummary.retried).toBe(1);
+    expect(dlqDownRetried).toEqual(["dlq-msg-2"]);
 
     // 4. Duplicate workflow ID in handleIngestQueueBatch with conflicting D1 content acks+rejects
     const epConflictId = "ep-queue-conflict";

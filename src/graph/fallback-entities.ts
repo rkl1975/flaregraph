@@ -1,5 +1,6 @@
 import type { EmbeddingProvider } from "../ai/embeddings";
 import { AuthError } from "../auth/types";
+import { ServiceError } from "../services/errors";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
 import {
   createEntityUpsertStatement,
@@ -56,6 +57,12 @@ export async function resolveMissingFactEntities(
     missingNorms,
   );
 
+  let createdCount = 0;
+  let embeddingsComputed = 0;
+  const vectorsToUpsert: VectorUpsertRecord[] = [];
+  const pendingHashStamps: Array<{ uuid: string; textSha256: string }> = [];
+  const pendingExistingRows: Array<{ uuid: string; name: string; summary: string }> = [];
+
   for (const [norm, row] of existingByNorm.entries()) {
     if (!getOwnString(resolvedNameToUuid, norm)) {
       setOwnString(resolvedNameToUuid, norm, row.uuid);
@@ -69,6 +76,32 @@ export async function resolveMissingFactEntities(
           input.nowIso,
         ),
       );
+      if (row.text_sha256 === "") {
+        pendingExistingRows.push({ uuid: row.uuid, name: row.name, summary: row.summary });
+      }
+    }
+  }
+
+  if (pendingExistingRows.length > 0) {
+    const pendingVectors = await deps.embedding.embed(
+      pendingExistingRows.map((item) => `${item.name}\n${item.summary}`),
+    );
+    embeddingsComputed += pendingExistingRows.length;
+    for (let i = 0; i < pendingExistingRows.length; i++) {
+      const item = pendingExistingRows[i];
+      const vector = pendingVectors[i];
+      if (!item || !vector) {
+        continue;
+      }
+      vectorsToUpsert.push({
+        kind: "e",
+        uuid: item.uuid,
+        values: vector,
+      });
+      pendingHashStamps.push({
+        uuid: item.uuid,
+        textSha256: await computeEntityTextSha256(item.name, item.summary),
+      });
     }
   }
 
@@ -78,10 +111,6 @@ export async function resolveMissingFactEntities(
       stillMissing.push({ norm, name });
     }
   }
-
-  let createdCount = 0;
-  let embeddingsComputed = 0;
-  const vectorsToUpsert: VectorUpsertRecord[] = [];
 
   if (stillMissing.length > 0) {
     const embedTexts = stillMissing.map((item) => `${item.name}\n`);
@@ -111,7 +140,7 @@ export async function resolveMissingFactEntities(
           normalizedName: item.norm,
           labelsJson: defaultLabelsJson,
           summary: "",
-          textSha256,
+          textSha256: "",
           attributesJson: null,
           nowIso: input.nowIso,
         }),
@@ -133,14 +162,41 @@ export async function resolveMissingFactEntities(
         uuid: newUuid,
         values: vector,
       });
+      pendingHashStamps.push({
+        uuid: newUuid,
+        textSha256,
+      });
     }
   }
 
+  if (d1Statements.length > 0) {
+    try {
+      await deps.db.batch(d1Statements);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/NOT NULL constraint failed:\s*(?:entities|edges)\.group_id/i.test(msg)) {
+        throw new ServiceError(
+          409,
+          "group_conflict",
+          "Concurrent cross-group conflict detected while creating fallback entities",
+        );
+      }
+      throw err;
+    }
+  }
   if (vectorsToUpsert.length > 0) {
     await deps.vectorize.upsertRecords(input.tenantId, input.groupId, vectorsToUpsert);
   }
-  if (d1Statements.length > 0) {
-    await deps.db.batch(d1Statements);
+  if (pendingHashStamps.length > 0) {
+    await deps.db.batch(
+      pendingHashStamps.map((stamp) =>
+        deps.db
+          .prepare(
+            "UPDATE entities SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
+          )
+          .bind(stamp.textSha256, input.tenantId, input.groupId, stamp.uuid),
+      ),
+    );
   }
 
   return { createdCount, embeddingsComputed };

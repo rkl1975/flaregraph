@@ -6,6 +6,7 @@ import { normalizeEntityName } from "../../src/graph/text";
 import { addTriplet } from "../../src/graph/triplets";
 import { sha256Hex } from "../../src/lib/crypto";
 import { searchEdgesFts, searchEntitiesFts } from "../../src/search/fts";
+import { addTripletService } from "../../src/services/edges";
 import { TenantVectorizeClient, toVectorId } from "../../src/vector/client";
 import { VECTOR_DIMENSIONS } from "../../src/vector/constants";
 import { makeApiKeyAuth, makeBootstrapAuth } from "../helpers/auth";
@@ -986,5 +987,97 @@ describe("src/graph/triplets: synchronous addTriplet", () => {
       .bind(sharedEdgeUuid)
       .first<{ group_id: string; fact: string }>();
     expect(victimEdge).toEqual({ group_id: "group-b", fact: "Victim edge fact" });
+  });
+
+  it("rejects secrets in addTripletService before D1/embed (SEC-005) and gates stored entity data from write-only keys (SEC-013)", async () => {
+    const fgKey = ["fg", "0123456789abcdef", "A".repeat(24)].join("_");
+    const embedSpy = vi.spyOn(embeddingMock.provider, "embed");
+    const readWriteAuth = makeApiKeyAuth({
+      tenantId: "tenant-alpha",
+      scopes: ["read", "write"],
+      allowedGroupIds: ["g1"],
+    });
+    const writeOnlyAuth = makeApiKeyAuth({
+      tenantId: "tenant-alpha",
+      scopes: ["write"],
+      allowedGroupIds: ["g1"],
+    });
+
+    await expect(
+      addTripletService(
+        {
+          db: testEnv.DB,
+          vectorize,
+          ai: {
+            embedding: embeddingMock.provider,
+          } as unknown as import("../../src/ai/provider").AIProviderBundle,
+          env: testEnv as unknown as import("../../src/types/env").AppEnv,
+          logger: {
+            info() {},
+            warn() {},
+            error() {},
+            debug() {},
+          } as unknown as import("../../src/observability/logger").StructuredLogger,
+        },
+        writeOnlyAuth,
+        {
+          group_id: "g1",
+          source_entity: { name: "Alice", attributes: { token: fgKey } },
+          target_entity: { name: "Bob" },
+          edge: { name: "KNOWS", fact: "Alice knows Bob" },
+        },
+      ),
+    ).rejects.toMatchObject({ status: 400, code: "secret_detected" });
+    expect(embedSpy).not.toHaveBeenCalled();
+
+    // Seed entity with sensitive summary & labels
+    await addTriplet(
+      { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+      readWriteAuth,
+      {
+        groupId: "g1",
+        sourceEntity: {
+          uuid: "ent-sec13",
+          name: "AliceSecret",
+          labels: ["VIP"],
+          summary: "Confidential executive summary",
+        },
+        targetEntity: { uuid: "ent-sec13-b", name: "OrgB" },
+        edge: { name: "WORKS_AT", fact: "Alice works at OrgB" },
+      },
+    );
+
+    // write-only key omitting summary/labels must NOT receive stored values
+    const woRes = await addTriplet(
+      { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+      writeOnlyAuth,
+      {
+        groupId: "g1",
+        sourceEntity: { name: "alicesecret" },
+        targetEntity: { name: "OrgC" },
+        edge: { name: "ADVISES", fact: "alicesecret advises OrgC" },
+      },
+    );
+    expect(woRes.source_entity.created).toBe(false);
+    expect(woRes.source_entity.name).toBe("alicesecret");
+    expect(woRes.source_entity.labels).toEqual([]);
+    expect(woRes.source_entity.summary).toBe("");
+    expect(woRes.source_entity.text_sha256).toBe("");
+
+    // read+write key still receives stored summary/labels/canonical name
+    const rwRes = await addTriplet(
+      { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+      readWriteAuth,
+      {
+        groupId: "g1",
+        sourceEntity: { name: "alicesecret" },
+        targetEntity: { name: "OrgD" },
+        edge: { name: "ADVISES", fact: "alicesecret advises OrgD" },
+      },
+    );
+    expect(rwRes.source_entity.name).toBe("AliceSecret");
+    expect(rwRes.source_entity.labels).toEqual(["VIP"]);
+    expect(rwRes.source_entity.summary).toBe("Confidential executive summary");
+    expect(rwRes.source_entity.text_sha256).not.toBe("");
   });
 });

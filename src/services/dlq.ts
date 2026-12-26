@@ -238,6 +238,7 @@ export async function replayDlqService(
       .bind(targetTenantId, candidateEpisodeUuid)
       .first<AuthoritativeEpisodeRow>();
     if (episodeRow && episodeRow.group_id !== existing.group_id) {
+      assertGroupAllowed(auth, episodeRow.group_id);
       throw new ServiceError(
         409,
         "episode_group_conflict",

@@ -1,5 +1,5 @@
 import { assertGroupAllowed, requireScope, resolveReadableGroupIds } from "../auth/scopes";
-import type { AuthContext } from "../auth/types";
+import { type AuthContext, AuthError } from "../auth/types";
 import type { GroupRecord } from "../db/types";
 import { ListGroupsSchema, RegisterGroupSchema } from "../schemas/core";
 import { parseInput, ServiceError } from "./errors";
@@ -86,14 +86,39 @@ export async function registerGroupService(
   const nowIso = new Date(deps.nowMs?.() ?? Date.now()).toISOString();
   const initialDescription = parsed.description ?? null;
 
-  const insertResult = await deps.db
-    .prepare(
-      "INSERT OR IGNORE INTO groups (tenant_id, group_id, description, created_at) VALUES (?, ?, ?, ?)",
-    )
-    .bind(tenantId, parsed.group_id, initialDescription, nowIso)
-    .run();
+  const canActivateStrictGroups =
+    auth.kind === "bootstrap" || auth.allowedGroupIds === null || auth.scopes.includes("admin");
+
+  const insertResult = canActivateStrictGroups
+    ? await deps.db
+        .prepare(
+          "INSERT OR IGNORE INTO groups (tenant_id, group_id, description, created_at) VALUES (?, ?, ?, ?)",
+        )
+        .bind(tenantId, parsed.group_id, initialDescription, nowIso)
+        .run()
+    : await deps.db
+        .prepare(
+          `INSERT OR IGNORE INTO groups (tenant_id, group_id, description, created_at)
+           SELECT ?, ?, ?, ?
+            WHERE EXISTS (SELECT 1 FROM groups WHERE tenant_id = ?)`,
+        )
+        .bind(tenantId, parsed.group_id, initialDescription, nowIso, tenantId)
+        .run();
 
   const created = (insertResult.meta.changes ?? 0) === 1;
+  if (!created && !canActivateStrictGroups) {
+    const existingGroup = await deps.db
+      .prepare("SELECT group_id FROM groups WHERE tenant_id = ? AND group_id = ? LIMIT 1")
+      .bind(tenantId, parsed.group_id)
+      .first<{ group_id: string }>();
+    if (!existingGroup) {
+      throw new AuthError(
+        403,
+        "insufficient_scope",
+        "Only an admin or unrestricted key can register the first group for a tenant",
+      );
+    }
+  }
   if (!created && parsed.description !== undefined) {
     await deps.db
       .prepare("UPDATE groups SET description = ? WHERE tenant_id = ? AND group_id = ?")

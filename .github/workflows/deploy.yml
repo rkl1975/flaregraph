@@ -76,6 +76,7 @@ jobs:
         vars.CF_DEPLOY_ENABLED == 'true'
       )
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment:
       name: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.event.workflow_run.head_branch == 'main' && 'production' || 'staging') }}
     steps:
@@ -92,7 +93,7 @@ jobs:
           DISPATCH_ENV: ${{ inputs.environment }}
           SRC_BRANCH: ${{ github.event.workflow_run.head_branch || github.ref_name }}
           TARGET_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
-          CONFIGURED_WORKER_URL: ${{ vars.WORKER_URL }}
+          CONFIGURED_WORKER_URL: ${{ secrets.WORKER_URL }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
@@ -117,17 +118,17 @@ jobs:
           fi
 
           if [ -z "$CONFIGURED_WORKER_URL" ]; then
-            echo "ERROR: Environment-scoped vars.WORKER_URL must be set." >&2
+            echo "ERROR: Environment-scoped secrets.WORKER_URL must be set." >&2
             exit 1
           fi
           case "$CONFIGURED_WORKER_URL" in
             *$'\r'*|*$'\n'*|*[[:space:]]*|*[[:cntrl:]]*)
-              echo "ERROR: vars.WORKER_URL must not contain CR, LF, whitespace, or control characters." >&2
+              echo "ERROR: secrets.WORKER_URL must not contain CR, LF, whitespace, or control characters." >&2
               exit 1
               ;;
           esac
           if ! [[ "$CONFIGURED_WORKER_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^[:space:]]*)?$ ]]; then
-            echo "ERROR: vars.WORKER_URL must be a valid https:// URL without control or whitespace characters." >&2
+            echo "ERROR: secrets.WORKER_URL must be a valid https:// URL without control or whitespace characters." >&2
             exit 1
           fi
 
@@ -137,10 +138,23 @@ jobs:
           echo "::add-mask::${CLEAN_URL}"
           echo "::add-mask::${HOST_PART}"
 
-          if [ "$EVENT_NAME" = "workflow_run" ]; then
-            REMOTE_SHA="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${SRC_BRANCH}" --jq '.object.sha')"
-            if [ -z "$REMOTE_SHA" ] || [ "$REMOTE_SHA" != "$TARGET_SHA" ]; then
-              echo "ERROR: Refusing out-of-order deploy; branch head moved past ${TARGET_SHA}." >&2
+          REMOTE_SHA="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${SRC_BRANCH}" --jq '.object.sha')"
+          if [ -z "$REMOTE_SHA" ] || [ "$REMOTE_SHA" != "$TARGET_SHA" ]; then
+            echo "ERROR: Refusing out-of-order deploy; branch head moved past ${TARGET_SHA}." >&2
+            exit 1
+          fi
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            CI_OK="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?event=push&head_sha=${TARGET_SHA}&status=completed&per_page=100" | python3 -c '
+          import json, os, sys
+          repo = os.environ["GITHUB_REPOSITORY"]
+          data = json.load(sys.stdin)
+          runs = data.get("workflow_runs") or []
+          ok = sum(1 for r in runs if r.get("conclusion") == "success" and (r.get("head_repository") or {}).get("full_name") == repo)
+          print(ok)
+          ')"
+            if [ "${CI_OK:-0}" -lt 1 ]; then
+              echo "ERROR: Refusing manual deploy; no successful ci.yml push run found for ${TARGET_SHA}." >&2
               exit 1
             fi
           fi
@@ -160,7 +174,42 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: npm ci
+        run: |
+          npm ci --ignore-scripts
+          npm rebuild esbuild workerd
+
+      - name: Validate smoke-test credentials before deploy
+        id: smoke_cfg
+        env:
+          TARGET_ENV: ${{ steps.target.outputs.target_env }}
+          SMOKE_TEST_API_KEY: ${{ secrets.SMOKE_TEST_API_KEY }}
+          SMOKE_CF_ACCESS_CLIENT_ID: ${{ secrets.SMOKE_CF_ACCESS_CLIENT_ID }}
+          SMOKE_CF_ACCESS_CLIENT_SECRET: ${{ secrets.SMOKE_CF_ACCESS_CLIENT_SECRET }}
+          SMOKE_ACCESS_REQUIRED: ${{ vars.SMOKE_ACCESS_REQUIRED }}
+        run: |
+          set -euo pipefail
+          SMOKE_ACCESS_REQUIRED_NORM="$(printf '%s' "$SMOKE_ACCESS_REQUIRED" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
+          case "$SMOKE_ACCESS_REQUIRED_NORM" in
+            ""|"true"|"false") ;;
+            *)
+              echo "ERROR: vars.SMOKE_ACCESS_REQUIRED must be 'true', 'false', or empty." >&2
+              exit 1
+              ;;
+          esac
+          SKIP_SMOKE="false"
+          if [ "$SMOKE_ACCESS_REQUIRED_NORM" = "true" ]; then
+            if [ -z "$SMOKE_TEST_API_KEY" ] || [ -z "$SMOKE_CF_ACCESS_CLIENT_ID" ] || [ -z "$SMOKE_CF_ACCESS_CLIENT_SECRET" ]; then
+              echo "ERROR: SMOKE_ACCESS_REQUIRED is 'true' but SMOKE_TEST_API_KEY or SMOKE_CF_ACCESS_CLIENT_ID/SECRET are missing." >&2
+              exit 1
+            fi
+          elif [ "$TARGET_ENV" = "production" ] && [ -z "$SMOKE_TEST_API_KEY" ]; then
+            echo "ERROR: SMOKE_TEST_API_KEY is required for production post-deploy smoke tests." >&2
+            exit 1
+          elif [ -z "$SMOKE_TEST_API_KEY" ]; then
+            SKIP_SMOKE="true"
+          fi
+          echo "access_required=${SMOKE_ACCESS_REQUIRED_NORM}" >> "$GITHUB_OUTPUT"
+          echo "skip_smoke=${SKIP_SMOKE}" >> "$GITHUB_OUTPUT"
 
       - name: Materialize wrangler.local.jsonc and validate invariants
         env:
@@ -178,6 +227,49 @@ jobs:
             exit 1
           fi
           chmod 600 wrangler.local.jsonc
+          python3 - <<'PY'
+          import pathlib, sys
+          sys.path.insert(0, "scripts")
+          from invariants.common import parse_wrangler_jsonc
+          cfg = parse_wrangler_jsonc(pathlib.Path("wrangler.local.jsonc"))
+          masks = set()
+          def collect(section):
+              if not isinstance(section, dict):
+                  return
+              acct = section.get("account_id")
+              if isinstance(acct, str) and len(acct.strip()) >= 4:
+                  masks.add(acct.strip())
+              v = section.get("vars") or {}
+              if isinstance(v, dict):
+                  for k in ("CF_ACCESS_AUD", "CF_ACCESS_TEAM_DOMAIN"):
+                      val = v.get(k)
+                      if isinstance(val, str) and len(val.strip()) >= 4:
+                          masks.add(val.strip())
+              for d in section.get("d1_databases") or []:
+                  if isinstance(d, dict):
+                      did = d.get("database_id")
+                      if isinstance(did, str) and len(did.strip()) >= 4:
+                          masks.add(did.strip())
+              single_route = section.get("route")
+              routes = [single_route] if single_route else []
+              if isinstance(section.get("routes"), list):
+                  routes.extend(section["routes"])
+              for r in routes:
+                  pat = r if isinstance(r, str) else (r.get("pattern") if isinstance(r, dict) else None)
+                  if isinstance(pat, str) and len(pat.strip()) >= 4:
+                      p = pat.strip()
+                      masks.add(p)
+                      host = p.split("://", 1)[-1].split("/", 1)[0]
+                      if len(host) >= 4:
+                          masks.add(host)
+          collect(cfg)
+          envs = cfg.get("env") or {}
+          if isinstance(envs, dict):
+              for env_cfg in envs.values():
+                  collect(env_cfg)
+          for item in sorted(masks):
+              print(f"::add-mask::{item}")
+          PY
           python3 scripts/lint-invariants.py
 
       - name: Check for pending remote D1 migrations
@@ -228,16 +320,18 @@ jobs:
           WORKER_URL: ${{ steps.target.outputs.worker_url }}
         run: |
           set -euo pipefail
+          BODY_FILE="$(mktemp)"
+          trap 'rm -f "$BODY_FILE"' EXIT
           for attempt in 1 2 3 4 5; do
             echo "Health probe attempt ${attempt}/5"
-            if curl -fsS --max-time 10 "${WORKER_URL}/health"; then
-              echo ""
+            HTTP_CODE="$(curl -sS -o "$BODY_FILE" -w '%{http_code}' --max-time 10 "${WORKER_URL}/health" || true)"
+            if [ "$HTTP_CODE" = "200" ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if isinstance(d,dict) and d.get("status")=="ok" else 1)' "$BODY_FILE" 2>/dev/null; then
               echo "Post-deploy health check succeeded."
               exit 0
             fi
             sleep 5
           done
-          echo "ERROR: Post-deploy /health probe failed after 5 attempts." >&2
+          echo "ERROR: Post-deploy /health probe failed after 5 attempts (expected HTTP 200 with status=\"ok\")." >&2
           exit 1
 
       - name: Probe post-deploy hybrid PQC TLS
@@ -248,37 +342,25 @@ jobs:
       - name: Run post-deploy smoke test (/v1/status & /mcp)
         env:
           WORKER_URL: ${{ steps.target.outputs.worker_url }}
-          TARGET_ENV: ${{ steps.target.outputs.target_env }}
+          SKIP_SMOKE: ${{ steps.smoke_cfg.outputs.skip_smoke }}
+          ACCESS_REQUIRED: ${{ steps.smoke_cfg.outputs.access_required }}
           SMOKE_TEST_API_KEY: ${{ secrets.SMOKE_TEST_API_KEY }}
           SMOKE_CF_ACCESS_CLIENT_ID: ${{ secrets.SMOKE_CF_ACCESS_CLIENT_ID }}
           SMOKE_CF_ACCESS_CLIENT_SECRET: ${{ secrets.SMOKE_CF_ACCESS_CLIENT_SECRET }}
-          SMOKE_ACCESS_REQUIRED: ${{ vars.SMOKE_ACCESS_REQUIRED }}
         run: |
           set -euo pipefail
-          SMOKE_ACCESS_REQUIRED_NORM="$(printf '%s' "$SMOKE_ACCESS_REQUIRED" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
-          case "$SMOKE_ACCESS_REQUIRED_NORM" in
-            ""|"true"|"false") ;;
-            *)
-              echo "ERROR: vars.SMOKE_ACCESS_REQUIRED must be 'true', 'false', or empty." >&2
-              exit 1
-              ;;
-          esac
-          if [ "$SMOKE_ACCESS_REQUIRED_NORM" = "true" ]; then
-            if [ -z "$SMOKE_TEST_API_KEY" ] || [ -z "$SMOKE_CF_ACCESS_CLIENT_ID" ] || [ -z "$SMOKE_CF_ACCESS_CLIENT_SECRET" ]; then
-              echo "ERROR: SMOKE_ACCESS_REQUIRED is 'true' but SMOKE_TEST_API_KEY or SMOKE_CF_ACCESS_CLIENT_ID/SECRET are missing." >&2
-              exit 1
-            fi
-          elif [ "$TARGET_ENV" = "production" ] && [ -z "$SMOKE_TEST_API_KEY" ]; then
-            echo "ERROR: SMOKE_TEST_API_KEY is required for production post-deploy smoke tests." >&2
-            exit 1
-          elif [ -z "$SMOKE_TEST_API_KEY" ]; then
+          if [ "$SKIP_SMOKE" = "true" ]; then
             echo "SMOKE_TEST_API_KEY not set in non-production environment; skipping extended smoke test."
             exit 0
           fi
-          API_KEY="$SMOKE_TEST_API_KEY" bash scripts/smoke-test.sh --url "$WORKER_URL"
+          SMOKE_ARGS=(--url "$WORKER_URL")
+          if [ "$ACCESS_REQUIRED" = "true" ]; then
+            SMOKE_ARGS+=(--require-access)
+          fi
+          API_KEY="$SMOKE_TEST_API_KEY" bash scripts/smoke-test.sh "${SMOKE_ARGS[@]}"
 
       - name: Rollback Worker on verification failure
-        if: failure() && steps.deploy.outcome == 'success'
+        if: (failure() || cancelled()) && steps.deploy.outcome == 'success'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

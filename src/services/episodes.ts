@@ -111,7 +111,11 @@ async function prepareEpisodeParams(
     ...(parsed.edge_types !== undefined ? { edgeTypes: parsed.edge_types } : {}),
   };
 
-  const secretMatch = detectSecretInEpisodeFields({ ...params, uuid: parsed.uuid });
+  const secretMatch = detectSecretInEpisodeFields({
+    ...params,
+    source: parsed.source,
+    uuid: parsed.uuid,
+  });
   if (secretMatch) {
     throw new ServiceError(
       400,
@@ -180,7 +184,13 @@ export async function addMemoryService(
     typeof deps.env.INGEST_QUEUE.send === "function";
 
   if (useQueue && deps.env.INGEST_QUEUE && fitsCloudflareQueueMessage(params)) {
-    const workflowId = await deriveIngestWorkflowId(params.tenantId, params.episodeUuid);
+    const contentSha256 = await sha256Hex(params.content);
+    const workflowId = await deriveIngestWorkflowId(
+      params.tenantId,
+      params.groupId,
+      params.episodeUuid,
+      contentSha256,
+    );
     await deps.env.INGEST_QUEUE.send(params);
     return toQueuedEpisodeResult(workflowId, params);
   }
@@ -239,7 +249,13 @@ export async function addMemoryBatchService(
         episodes.push(await dispatchEpisodeWorkflowDirectly(deps, params));
         continue;
       }
-      const workflowId = await deriveIngestWorkflowId(params.tenantId, params.episodeUuid);
+      const contentSha256 = await sha256Hex(params.content);
+      const workflowId = await deriveIngestWorkflowId(
+        params.tenantId,
+        params.groupId,
+        params.episodeUuid,
+        contentSha256,
+      );
       episodes.push(toQueuedEpisodeResult(workflowId, params));
     }
 
