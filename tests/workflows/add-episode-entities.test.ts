@@ -634,7 +634,7 @@ describe("src/workflows/add-episode: AddEpisodeWorkflow orchestration", () => {
       ),
     ).rejects.toMatchObject({ status: 409, code: "episode_conflict" });
 
-    // Case 2: Concurrent insert of same UUID in a different group -> 403 group_forbidden
+    // Case 2: Concurrent insert of same UUID in a different group -> 409 episode_group_conflict
     const raceUuid2 = "bbbb0000-0000-4000-8000-000000000002";
     const racyDb2 = makeRacyDb(async () => {
       await seedEpisodeRow(testEnv.DB, {
@@ -661,7 +661,7 @@ describe("src/workflows/add-episode: AddEpisodeWorkflow orchestration", () => {
         testEnv,
         { db: racyDb2, vectorize, ai, now: () => WORKFLOW_TEST_NOW_ISO },
       ),
-    ).rejects.toMatchObject({ status: 403, code: "group_forbidden" });
+    ).rejects.toMatchObject({ status: 409, code: "episode_group_conflict" });
 
     // Case 3: Concurrent insert + delete race (meta.changes === 0 and reread returns null) -> 409 episode_conflict
     const raceUuid3 = "bbbb0000-0000-4000-8000-000000000003";
@@ -907,7 +907,7 @@ describe("src/workflows/add-episode: AddEpisodeWorkflow orchestration", () => {
 
     const { ai } = makeMockAi({ extract: async () => ({ entities: [], facts: [] }) });
 
-    // Cross-group 403 across RPC boundary (strips AuthError prototype/status/code) must NOT write to DLQ
+    // Cross-group 409 across RPC boundary (strips ServiceError prototype/status/code) must NOT write to DLQ
     const nonRetryableThrown: Error[] = [];
     await expect(
       runAddEpisodePipeline(
@@ -938,7 +938,7 @@ describe("src/workflows/add-episode: AddEpisodeWorkflow orchestration", () => {
       ),
     ).rejects.toThrow("different group");
     expect(nonRetryableThrown).toHaveLength(1);
-    expect(nonRetryableThrown[0]?.name).toBe("TerminalWorkflowError:403:group_forbidden");
+    expect(nonRetryableThrown[0]?.name).toBe("TerminalWorkflowError:409:episode_group_conflict");
     expect(await listIngestionDlq(testEnv.DB, "tenant-a")).toHaveLength(0);
 
     // Same-group 409 conflict across RPC boundary must also stay out of DLQ
