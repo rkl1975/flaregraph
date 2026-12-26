@@ -2,7 +2,7 @@ import type { DecisionProvider } from "../ai/decisions";
 import type { EmbeddingProvider } from "../ai/embeddings";
 import { assertUtf8MaxBytes } from "../auth/scopes";
 import { type AuthContext, AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
-import { ServiceError } from "../services/errors";
+import { entityHashStamp } from "../db/hash-stamps";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
 import {
   createEntityUpsertStatement,
@@ -16,6 +16,7 @@ import {
   arraysEqual,
   computeEntityTextSha256,
   deduplicateBatchEntities,
+  entityEmbedText,
   mergeAttributes,
   mergeLabelArrays,
   type NormalizedCandidate,
@@ -23,6 +24,7 @@ import {
   parseLabelsJson,
   setOwnString,
 } from "./text";
+import { rethrowIfGroupConflict } from "./write-helpers";
 
 export const ENTITY_AUTO_MERGE_SCORE = 0.9;
 export const ENTITY_DECISION_MIN_SCORE = 0.72;
@@ -172,7 +174,7 @@ export async function resolveEntityBatch(
       if (merged.textChanged) {
         exactToReembed.push({
           uuid: exact.uuid,
-          text: `${exact.name}\n${merged.mergedSummary}`,
+          text: entityEmbedText(exact.name, merged.mergedSummary),
         });
       }
     } else {
@@ -198,7 +200,7 @@ export async function resolveEntityBatch(
   }
 
   if (unresolved.length > 0) {
-    const embedTexts = unresolved.map((item) => `${item.name}\n${item.summary}`);
+    const embedTexts = unresolved.map((item) => entityEmbedText(item.name, item.summary));
     const vectors = await deps.embedding.embed(embedTexts);
     stats.embeddingsComputed += unresolved.length;
 
@@ -304,7 +306,7 @@ export async function resolveEntityBatch(
           let vectorToUpsert = vector;
           if (item.name !== mergeTarget.name) {
             const [reembedded] = await deps.embedding.embed([
-              `${mergeTarget.name}\n${merged.mergedSummary}`,
+              entityEmbedText(mergeTarget.name, merged.mergedSummary),
             ]);
             if (!reembedded) {
               throw new Error(
@@ -374,15 +376,10 @@ export async function resolveEntityBatch(
     try {
       await deps.db.batch(d1Statements);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/NOT NULL constraint failed:\s*(?:entities|edges)\.group_id/i.test(msg)) {
-        throw new ServiceError(
-          409,
-          "group_conflict",
-          "Concurrent cross-group conflict detected while writing entities",
-        );
-      }
-      throw err;
+      rethrowIfGroupConflict(
+        err,
+        "Concurrent cross-group conflict detected while writing entities",
+      );
     }
   }
 
@@ -393,11 +390,7 @@ export async function resolveEntityBatch(
 
   if (pendingEntityHashByUuid.size > 0) {
     const stampStatements = Array.from(pendingEntityHashByUuid.entries()).map(([uuid, sha]) =>
-      deps.db
-        .prepare(
-          "UPDATE entities SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
-        )
-        .bind(sha, input.tenantId, input.groupId, uuid),
+      entityHashStamp(deps.db, input.tenantId, input.groupId, uuid, sha),
     );
     await deps.db.batch(stampStatements);
   }
