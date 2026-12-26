@@ -325,4 +325,68 @@ describe("src/services/dlq: replay authorization hardening", () => {
       Active: true,
     });
   });
+
+  it("checks assertGroupAllowed on existing episode group before returning 409 episode_group_conflict (SEC-017)", async () => {
+    const epUuid = "ep-cross-group-leak";
+    await baseEnv.DB.prepare(
+      `INSERT INTO episodes (
+        tenant_id, uuid, group_id, name, source, content, content_sha256, reference_time, created_at
+      ) VALUES ('t-queue', ?, 'secret-group-b', 'Existing', 'text', 'Body', 'sha-b', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+    )
+      .bind(epUuid)
+      .run();
+
+    const dlqEntry = await recordIngestionDlq(baseEnv.DB, {
+      tenantId: "t-queue",
+      groupId: "group-a",
+      workflowId: "wf-cross-group",
+      episodeUuid: epUuid,
+      stepName: "persist-episode",
+      error: new Error("Conflict"),
+      payload: {
+        tenantId: "t-queue",
+        groupId: "group-a",
+        episodeUuid: epUuid,
+        name: "Replay",
+        source: "text",
+        content: "Body",
+        referenceTime: "2026-01-01T00:00:00.000Z",
+      },
+    });
+
+    const restrictedAdmin = await mintTestKey(baseEnv, {
+      tenantId: "t-queue",
+      scopes: ["admin"],
+      allowedGroupIds: ["group-a"],
+    });
+    const unrestrictedAdmin = await mintTestKey(baseEnv, {
+      tenantId: "t-queue",
+      scopes: ["admin"],
+      allowedGroupIds: null,
+    });
+    const addEpisode = createStubAddEpisodeWorkflow();
+    const envWithWf = {
+      ...baseEnv,
+      ADD_EPISODE_WORKFLOW: addEpisode.workflow,
+    };
+
+    const restrictedRes = await restRequest<{ error: string; message: string }>(
+      harness.app,
+      envWithWf,
+      `/v1/admin/dlq/${dlqEntry.id}/replay`,
+      { method: "POST", token: restrictedAdmin.rawKey },
+    );
+    expect(restrictedRes.res.status).toBe(403);
+    expect(restrictedRes.data.error).toBe("group_forbidden");
+    expect(JSON.stringify(restrictedRes.data)).not.toContain("secret-group-b");
+
+    const unrestrictedRes = await restRequest<{ error: string }>(
+      harness.app,
+      envWithWf,
+      `/v1/admin/dlq/${dlqEntry.id}/replay`,
+      { method: "POST", token: unrestrictedAdmin.rawKey },
+    );
+    expect(unrestrictedRes.res.status).toBe(409);
+    expect(unrestrictedRes.data.error).toBe("episode_group_conflict");
+  });
 });

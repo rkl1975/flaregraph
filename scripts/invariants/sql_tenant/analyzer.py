@@ -199,13 +199,20 @@ def _check_joined_alias_scoping(
     if not scoped_refs:
         return []
     non_fts_refs = [(t, a) for t, a in scoped_refs if not t.endswith("_fts")]
+    base_aliases = {a for _, a in non_fts_refs}
     direct_scoped: set[str] = set()
     tenant_links: dict[str, set[str]] = {}
     rowid_links: dict[str, set[str]] = {}
+    errors: list[str] = []
 
     def _add_link(graph: dict[str, set[str]], a: str, b: str) -> None:
         graph.setdefault(a, set()).add(b)
         graph.setdefault(b, set()).add(a)
+
+    for on_clause in on_clauses:
+        if len(_split_top_level(on_clause, "OR")) > 1:
+            errors.append("ungrouped OR in ON clause bypasses tenant_id predicate")
+            return errors
 
     for clause in [where_tail, *on_clauses]:
         for term in _split_top_level(clause, "AND"):
@@ -216,7 +223,10 @@ def _check_joined_alias_scoping(
                 re.IGNORECASE,
             )
             if m_qual:
-                direct_scoped.add(m_qual.group(1).lower())
+                qual_alias = m_qual.group(1).lower()
+                # Only base-table aliases (never CTEs) count as scoped anchors (SEC-010).
+                if qual_alias in base_aliases:
+                    direct_scoped.add(qual_alias)
                 continue
             m_bare = re.fullmatch(
                 r"tenant_id\s*(?:=\s*(?:\?|'[^']+')|IN\s*\(\s*\?(?:\s*,\s*\?)*\s*\))",
@@ -232,7 +242,10 @@ def _check_joined_alias_scoping(
                 re.IGNORECASE,
             )
             if m_eq:
-                _add_link(tenant_links, m_eq.group(1).lower(), m_eq.group(2).lower())
+                lhs_a = m_eq.group(1).lower()
+                rhs_a = m_eq.group(2).lower()
+                if lhs_a in base_aliases and rhs_a in base_aliases:
+                    _add_link(tenant_links, lhs_a, rhs_a)
                 continue
             m_rowid = re.fullmatch(
                 r"([a-z_][a-z0-9_]*)\.rowid\s*=\s*([a-z_][a-z0-9_]*)\.rowid",
@@ -356,6 +369,34 @@ def _analyze_sql_unit(
     for sub in subqueries:
         errors.extend(_analyze_sql_unit(sub, local_ctes, verified_builders))
 
+    # Reject opaque `${...}` interpolations outside IN/VALUES lists and verified conditions builders (SEC-010).
+    check_interp = stripped_subs
+    if verified_builders:
+        def _mask_verified_builder(match: re.Match[str]) -> str:
+            return "tenant_id = ?" if match.group(1) in verified_builders else match.group(0)
+
+        check_interp = re.sub(
+            r"\$\{\s*([A-Za-z_][A-Za-z0-9_]*)\.join\(\s*['\"]\s*AND\s*['\"]\s*\)\s*\}",
+            _mask_verified_builder,
+            check_interp,
+        )
+    if "${" in check_interp:
+        errors.append("unverified template interpolation '${...}' inside SQL statement")
+        return errors
+
+    # Unwrap parenthesized non-subquery table references such as `FROM (episodes)` (SEC-010).
+    # Negative lookbehind (?<!\.) avoids matching JS `.join(" AND ")` inside template literals.
+    while True:
+        unwrapped = re.sub(
+            r"(?<!\.)\b(FROM|JOIN)\s*\(\s*([^()]+?)\s*\)",
+            r"\1 \2",
+            stripped_subs,
+            flags=re.IGNORECASE,
+        )
+        if unwrapped == stripped_subs:
+            break
+        stripped_subs = unwrapped
+
     # 6. INSERT always checks ON CONFLICT DO UPDATE guard; VALUES-only INSERT returns immediately
     if re.match(r"^INSERT\b", stripped_subs, re.IGNORECASE):
         errors.extend(_check_insert_on_conflict_guard(body, stripped_subs))
@@ -375,13 +416,18 @@ def _analyze_sql_unit(
     # 8. Collect referenced tenant-owned and FTS5 tables + aliases (including quoted, schema-prefixed, and comma joins)
     tables: list[str] = []
     table_refs: list[tuple[str, str]] = []
+    _alias_kw_guard = (
+        r"(?!\b(?:on|where|set|join|inner|left|right|full|cross|natural|group|order|limit|having|using|union|except|intersect|values|returning)\b)"
+    )
     for tm in re.finditer(
-        rf"\b(?:FROM|JOIN|UPDATE(?:\s+OR\s+(?:ABORT|FAIL|IGNORE|REPLACE|ROLLBACK))?)\s+({SQL_TABLE_IDENT_PAT})(?:\s+(?:AS\s+)?([a-zA-Z_][a-zA-Z0-9_]*))?",
+        rf"\b(?:FROM|JOIN|UPDATE(?:\s+OR\s+(?:ABORT|FAIL|IGNORE|REPLACE|ROLLBACK))?)\s+({SQL_TABLE_IDENT_PAT})(?:\s+(?:AS\s+)?{_alias_kw_guard}([a-zA-Z_][a-zA-Z0-9_]*))?",
         scan_target,
         re.IGNORECASE,
     ):
-        tname = _normalize_sql_table_ident(tm.group(1))
-        if tname in local_ctes or tname == "__subquery__":
+        raw_tident = tm.group(1)
+        tname = _normalize_sql_table_ident(raw_tident)
+        # Schema-qualified references (e.g. main.episodes) always hit the real table, never a CTE (SEC-010).
+        if (tname in local_ctes and "." not in raw_tident) or tname == "__subquery__":
             continue
         raw_alias = (tm.group(2) or "").lower()
         alias = raw_alias if raw_alias and raw_alias not in _SQL_NON_ALIAS_KEYWORDS else tname
@@ -403,8 +449,9 @@ def _analyze_sql_unit(
             m_item = re.match(rf"^({SQL_TABLE_IDENT_PAT})(?:\s+(?:AS\s+)?([a-zA-Z_][a-zA-Z0-9_]*))?", item)
             if not m_item:
                 continue
-            tname = _normalize_sql_table_ident(m_item.group(1))
-            if tname in local_ctes or tname == "__subquery__":
+            raw_tident = m_item.group(1)
+            tname = _normalize_sql_table_ident(raw_tident)
+            if (tname in local_ctes and "." not in raw_tident) or tname == "__subquery__":
                 continue
             raw_alias = (m_item.group(2) or "").lower()
             alias = raw_alias if raw_alias and raw_alias not in _SQL_NON_ALIAS_KEYWORDS else tname
@@ -452,7 +499,7 @@ def _analyze_sql_unit(
     ok, reason = _has_valid_tenant_predicate(where_tail)
     if not ok:
         errors.append(reason or f"missing tenant_id predicate for table(s) {', '.join(sorted(set(tables)))}")
-    elif len(table_refs) > 1:
+    elif len(table_refs) > 1 or on_clauses:
         errors.extend(_check_joined_alias_scoping(table_refs, on_clauses, where_tail))
 
     return errors

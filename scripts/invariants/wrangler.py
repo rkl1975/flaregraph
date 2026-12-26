@@ -84,6 +84,13 @@ def check_wrangler_config(root: Path) -> list[str]:
         errors.append("[wrangler-staging-parity] Missing env.staging object in wrangler.jsonc")
         return errors
 
+    top_worker_name = str(cfg.get("name", "")).strip()
+    stg_worker_name = str(staging.get("name", "")).strip()
+    if top_worker_name and stg_worker_name != f"{top_worker_name}-staging":
+        errors.append(
+            f"[wrangler-staging-parity] env.staging.name must be '{top_worker_name}-staging', got '{stg_worker_name}'"
+        )
+
     for key in FORBIDDEN_TRACKED_WRANGLER_STAGING_KEYS:
         if key in staging:
             errors.append(

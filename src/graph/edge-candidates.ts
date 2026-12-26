@@ -7,9 +7,22 @@ import { cosineSimilarity } from "../vector/constants";
 import type { ExtractedFact } from "./extraction-schema";
 
 export const MAX_CONTRADICTION_CANDIDATES_PER_FACT = 15;
+export const MAX_EXTRACTED_YEAR = 2100;
+export const FUTURE_INVALIDATION_SKEW_MS = 5 * 60 * 1000;
 
 const STRICT_ISO_TIMESTAMP_RE =
   /^(\d{4})(?:-(\d{2})(?:-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?)?)?$/;
+
+export function isYearBeyondMax(raw: string | null | undefined): boolean {
+  if (typeof raw !== "string") {
+    return false;
+  }
+  const match = STRICT_ISO_TIMESTAMP_RE.exec(raw.trim());
+  if (!match) {
+    return false;
+  }
+  return Number(match[1]) > MAX_EXTRACTED_YEAR;
+}
 
 export function normalizeExtractedTimestamp(raw: string | null | undefined): string | null {
   if (typeof raw !== "string") {
@@ -24,6 +37,9 @@ export function normalizeExtractedTimestamp(raw: string | null | undefined): str
     return null;
   }
   const year = Number(match[1]);
+  if (year > MAX_EXTRACTED_YEAR) {
+    return null;
+  }
   const month = match[2] !== undefined ? Number(match[2]) : 1;
   const day = match[3] !== undefined ? Number(match[3]) : 1;
   if (month < 1 || month > 12 || day < 1 || day > 31) {
@@ -221,8 +237,14 @@ export async function evaluateTemporalInvalidation(params: {
   newValidAtMs: number;
   explicitInvalidAt: string | null;
   nowIso: string;
+  decisionBudget?: { remaining: number };
+  skipInvalidation?: boolean;
 }): Promise<TemporalInvalidationResult> {
   const { decision: decisionProvider, candidates, item, newValidAt, newValidAtMs, nowIso } = params;
+
+  const nowMs = parseIsoTimestampMs(nowIso, nowIso, nowIso);
+  const futureCeilingMs = nowMs + FUTURE_INVALIDATION_SKEW_MS;
+  const newIsFuture = Boolean(params.skipInvalidation) || newValidAtMs > futureCeilingMs;
 
   let decisionCalls = 0;
   const toInvalidateUuids: string[] = [];
@@ -230,6 +252,15 @@ export async function evaluateTemporalInvalidation(params: {
   let preClosedInvalidAtMs: number | null = null;
 
   for (const candidate of candidates) {
+    if (isYearBeyondMax(candidate.valid_at)) {
+      continue;
+    }
+    if (params.decisionBudget && params.decisionBudget.remaining <= 0) {
+      break;
+    }
+    if (params.decisionBudget) {
+      params.decisionBudget.remaining -= 1;
+    }
     decisionCalls += 1;
     const decision = await decisionProvider.decideYesNo({
       instructions:
@@ -266,11 +297,14 @@ export async function evaluateTemporalInvalidation(params: {
     const existingValidAtMs = parseIsoTimestampMs(existingValidAtStr, candidate.created_at, nowIso);
 
     if (newValidAtMs >= existingValidAtMs) {
-      // New fact is newer or contemporaneous -> invalidate the older active edge
-      toInvalidateUuids.push(candidate.uuid);
-    } else {
+      // Do not allow future-dated facts to immediately invalidate currently active edges (SEC-006).
+      if (!newIsFuture) {
+        toInvalidateUuids.push(candidate.uuid);
+      }
+    } else if (existingValidAtMs <= futureCeilingMs) {
       // Out-of-order historical fact (new.valid_at < existing.valid_at):
       // keep the newer existing edge active, and pre-close the historical fact.
+      // Never let a future-dated existing edge pre-close an incoming fact (SEC-006).
       if (preClosedInvalidAtMs === null || existingValidAtMs < preClosedInvalidAtMs) {
         preClosedInvalidAt = existingValidAtStr;
         preClosedInvalidAtMs = existingValidAtMs;

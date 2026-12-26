@@ -12,6 +12,7 @@ from .repo_hygiene import (
     check_em_dash_diff,
     check_gitignore_and_specs,
     check_local_paths,
+    check_lockfile_allow_scripts,
 )
 from .sql_tenant import check_static_tenant_scoping, sql_sha256
 from .src_patterns import (
@@ -37,6 +38,7 @@ def run_all_checks(root: Path) -> list[str]:
     errors.extend(check_wrangler_config(root))
     errors.extend(check_static_tenant_scoping(root))
     errors.extend(check_doc_and_mcp_parity(root))
+    errors.extend(check_lockfile_allow_scripts(root))
     errors.extend(check_em_dash_diff(root))
     errors.extend(check_local_paths_and_src_imports(root))
     return list(dict.fromkeys(errors))
@@ -48,6 +50,7 @@ __all__ = [
     "check_github_actions",
     "check_gitignore_and_specs",
     "check_local_paths_and_src_imports",
+    "check_lockfile_allow_scripts",
     "check_migration_immutability",
     "check_shell_syntax",
     "check_sql_and_src_patterns",

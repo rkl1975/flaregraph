@@ -53,18 +53,25 @@ class DeployWorkflowTests(unittest.TestCase):
         self.assertGreater(cleanup_step_idx, rollback_idx)
         self.assertGreater(cleanup_idx, cleanup_step_idx)
         self.assertIn("if: always()", content[cleanup_step_idx:])
-        # Ensure wrangler.local.jsonc materialization happens AFTER npm ci
-        npm_ci_idx = content.find("run: npm ci")
+        # Ensure wrangler.local.jsonc materialization happens AFTER npm ci --ignore-scripts
+        npm_ci_idx = content.find("npm ci --ignore-scripts")
         mat_idx = content.find("base64 -d > wrangler.local.jsonc")
         self.assertGreater(npm_ci_idx, 0)
         self.assertGreater(mat_idx, npm_ci_idx)
+        self.assertIn("npm rebuild esbuild workerd", content)
         # Ensure Node >=24.19.0 floor and hybrid PQC TLS probe run after /health and before rollback
         self.assertIn('node-version: ">=24.19.0 <25"', content)
+        self.assertIn("timeout-minutes: 15", content)
         health_idx = content.find("Probe post-deploy /health endpoint")
         tls_probe_idx = content.find('node scripts/probe-tls-pqc.mjs --url "$WORKER_URL"')
         self.assertGreater(health_idx, 0)
         self.assertGreater(tls_probe_idx, health_idx)
         self.assertLess(tls_probe_idx, rollback_idx)
+        # /health requires HTTP 200 and JSON status == "ok" (SEC-032)
+        self.assertIn('HTTP_CODE" = "200"', content)
+        self.assertIn('get("status")=="ok"', content)
+        # Rollback triggers on failure or cancellation (SEC-032)
+        self.assertIn("if: (failure() || cancelled()) && steps.deploy.outcome == 'success'", content)
         # Ensure fragile wrangler stdout https:// grep fallback is gone
         self.assertIsNone(re.search(r"grep\s+-Eo\s+['\"]https://", content))
         # Ineligible runs use a unique noop concurrency group so they cannot cancel waiting deploys
@@ -74,8 +81,10 @@ class DeployWorkflowTests(unittest.TestCase):
         deploy_idx = content.find("npx wrangler deploy -c wrangler.local.jsonc")
         self.assertGreater(mig_idx, 0)
         self.assertLess(mig_idx, deploy_idx)
-        # WORKER_URL rejects CR/LF/whitespace/control chars before ::add-mask:: and GITHUB_OUTPUT
-        url_check_idx = content.find("vars.WORKER_URL must not contain CR, LF, whitespace, or control")
+        # WORKER_URL comes from secrets (never vars) and decoded wrangler.local.jsonc values are masked before Wrangler (SEC-024)
+        self.assertNotIn("vars.WORKER_URL", content)
+        self.assertIn("CONFIGURED_WORKER_URL: ${{ secrets.WORKER_URL }}", content)
+        url_check_idx = content.find("secrets.WORKER_URL must not contain CR, LF, whitespace, or control")
         self.assertIn("*[[:cntrl:]]*", content)
         url_regex_idx = content.find("[[ \"$CONFIGURED_WORKER_URL\" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^[:space:]]*)?$ ]]")
         mask_idx = content.find('echo "::add-mask::${CLEAN_URL}"')
@@ -84,8 +93,15 @@ class DeployWorkflowTests(unittest.TestCase):
         self.assertGreater(url_regex_idx, url_check_idx)
         self.assertLess(url_regex_idx, mask_idx)
         self.assertLess(mask_idx, output_idx)
-        # SMOKE_ACCESS_REQUIRED is trimmed (not internal-space-collapsed) and checked BEFORE empty key checks
+        config_mask_idx = content.find('CF_ACCESS_AUD", "CF_ACCESS_TEAM_DOMAIN')
+        self.assertGreater(config_mask_idx, mat_idx)
+        self.assertLess(config_mask_idx, mig_idx)
+        # Freshness check runs for both events and workflow_dispatch checks green ci.yml push run (SEC-027)
+        self.assertIn('actions/workflows/ci.yml/runs?event=push&head_sha=${TARGET_SHA}', content)
+        # SMOKE_ACCESS_REQUIRED passes --require-access and validates credentials before deploy (SEC-028, SEC-032)
+        self.assertIn("--require-access", content)
         smoke_norm_idx = content.find("SMOKE_ACCESS_REQUIRED_NORM=")
+        self.assertLess(smoke_norm_idx, deploy_idx)
         smoke_norm_line = content[smoke_norm_idx : content.find("\n", smoke_norm_idx)]
         self.assertNotIn("tr -d '[:space:]'", smoke_norm_line)
         self.assertIn("sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'", smoke_norm_line)

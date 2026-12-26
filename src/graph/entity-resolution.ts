@@ -2,6 +2,7 @@ import type { DecisionProvider } from "../ai/decisions";
 import type { EmbeddingProvider } from "../ai/embeddings";
 import { assertUtf8MaxBytes } from "../auth/scopes";
 import { type AuthContext, AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
+import { ServiceError } from "../services/errors";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
 import {
   createEntityUpsertStatement,
@@ -27,6 +28,7 @@ export const ENTITY_AUTO_MERGE_SCORE = 0.9;
 export const ENTITY_DECISION_MIN_SCORE = 0.72;
 export const ENTITY_VECTOR_TOP_K = 3;
 export const ENTITY_RESOLUTION_BATCH_SIZE = 10;
+const DEFAULT_ENTITY_DECISION_BUDGET = 100;
 
 export interface ResolveEntityBatchDeps {
   db: D1Database;
@@ -41,6 +43,7 @@ export interface ResolveEntityBatchInput {
   episodeUuid: string;
   entities: ExtractedEntity[];
   nowIso?: string;
+  decisionBudget?: { remaining: number };
 }
 
 export interface ResolveEntityBatchStats {
@@ -63,6 +66,7 @@ async function mergeEntityCandidate(
   item: NormalizedCandidate,
   nowIso: string,
   entityUpsertByUuid: Map<string, D1PreparedStatement>,
+  pendingEntityHashByUuid: Map<string, string>,
 ): Promise<{ textChanged: boolean; mergedSummary: string }> {
   const existingLabels = parseLabelsJson(mergeTarget.labels);
   const mergedLabels = mergeLabelArrays(existingLabels, item.labels);
@@ -90,11 +94,14 @@ async function mergeEntityCandidate(
         normalizedName: mergeTarget.normalized_name,
         labelsJson: JSON.stringify(mergedLabels),
         summary: mergedSummary,
-        textSha256: nextTextSha256,
+        textSha256: textChanged ? "" : nextTextSha256,
         attributesJson: attrsJson,
         nowIso,
       }),
     );
+    if (textChanged) {
+      pendingEntityHashByUuid.set(mergeTarget.uuid, nextTextSha256);
+    }
   }
 
   mergeTarget.labels = JSON.stringify(mergedLabels);
@@ -142,8 +149,10 @@ export async function resolveEntityBatch(
   const unresolved: NormalizedCandidate[] = [];
   const episodeEntityUuids = new Set<string>();
   const entityUpsertByUuid = new Map<string, D1PreparedStatement>();
+  const pendingEntityHashByUuid = new Map<string, string>();
   const vectorsToUpsertByUuid = new Map<string, VectorUpsertRecord>();
   const exactToReembed: Array<{ uuid: string; text: string }> = [];
+  const decisionBudget = input.decisionBudget ?? { remaining: DEFAULT_ENTITY_DECISION_BUDGET };
 
   for (const candidate of candidates) {
     const exact = existingByNorm.get(candidate.normalizedName);
@@ -158,6 +167,7 @@ export async function resolveEntityBatch(
         candidate,
         nowIso,
         entityUpsertByUuid,
+        pendingEntityHashByUuid,
       );
       if (merged.textChanged) {
         exactToReembed.push({
@@ -242,7 +252,11 @@ export async function resolveEntityBatch(
         if (topBackedMatch.score >= ENTITY_AUTO_MERGE_SCORE) {
           mergeTarget = matchedRow;
           stats.vectorAutoMerges += 1;
-        } else if (topBackedMatch.score >= ENTITY_DECISION_MIN_SCORE) {
+        } else if (
+          topBackedMatch.score >= ENTITY_DECISION_MIN_SCORE &&
+          decisionBudget.remaining > 0
+        ) {
+          decisionBudget.remaining -= 1;
           stats.decisionCalls += 1;
           const decision = await deps.decision.decideYesNo({
             instructions:
@@ -283,6 +297,7 @@ export async function resolveEntityBatch(
           item,
           nowIso,
           entityUpsertByUuid,
+          pendingEntityHashByUuid,
         );
 
         if (merged.textChanged) {
@@ -325,11 +340,12 @@ export async function resolveEntityBatch(
             normalizedName: item.normalizedName,
             labelsJson,
             summary: item.summary,
-            textSha256,
+            textSha256: "",
             attributesJson,
             nowIso,
           }),
         );
+        pendingEntityHashByUuid.set(newUuid, textSha256);
 
         vectorsToUpsertByUuid.set(newUuid, {
           kind: "e",
@@ -354,13 +370,36 @@ export async function resolveEntityBatch(
     );
   }
 
+  if (d1Statements.length > 0) {
+    try {
+      await deps.db.batch(d1Statements);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/NOT NULL constraint failed:\s*(?:entities|edges)\.group_id/i.test(msg)) {
+        throw new ServiceError(
+          409,
+          "group_conflict",
+          "Concurrent cross-group conflict detected while writing entities",
+        );
+      }
+      throw err;
+    }
+  }
+
   const vectorsToUpsert = Array.from(vectorsToUpsertByUuid.values());
   if (vectorsToUpsert.length > 0) {
     await deps.vectorize.upsertRecords(input.tenantId, input.groupId, vectorsToUpsert);
   }
 
-  if (d1Statements.length > 0) {
-    await deps.db.batch(d1Statements);
+  if (pendingEntityHashByUuid.size > 0) {
+    const stampStatements = Array.from(pendingEntityHashByUuid.entries()).map(([uuid, sha]) =>
+      deps.db
+        .prepare(
+          "UPDATE entities SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
+        )
+        .bind(sha, input.tenantId, input.groupId, uuid),
+    );
+    await deps.db.batch(stampStatements);
   }
 
   return { nameToUuid, stats };

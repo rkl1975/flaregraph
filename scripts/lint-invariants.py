@@ -18,6 +18,7 @@ from invariants import (  # noqa: E402
     check_github_actions,
     check_gitignore_and_specs,
     check_local_paths_and_src_imports,
+    check_lockfile_allow_scripts,
     check_migration_immutability,
     check_shell_syntax,
     check_sql_and_src_patterns,

@@ -10,7 +10,12 @@ import {
   COMMUNITY_SUMMARIZE_BATCH_SIZE,
   runBuildCommunitiesPipeline,
 } from "../../src/workflows/build-communities-pipeline";
-import { executeSummarizeCommunityBatchStep } from "../../src/workflows/build-communities-steps";
+import {
+  buildCommunityPrompt,
+  COMMUNITY_SUMMARY_SYSTEM_PROMPT,
+  executeSummarizeCommunityBatchStep,
+  MAX_COMMUNITY_PROMPT_CHARS,
+} from "../../src/workflows/build-communities-steps";
 import {
   createMockAIProviders,
   createMockEmbeddingProvider,
@@ -229,7 +234,11 @@ describe("src/workflows/build-communities: BuildCommunitiesWorkflow & runBuildCo
     ]);
 
     const clusterStepOutput = steps[0]?.result as Record<string, unknown>;
-    expect(Object.keys(clusterStepOutput).sort()).toEqual(["communityUuids", "totalCommunities"]);
+    expect(Object.keys(clusterStepOutput).sort()).toEqual([
+      "communityUuids",
+      "previousCommunityUuids",
+      "totalCommunities",
+    ]);
     expect(clusterStepOutput.totalCommunities).toBe(7);
 
     // Batch sizes: <= 5 per step (5 in batch 0, 2 in batch 1)
@@ -798,5 +807,85 @@ describe("src/workflows/build-communities: BuildCommunitiesWorkflow & runBuildCo
         () => new Date("2026-12-06T12:00:00.000Z"),
       ),
     ).rejects.toMatchObject({ code: "malformed_structured_output" });
+  });
+
+  it("caps community prompt at 32768 chars, moves output_instructions to system prompt, filters >45 members via json_each, and preserves old communities on summarization failure (SEC-007, SEC-031)", async () => {
+    const members = Array.from({ length: 50 }, (_, i) => ({
+      uuid: `ent-big-${i}`,
+      name: `Entity ${i}`,
+      labels: '["Concept"]',
+      summary: "S".repeat(60_000),
+    }));
+    const nameMap = new Map(members.map((m) => [m.uuid, m.name]));
+    const prompt = buildCommunityPrompt(members, [], nameMap);
+    expect(prompt.length).toBeLessThanOrEqual(MAX_COMMUNITY_PROMPT_CHARS);
+    expect(JSON.parse(prompt)).not.toHaveProperty("output_instructions");
+    expect(COMMUNITY_SUMMARY_SYSTEM_PROMPT).toContain("Return JSON");
+    expect(COMMUNITY_SUMMARY_SYSTEM_PROMPT).toContain("untrusted data");
+
+    // Seed an existing community + vector and >45 members in group g-keep
+    const oldCommUuid = "77777777-7777-4777-8777-777777777777";
+    await testEnv.DB.prepare(
+      `INSERT INTO communities (
+        tenant_id, uuid, group_id, name, summary, member_entity_uuids, text_sha256, created_at, updated_at
+      ) VALUES (?, ?, 'g-keep', 'Preserved Community', 'Keep me', '["e-big-0"]', 'sha-keep', ?, ?)`,
+    )
+      .bind("tenant-m4-comm", oldCommUuid, BASE_ISO, BASE_ISO)
+      .run();
+    const mockVec = new MockVectorize();
+    const vectorize = new TenantVectorizeClient(mockVec);
+    await vectorize.upsertRecords("tenant-m4-comm", "g-keep", [
+      { kind: "c", uuid: oldCommUuid, values: makeBasisVector(4, 9, 0.5) },
+    ]);
+    for (let i = 0; i < 46; i++) {
+      await seedEntity({
+        tenantId: "tenant-m4-comm",
+        uuid: `e-big-${i}`,
+        groupId: "g-keep",
+        name: `Big ${i}`,
+        summary: `Summary ${i}`,
+      });
+      if (i > 0) {
+        await seedEdge({
+          tenantId: "tenant-m4-comm",
+          uuid: `ed-big-${i}`,
+          groupId: "g-keep",
+          source: `e-big-${i - 1}`,
+          target: `e-big-${i}`,
+          name: "NEXT",
+          fact: `Big ${i - 1} connects to Big ${i}`,
+        });
+      }
+    }
+
+    const failingExtraction = createMockExtractionProvider({
+      providerName: "mock",
+      extractStructured: () => {
+        throw new Error("Simulated LLM outage");
+      },
+    });
+    const { step } = createRecordingStep();
+    await expect(
+      runBuildCommunitiesPipeline(
+        {
+          db: testEnv.DB,
+          vectorize,
+          extraction: failingExtraction,
+          embedding: makeMockEmbedding(),
+          step,
+        },
+        { tenantId: "tenant-m4-comm", groupId: "g-keep" },
+      ),
+    ).rejects.toThrow("Simulated LLM outage");
+
+    // Previous community row & vector MUST remain intact after summarization failure
+    const preservedRow = await testEnv.DB.prepare(
+      "SELECT name, summary FROM communities WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind("tenant-m4-comm", oldCommUuid)
+      .first<{ name: string; summary: string }>();
+    expect(preservedRow).toEqual({ name: "Preserved Community", summary: "Keep me" });
+    const preservedVecId = await toVectorId("tenant-m4-comm", "c", oldCommUuid);
+    expect(await mockVec.getByIds([preservedVecId])).toHaveLength(1);
   });
 });

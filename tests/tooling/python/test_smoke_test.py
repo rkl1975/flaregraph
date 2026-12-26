@@ -673,6 +673,38 @@ class SmokeScriptTests(unittest.TestCase):
                     )
                     self.assertNotEqual(res_mcp.returncode, 0, mcp_body)
 
+    def test_require_access_verifies_access_less_request_is_rejected(self) -> None:
+        env = clean_probe_env()
+        env["API_KEY"] = TEST_SMOKE_KEY
+        env["SMOKE_CF_ACCESS_CLIENT_ID"] = TEST_ACCESS_ID
+        env["SMOKE_CF_ACCESS_CLIENT_SECRET"] = TEST_ACCESS_SECRET
+
+        # Server enforcing Access rejects Access-less probe with 403 -> PASS 7/7
+        stub_enforced, _ = make_smoke_server(require_access=True)
+        with stub_enforced:
+            res_ok = subprocess.run(
+                ["bash", str(SMOKE_SCRIPT), "--url", stub_enforced.url, "--require-access"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_ok.returncode, 0, f"stdout={res_ok.stdout}\nstderr={res_ok.stderr}")
+            self.assertIn("7/7 checks", res_ok.stdout)
+
+        # Server ignoring Access returns 200 without Access headers -> FAIL 7/7
+        stub_open, _ = make_smoke_server(require_access=False)
+        with stub_open:
+            res_bad = subprocess.run(
+                ["bash", str(SMOKE_SCRIPT), "--url", stub_open.url, "--require-access"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(res_bad.returncode, 0)
+            self.assertIn("FAIL [7/7]", res_bad.stderr)
+
     def test_smoke_test_traps_signals_and_cleans_tmpdir(self) -> None:
         script_text = (REPO_ROOT / "scripts" / "smoke-test.sh").read_text(encoding="utf-8")
         self.assertIn("trap 'exit 129' HUP", script_text)

@@ -6,6 +6,7 @@ import { ClearGraphSchema } from "../../src/schemas/synthesis";
 import {
   buildCommunitiesService,
   clearGraphService,
+  createKeyService,
   getStatusService,
   importRecordsService,
   resolveServiceDeps,
@@ -323,5 +324,109 @@ describe("src/services: admin, status, and build_communities hardening", () => {
       "SELECT COUNT(*) AS count FROM edges WHERE tenant_id = 't-sec'",
     ).first<{ count: number }>();
     expect(Number(edgeCount?.count ?? 0)).toBe(0);
+  });
+
+  it("blocks secrets in importRecordsService (SEC-005), enforces strict schemas with camelCase clear_graph compatibility (SEC-011), and enforces key lineage + minter active recheck (SEC-015)", async () => {
+    await seedTenant(testEnv.DB, { id: "t-sec-ops", name: "Sec Ops Tenant" });
+    const bootstrapAuth = {
+      kind: "bootstrap" as const,
+      tenantId: "__platform__",
+      keyId: "bootstrap",
+      scopes: ["read", "write", "admin"] as ("read" | "write" | "admin")[],
+      allowedGroupIds: null,
+    };
+    const loggedEvents: Array<{ msg: string; fields: Record<string, unknown> }> = [];
+    const deps = resolveServiceDeps(testEnv, {
+      vectorize: new TenantVectorizeClient(new MockVectorize()),
+      logger: {
+        info(msg: string, fields: Record<string, unknown>) {
+          loggedEvents.push({ msg, fields });
+        },
+        warn() {},
+        error() {},
+        debug() {},
+      } as unknown as import("../../src/observability/logger").StructuredLogger,
+    });
+
+    // SEC-005: secret in import attributes rejected before D1 writes
+    const fgSecret = ["fg", "0123456789abcdef", "A".repeat(24)].join("_");
+    await expect(
+      importRecordsService(deps, bootstrapAuth, {
+        tenant_id: "t-sec-ops",
+        entities: [
+          {
+            uuid: "imp-sec-1",
+            group_id: "g1",
+            name: "Clean",
+            attributes: { leaked: fgSecret },
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ status: 400, code: "secret_detected" });
+
+    // SEC-011: camelCase/unknown restriction fields on createKeyService rejected with 400 & 0 rows
+    await expect(
+      createKeyService(deps, bootstrapAuth, {
+        tenant_id: "t-sec-ops",
+        scopes: ["read"],
+        allowedGroupIds: ["g1"],
+      }),
+    ).rejects.toMatchObject({ status: 400, code: "validation_error" });
+    await expect(
+      clearGraphService(deps, bootstrapAuth, {
+        tenant_id: "t-sec-ops",
+        group_typo: "g1",
+        dry_run: true,
+      }),
+    ).rejects.toMatchObject({ status: 400, code: "validation_error" });
+    // Intended camelCase alias still succeeds on clear_graph
+    const camelClear = await clearGraphService(deps, bootstrapAuth, {
+      tenantId: "t-sec-ops",
+      groupId: "g1",
+      dryRun: true,
+    });
+    expect(camelClear).toMatchObject({ dry_run: true });
+
+    // SEC-015: mint parent key via bootstrap, mint child key via parent, check lineage + log + revoke dry-run impact + revoked minter failure
+    const parent = await createKeyService(deps, bootstrapAuth, {
+      tenant_id: "t-sec-ops",
+      scopes: ["read", "write", "admin"],
+    });
+    expect(parent.key.created_by_key_id).toBe("bootstrap");
+
+    const parentAuth = makeApiKeyAuth({
+      tenantId: "t-sec-ops",
+      keyId: parent.key.id,
+      scopes: ["read", "write", "admin"],
+      allowedGroupIds: null,
+    });
+    const child = await createKeyService(deps, parentAuth, {
+      scopes: ["read"],
+      allowed_group_ids: ["g1"],
+    });
+    expect(child.key.created_by_key_id).toBe(parent.key.id);
+
+    const mintLog = loggedEvents.find(
+      (e) => e.msg === "key_minted" && e.fields.key_id === child.key.id,
+    );
+    expect(mintLog).toBeDefined();
+    expect(JSON.stringify(mintLog)).not.toContain(child.api_key);
+
+    const dryRevoke = (await revokeKeyService(deps, bootstrapAuth, {
+      tenant_id: "t-sec-ops",
+      id: parent.key.id,
+      dry_run: true,
+    })) as unknown as { impact: { child_key_count: number; child_key_ids: string[] } };
+    expect(dryRevoke.impact.child_key_count).toBe(1);
+    expect(dryRevoke.impact.child_key_ids).toEqual([child.key.id]);
+
+    // Revoking parent blocks subsequent child minting with 401 and 0 new rows
+    await testEnv.DB.prepare("UPDATE api_keys SET revoked_at = ? WHERE tenant_id = ? AND id = ?")
+      .bind(Date.now(), "t-sec-ops", parent.key.id)
+      .run();
+    await expect(createKeyService(deps, parentAuth, { scopes: ["read"] })).rejects.toMatchObject({
+      status: 401,
+      code: "unauthorized",
+    });
   });
 });

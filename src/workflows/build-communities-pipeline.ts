@@ -8,7 +8,9 @@ import type { TenantVectorizeClient } from "../vector/client";
 import {
   type ClusterGraphResult,
   executeClusterGraphStep,
+  executePruneReplacedCommunitiesStep,
   executeSummarizeCommunityBatchStep,
+  type PruneReplacedCommunitiesResult,
   type SummarizeCommunityBatchResult,
 } from "./build-communities-steps";
 
@@ -72,6 +74,19 @@ export async function runBuildCommunitiesPipeline(
     );
 
     summarizedCount += batchRes.updatedCount;
+  }
+
+  if (clusterResult.previousCommunityUuids.length > 0) {
+    await deps.step.do(
+      "prune-replaced-communities",
+      (): Promise<PruneReplacedCommunitiesResult> =>
+        executePruneReplacedCommunitiesStep(
+          deps.db,
+          deps.vectorize,
+          params,
+          clusterResult.previousCommunityUuids,
+        ),
+    );
   }
 
   return {

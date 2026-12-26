@@ -25,7 +25,7 @@ export const CreateTenantSchema = z.object({
 });
 export type CreateTenantSchemaInput = z.infer<typeof CreateTenantSchema>;
 
-export const CreateKeySchema = z.object({
+export const CreateKeySchema = z.strictObject({
   tenant_id: TenantIdSchema.optional(),
   label: z.string().trim().min(1).max(64).nullable().optional(),
   scopes: z.array(ScopeSchema).min(1),
@@ -74,10 +74,10 @@ export type ImportEpisodeRecord = z.infer<typeof ImportEpisodeRecordSchema>;
 export const ImportEntityRecordSchema = z.object({
   uuid: RecordIdSchema,
   group_id: GroupIdSchema.default("main"),
-  name: NonEmptyStringSchema,
-  normalized_name: NonEmptyStringSchema.optional(),
-  labels: z.array(NonEmptyStringSchema).default(["Entity"]),
-  summary: z.string().default(""),
+  name: NonEmptyStringSchema.max(512),
+  normalized_name: NonEmptyStringSchema.max(512).optional(),
+  labels: z.array(NonEmptyStringSchema.max(64)).max(20).default(["Entity"]),
+  summary: z.string().max(8192).default(""),
   text_sha256: NonEmptyStringSchema.optional(),
   attributes: z.record(z.string(), z.unknown()).nullable().optional(),
   created_at: CanonicalIsoTimestampSchema.optional(),
@@ -98,8 +98,8 @@ export const ImportEdgeRecordSchema = z.object({
   group_id: GroupIdSchema.default("main"),
   source_node_uuid: RecordIdSchema,
   target_node_uuid: RecordIdSchema,
-  name: NonEmptyStringSchema,
-  fact: NonEmptyStringSchema,
+  name: NonEmptyStringSchema.max(512),
+  fact: NonEmptyStringSchema.max(8192),
   text_sha256: NonEmptyStringSchema.optional(),
   episodes: z.array(RecordIdSchema).default([]),
   created_at: CanonicalIsoTimestampSchema.optional(),

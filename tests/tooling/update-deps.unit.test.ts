@@ -18,16 +18,25 @@ describe("scripts/lib/deps-planner.mjs", () => {
       major: false,
       skipVerify: false,
       syncAllowScripts: false,
+      reviewedPins: [],
       json: false,
       help: false,
     });
     expect(
-      parseArgs(["--apply", "--major", "--skip-verify", "--sync-allow-scripts", "--json"]),
+      parseArgs([
+        "--apply",
+        "--major",
+        "--skip-verify",
+        "--sync-allow-scripts",
+        "workerd@1.20261215.0",
+        "--json",
+      ]),
     ).toEqual({
       apply: true,
       major: true,
       skipVerify: true,
       syncAllowScripts: true,
+      reviewedPins: ["workerd@1.20261215.0"],
       json: true,
       help: false,
     });
@@ -35,13 +44,13 @@ describe("scripts/lib/deps-planner.mjs", () => {
     expect(() => parseArgs(["--bogus"])).toThrow(/Unknown argument/);
   });
 
-  it("uses --ignore-scripts, gates allowScripts sync, and audits all dependencies in update-deps.mjs", () => {
+  it("uses --ignore-scripts, gates allowScripts sync on explicit pins without re-installing, and audits all dependencies in update-deps.mjs", () => {
     const scriptSource = fs.readFileSync(
       path.resolve(import.meta.dirname, "../../scripts/update-deps.mjs"),
       "utf-8",
     );
     expect(scriptSource).toContain('["install", "--ignore-scripts"]');
-    expect(scriptSource).toContain("!opts.syncAllowScripts");
+    expect(scriptSource).toContain("if (opts.syncAllowScripts)");
     expect(scriptSource).toContain("if (!hasEligible && !syncedAllowScripts)");
     expect(scriptSource).toContain('["audit", "--audit-level=high"]');
     expect(scriptSource).not.toContain("--omit=dev");
@@ -167,6 +176,23 @@ describe("scripts/lib/deps-planner.mjs", () => {
     });
     expect(result.changedPackages).toEqual([
       { name: "workerd", from: "1.20261208.1", to: "1.20261215.0" },
+    ]);
+    expect(result.unpinnedPackages).toEqual([]);
+
+    // Nested hasInstallScript copy evading top-level lookup is caught (SEC-022)
+    const nestedLock = {
+      packages: {
+        "node_modules/esbuild": { version: "0.28.2", hasInstallScript: true },
+        "node_modules/vite/node_modules/esbuild": { version: "0.28.9", hasInstallScript: true },
+      },
+    };
+    const nestedResult = syncAllowScripts(allowScripts, nestedLock);
+    expect(nestedResult.unpinnedPackages).toEqual([
+      {
+        name: "esbuild",
+        path: "node_modules/vite/node_modules/esbuild",
+        version: "0.28.9",
+      },
     ]);
   });
 });

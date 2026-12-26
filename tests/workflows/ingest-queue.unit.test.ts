@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AuthError } from "../../src/auth/types";
+import { sha256Hex } from "../../src/lib/crypto";
 import type { AppEnv } from "../../src/types/env";
 import type { AddEpisodeParams } from "../../src/types/workflows";
 import * as ingestQueueModule from "../../src/workflows/ingest-queue";
@@ -120,8 +121,9 @@ describe("src/workflows/ingest-queue (pure Node): queue math, partitioning, and 
   it("handles duplicate redeliveries idempotently and retries transient failures with backoff", async () => {
     const acked: string[] = [];
     const retried: Array<{ id: string; delaySeconds?: number }> = [];
-    const dupWorkflowId = await deriveIngestWorkflowId("t-queue", "ep-dup");
-    const failWorkflowId = await deriveIngestWorkflowId("t-queue", "ep-fail");
+    const bodySha = await sha256Hex("Body");
+    const dupWorkflowId = await deriveIngestWorkflowId("t-queue", "personal", "ep-dup", bodySha);
+    const failWorkflowId = await deriveIngestWorkflowId("t-queue", "personal", "ep-fail", bodySha);
     const seen = new Set<string>([dupWorkflowId]);
 
     const addEpisode = createStubAddEpisodeWorkflow({
@@ -178,11 +180,22 @@ describe("src/workflows/ingest-queue (pure Node): queue math, partitioning, and 
     expect(retried).toEqual([{ id: "m-fail", delaySeconds: 40 }]);
   });
 
-  it("isolates Workflow IDs across tenants using identical caller-supplied UUIDs and unsafe chars", async () => {
-    const wfA = await deriveIngestWorkflowId("tenant-a", "ep:shared/1");
-    const wfB = await deriveIngestWorkflowId("tenant-b", "ep:shared/1");
+  it("isolates Workflow IDs across tenants, groups, and content hashes (SEC-016)", async () => {
+    const bodySha = await sha256Hex("Body");
+    const otherBodySha = await sha256Hex("Different body");
+    const wfA = await deriveIngestWorkflowId("tenant-a", "personal", "ep:shared/1", bodySha);
+    const wfB = await deriveIngestWorkflowId("tenant-b", "personal", "ep:shared/1", bodySha);
+    const wfGroupB = await deriveIngestWorkflowId("tenant-a", "work", "ep:shared/1", bodySha);
+    const wfDiffBody = await deriveIngestWorkflowId(
+      "tenant-a",
+      "personal",
+      "ep:shared/1",
+      otherBodySha,
+    );
 
     expect(wfA).not.toBe(wfB);
+    expect(wfA).not.toBe(wfGroupB);
+    expect(wfA).not.toBe(wfDiffBody);
     expect(wfA).toMatch(/^ep_[0-9a-f]{32}$/);
     expect(wfB).toMatch(/^ep_[0-9a-f]{32}$/);
 

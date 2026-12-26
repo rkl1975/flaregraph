@@ -17,7 +17,7 @@ import {
 export const AddMemorySchema = z
   .object({
     tenant_id: TenantIdSchema.optional(),
-    name: NonEmptyStringSchema,
+    name: NonEmptyStringSchema.max(512),
     episode_body: z.string().min(1).max(MAX_EPISODE_BODY_CHARS).optional(),
     content: z.string().min(1).max(MAX_EPISODE_BODY_CHARS).optional(),
     group_id: GroupIdSchema.default("main"),
@@ -26,7 +26,7 @@ export const AddMemorySchema = z
     agent_id: z.string().trim().min(1).max(128).optional(),
     reference_time: IsoTimestampSchema.optional(),
     uuid: RecordIdSchema.optional(),
-    saga: NonEmptyStringSchema.optional(),
+    saga: NonEmptyStringSchema.max(512).optional(),
     saga_previous_episode_uuid: RecordIdSchema.optional(),
     entity_types: BoundedTypeHintRecordSchema.optional(),
     edge_types: BoundedTypeHintRecordSchema.optional(),
@@ -49,7 +49,7 @@ export type AddMemoryBatchInput = z.infer<typeof AddMemoryBatchSchema>;
 
 export const SearchFactsSchema = z.object({
   tenant_id: TenantIdSchema.optional(),
-  query: NonEmptyStringSchema,
+  query: NonEmptyStringSchema.max(2000),
   group_ids: z.array(GroupIdSchema).max(MAX_SEARCH_LIMIT).optional(),
   max_facts: z.number().int().min(1).max(MAX_SEARCH_LIMIT).default(10),
   center_node_uuid: RecordIdSchema.optional(),
@@ -66,7 +66,7 @@ export type SearchFactsInput = z.infer<typeof SearchFactsSchema>;
 
 export const SearchNodesSchema = z.object({
   tenant_id: TenantIdSchema.optional(),
-  query: NonEmptyStringSchema,
+  query: NonEmptyStringSchema.max(2000),
   group_ids: z.array(GroupIdSchema).max(MAX_SEARCH_LIMIT).optional(),
   max_nodes: z.number().int().min(1).max(MAX_SEARCH_LIMIT).default(10),
   center_node_uuid: RecordIdSchema.optional(),
@@ -81,17 +81,17 @@ export type SearchNodesInput = z.infer<typeof SearchNodesSchema>;
 
 export const TripletEntitySchema = z.object({
   uuid: RecordIdSchema.optional(),
-  name: NonEmptyStringSchema,
-  labels: z.array(NonEmptyStringSchema).optional(),
-  summary: z.string().optional(),
+  name: NonEmptyStringSchema.max(512),
+  labels: z.array(NonEmptyStringSchema.max(64)).max(20).optional(),
+  summary: z.string().max(8192).optional(),
   attributes: z.record(z.string(), z.unknown()).nullable().optional(),
 });
 export type TripletEntitySchemaInput = z.infer<typeof TripletEntitySchema>;
 
 export const TripletEdgeSchema = z.object({
   uuid: RecordIdSchema.optional(),
-  name: NonEmptyStringSchema,
-  fact: NonEmptyStringSchema,
+  name: NonEmptyStringSchema.max(512),
+  fact: NonEmptyStringSchema.max(8192),
   valid_at: CanonicalIsoTimestampSchema.nullable().optional(),
   invalid_at: CanonicalIsoTimestampSchema.nullable().optional(),
   expired_at: CanonicalIsoTimestampSchema.nullable().optional(),

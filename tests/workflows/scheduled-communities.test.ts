@@ -67,7 +67,7 @@ describe("src/workflows/scheduled-communities: feature-flagged scheduled build_c
       return { id: `wf-${counter}-${params.groupId}` };
     });
 
-    // Cap to 1 -> picks most recently updated stale group (g-stale-2)
+    // Cap to 1 -> picks oldest/never-built stale group (g-stale-1 has NULL latest_community_at) (SEC-030)
     const capped = await runScheduledCommunities(
       {
         ...testEnv,
@@ -81,9 +81,9 @@ describe("src/workflows/scheduled-communities: feature-flagged scheduled build_c
     );
     expect(capped.enabled).toBe(true);
     expect(capped.enqueued).toBe(1);
-    expect(capped.groups[0]?.groupId).toBe("g-stale-2");
+    expect(capped.groups[0]?.groupId).toBe("g-stale-1");
 
-    // Cap to 5 -> picks both stale groups, skips g-fresh
+    // Cap to 5 -> picks never-built g-stale-1 first, then g-stale-2, skips g-fresh
     wfCreate.mockClear();
     const allStale = await runScheduledCommunities(
       {
@@ -98,7 +98,7 @@ describe("src/workflows/scheduled-communities: feature-flagged scheduled build_c
     );
     expect(allStale.enqueued).toBe(2);
     expect(allStale.failed).toBe(0);
-    expect(allStale.groups.map((g) => g.groupId)).toEqual(["g-stale-2", "g-stale-1"]);
+    expect(allStale.groups.map((g) => g.groupId)).toEqual(["g-stale-1", "g-stale-2"]);
   });
 
   it("enforces per-tenant round-robin fairness and isolates per-group enqueue errors", async () => {

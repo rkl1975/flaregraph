@@ -13,7 +13,7 @@ import type { ResolveServiceDepsOverrides, ServiceRuntimeDeps } from "./services
 import type { AppEnv } from "./types/env";
 import { AddEpisodeWorkflow } from "./workflows/add-episode";
 import { BuildCommunitiesWorkflow } from "./workflows/build-communities";
-import { handleIngestQueueBatch } from "./workflows/ingest-queue";
+import { handleIngestDlqBatch, handleIngestQueueBatch } from "./workflows/ingest-queue";
 import { ReembedGraphWorkflow } from "./workflows/reembed-graph";
 import { runScheduledCommunities } from "./workflows/scheduled-communities";
 
@@ -78,6 +78,14 @@ export default {
     );
   },
   async queue(batch: MessageBatch<unknown>, env: AppEnv): Promise<void> {
+    if (
+      batch.queue === "flaregraph-ingest-dlq" ||
+      batch.queue === "flaregraph-ingest-dlq-staging"
+    ) {
+      const logger = createLogger({ component: "ingest-dlq" });
+      await handleIngestDlqBatch(batch, env, { logger });
+      return;
+    }
     const logger = createLogger({ component: "ingest-queue" });
     await handleIngestQueueBatch(
       batch as MessageBatch<import("./types/workflows").AddEpisodeParams>,

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   detectSecretInEpisodeFields,
   detectSecretInText,
+  detectSecretInUnknownValue,
   normalizeEpisodeContent,
 } from "../../src/security/ingest-hygiene";
 
@@ -119,5 +120,39 @@ describe("src/security/ingest-hygiene: normalizers and secret guardrail", () => 
         edgeTypes: { AUTH_WITH: `key ${googleKey}` },
       }),
     ).toEqual({ category: "google_api_key" });
+  });
+
+  it("catches JSON-escaped whitespace boundaries in source='json' and scans nested objects via detectSecretInUnknownValue (SEC-003, SEC-005)", () => {
+    const fgKey = `fg_0123456789abcdef_${"a".repeat(24)}`;
+    const googleKey = `AIzaSy${"B".repeat(33)}`;
+    const ghToken = `ghp_${"c".repeat(24)}`;
+    const openaiKey = `sk-proj-${"d".repeat(24)}`;
+    const awsKey = `AKIA${"G".repeat(16)}`;
+    const bearer = `Bearer ${"Z".repeat(24)}`;
+
+    for (const esc of ["\\n", "\\t", "\\r", "\\b", "\\f", "\\u0020"]) {
+      for (const [tok, category] of [
+        [fgKey, "flaregraph_api_key"],
+        [googleKey, "google_api_key"],
+        [ghToken, "github_token"],
+        [openaiKey, "openai_api_key"],
+        [awsKey, "aws_access_key"],
+        [bearer, "bearer_token"],
+      ] as const) {
+        const content = `{"note":"hello${esc}${tok}"}`;
+        const hit = detectSecretInEpisodeFields({
+          groupId: "personal",
+          name: "JSON Secret",
+          source: "json",
+          content,
+        });
+        expect(hit, `missed ${category} after ${esc}`).toEqual({ category });
+      }
+    }
+
+    expect(detectSecretInUnknownValue({ a: [{ [fgKey]: "v" }] })).toEqual({
+      category: "flaregraph_api_key",
+    });
+    expect(detectSecretInUnknownValue({ clean: "safe text", count: 3 })).toBeNull();
   });
 });

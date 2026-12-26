@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import json
 from pathlib import Path
 import re
 
@@ -177,4 +178,49 @@ def check_local_paths(root: Path) -> list[str]:
             errors.append(
                 f"[no-local-paths] Local host path leak in {rel}:{lineno}: {match.group(0)}"
             )
+    return errors
+
+
+def check_lockfile_allow_scripts(root: Path) -> list[str]:
+    """Fail if any package-lock.json entry with hasInstallScript lacks an exact allowScripts pin (SEC-023)."""
+    pkg_path = root / "package.json"
+    lock_path = root / "package-lock.json"
+    if not pkg_path.is_file() or not lock_path.is_file():
+        return []
+
+    errors: list[str] = []
+    try:
+        pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
+        lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return [f"[allow-scripts] Failed to parse package.json/package-lock.json: {exc}"]
+
+    allow_scripts = pkg.get("allowScripts")
+    if not isinstance(allow_scripts, dict):
+        allow_scripts = {}
+
+    packages = lock.get("packages")
+    if not isinstance(packages, dict):
+        return []
+
+    for rel_pkg, entry in sorted(packages.items()):
+        if not rel_pkg or not isinstance(entry, dict):
+            continue
+        if entry.get("hasInstallScript") is not True:
+            continue
+        version = entry.get("version")
+        if not isinstance(version, str) or not version:
+            errors.append(
+                f"[allow-scripts] Lockfile entry '{rel_pkg}' has hasInstallScript=true without version"
+            )
+            continue
+        if "node_modules/" not in rel_pkg:
+            continue
+        name = rel_pkg.rsplit("node_modules/", 1)[-1]
+        pin = f"{name}@{version}"
+        if allow_scripts.get(pin) is not True:
+            errors.append(
+                f"[allow-scripts] Unpinned install script entry '{rel_pkg}' ({pin}) missing from package.json allowScripts"
+            )
+
     return errors

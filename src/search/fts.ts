@@ -8,12 +8,12 @@ import {
 } from "./common";
 
 export const DEFAULT_FTS_MAX_TOKENS = 16;
+export const MAX_FTS_TOKEN_LENGTH = 64;
 export const DEFAULT_FTS_LIMIT = 30;
 export const MAX_FTS_LIMIT = 100;
 
 const FTS5_OPERATOR_KEYWORDS = new Set(["AND", "OR", "NOT", "NEAR"]);
-const TOKEN_PATTERN = /[\p{L}\p{N}_]+/gu;
-const PURE_UNDERSCORE_PATTERN = /^_+$/;
+const TOKEN_PATTERN = /[\p{L}\p{N}]+/gu;
 
 export interface EntityFtsHit extends EntityRecord {
   bm25_score: number;
@@ -43,8 +43,9 @@ export interface SearchEdgesFtsParams {
 
 /**
  * Sanitizes an untrusted user query string into a safe FTS5 MATCH expression:
- * - Splits into Unicode alphanumeric/underscore tokens (stripping :, *, ^, (), ", -, +, etc.)
- * - Drops standalone FTS5 operator keywords (AND, OR, NOT, NEAR) and pure-underscore tokens
+ * - Splits into Unicode alphanumeric subword tokens (matching FTS5 unicode61 splitting on `_`)
+ * - Drops standalone FTS5 operator keywords (AND, OR, NOT, NEAR)
+ * - Caps individual token length at <= 64 chars
  * - Deduplicates while preserving token order and caps at <= 16 tokens
  * - Quotes each token safely and joins with ` OR `
  * Returns "" if no valid tokens remain.
@@ -72,10 +73,12 @@ export function sanitizeFtsQuery(raw: string, maxTokens = DEFAULT_FTS_MAX_TOKENS
   const tokens: string[] = [];
 
   for (const match of trimmed.matchAll(TOKEN_PATTERN)) {
-    const token = match[0];
-    if (!token || PURE_UNDERSCORE_PATTERN.test(token)) {
+    const rawToken = match[0];
+    if (!rawToken) {
       continue;
     }
+    const token =
+      rawToken.length > MAX_FTS_TOKEN_LENGTH ? rawToken.slice(0, MAX_FTS_TOKEN_LENGTH) : rawToken;
     if (FTS5_OPERATOR_KEYWORDS.has(token)) {
       continue;
     }

@@ -94,6 +94,10 @@ export function createEntityUpsertStatement(
         tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, attributes, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(tenant_id, uuid) DO UPDATE SET
+        group_id = CASE
+          WHEN entities.group_id = excluded.group_id THEN entities.group_id
+          ELSE NULL
+        END,
         labels = excluded.labels,
         summary = excluded.summary,
         text_sha256 = excluded.text_sha256,

@@ -99,6 +99,18 @@ class SqlTenantInvariantTests(DiffBaseTestCase):
                 "db.prepare('SELECT e.uuid FROM episodes e LEFT JOIN entities n ON n.uuid = e.uuid WHERE e.tenant_id = ?');",
                 "db['prepare']('SELECT uuid FROM episodes');",
                 "db[\"exec\"]('DELETE FROM episodes');",
+                "db.prepare('SELECT uuid FROM episodes WHERE tenant_id = ?\\nOR 1=1');",
+                "db.prepare('WITH s AS (SELECT tenant_id FROM tenants WHERE tenant_id = ?) SELECT e.* FROM s JOIN edges e ON e.tenant_id = s.tenant_id WHERE s.tenant_id = ?');",
+                "db.prepare('SELECT e.uuid FROM episodes e JOIN edges ed ON ed.tenant_id = e.tenant_id OR 1=1 WHERE e.tenant_id = ?');",
+                "db.prepare('SELECT uuid FROM (episodes) WHERE uuid = ?');",
+                "db.prepare('WITH episodes AS (SELECT 1 AS tenant_id) SELECT * FROM main.episodes WHERE uuid = ?');",
+                "db.prepare(`SELECT uuid FROM episodes ${join} WHERE tenant_id = ?`);",
+                "const replacedSql = 'SELECT uuid FROM episodes WHERE tenant_id = ?'.replace('tenant_id', 'uuid'); db.prepare(replacedSql);",
+                "const concatSql = 'SELECT uuid FROM episodes WHERE tenant_id = ?'.concat(' OR 1=1'); db.prepare(concatSql);",
+                "const cmtConds = ['tenant_id = ?', \"' OR 1=1 --\"]; db.prepare(`SELECT uuid FROM episodes WHERE ${cmtConds.join(' AND ')}`);",
+                "const { prepare } = db; prepare('SELECT * FROM episodes');",
+                "const bound = db.prepare.bind(db); bound('SELECT * FROM episodes');",
+                "db /* bypass */.prepare('SELECT * FROM episodes');",
             ]
             (root / "src" / "bad.ts").write_text("\n".join(bad_lines) + "\n", encoding="utf-8")
             errs = LINT.check_static_tenant_scoping(root)

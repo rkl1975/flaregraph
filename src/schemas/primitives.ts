@@ -52,10 +52,12 @@ export type EpisodeSource = z.infer<typeof EpisodeSourceSchema>;
 export const NonEmptyStringSchema = z.string().trim().min(1);
 export const RecordIdSchema = z.string().trim().min(1).max(128);
 
+export const MAX_ISO_YEAR = 2100;
+
 export function canonicalizeIsoTimestamp(value: string): string {
   const parsedMs = Date.parse(value);
-  if (!Number.isFinite(parsedMs)) {
-    throw new Error("Must be a valid ISO-8601 timestamp");
+  if (!Number.isFinite(parsedMs) || new Date(parsedMs).getUTCFullYear() > MAX_ISO_YEAR) {
+    throw new Error(`Must be a valid ISO-8601 timestamp on or before year ${MAX_ISO_YEAR}`);
   }
   return new Date(parsedMs).toISOString();
 }
@@ -64,9 +66,15 @@ export const IsoTimestampSchema = z
   .string()
   .trim()
   .min(1)
-  .refine((value) => Number.isFinite(Date.parse(value)), {
-    message: "Must be a valid ISO-8601 timestamp",
-  });
+  .refine(
+    (value) => {
+      const parsedMs = Date.parse(value);
+      return Number.isFinite(parsedMs) && new Date(parsedMs).getUTCFullYear() <= MAX_ISO_YEAR;
+    },
+    {
+      message: `Must be a valid ISO-8601 timestamp on or before year ${MAX_ISO_YEAR}`,
+    },
+  );
 
 export const CanonicalIsoTimestampSchema = IsoTimestampSchema.transform(canonicalizeIsoTimestamp);
 

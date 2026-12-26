@@ -158,6 +158,40 @@ describe("src/services/groups: registry (POST/GET /v1/groups, MCP register_group
     expect(goodTriplet.status).toBe(200);
   });
 
+  it("blocks restricted non-admin write keys from activating strict group mode on a 0-group tenant (SEC-014)", async () => {
+    const blocked = await req("/v1/groups", restrictedWriteKey, {
+      method: "POST",
+      body: JSON.stringify({ group_id: "personal" }),
+    });
+    expect(blocked.status).toBe(403);
+
+    // Other unregistered group stays writable because strict mode was not enabled
+    const groupBWrite = await req("/v1/triplets", writeKey, {
+      method: "POST",
+      body: JSON.stringify({
+        group_id: "other-group",
+        source_entity: { name: "Alpha" },
+        target_entity: { name: "Beta" },
+        edge: { name: "LINKS", fact: "Alpha links Beta" },
+      }),
+    });
+    expect(groupBWrite.status).toBe(200);
+
+    // Unrestricted write key can register the first group and activate strict mode
+    const firstAllowed = await req("/v1/groups", writeKey, {
+      method: "POST",
+      body: JSON.stringify({ group_id: "personal" }),
+    });
+    expect(firstAllowed.status).toBe(201);
+
+    // Once strict mode is active, restricted key can idempotently update its own allowed group
+    const restrictedUpdate = await req("/v1/groups", restrictedWriteKey, {
+      method: "POST",
+      body: JSON.stringify({ group_id: "personal", description: "Updated by restricted key" }),
+    });
+    expect(restrictedUpdate.status).toBe(200);
+  });
+
   it("enforces read/write scopes and allowed_group_ids isolation on group registry", async () => {
     await req("/v1/groups", writeKey, {
       method: "POST",

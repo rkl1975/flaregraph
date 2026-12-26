@@ -46,18 +46,49 @@ class WranglerInvariantTests(DiffBaseTestCase):
             root = Path(td)
             scaffold_minimal_repo(root)
 
-            # Valid local config with allowed extra keys passes
+            # Valid local config with allowed extra keys and explicit empty staging routes passes
             local_cfg = make_valid_wrangler()
             local_cfg["account_id"] = "acct-" + "123"
             local_cfg["routes"] = [{"pattern": "mem.example.com", "custom_domain": True}]
             local_cfg["preview_urls"] = False
             local_cfg["d1_databases"][0]["database_id"] = PROD_UUID
             local_cfg["env"]["staging"]["d1_databases"][0]["database_id"] = STAGING_UUID
+            local_cfg["env"]["staging"]["routes"] = []
             local_cfg["vars"]["CF_ACCESS_ENABLED"] = "true"
             local_cfg["vars"]["CF_ACCESS_AUD"] = aud_marker
             local_cfg["vars"]["CF_ACCESS_TEAM_DOMAIN"] = "team.cloudflareaccess.com"
             (root / "wrangler.local.jsonc").write_text(json.dumps(local_cfg), encoding="utf-8")
             self.assertEqual(LINT.check_wrangler_config(root), [])
+
+            # Omitting staging routes when top-level routes exist, overlapping route patterns, or reusing prod Worker name fail (SEC-009)
+            bad_route_inherit = json.loads(json.dumps(local_cfg))
+            del bad_route_inherit["env"]["staging"]["routes"]
+            bad_route_inherit["env"]["staging"]["name"] = "flaregraph"
+            (root / "wrangler.local.jsonc").write_text(json.dumps(bad_route_inherit), encoding="utf-8")
+            errs_inherit = "\n".join(LINT.check_wrangler_config(root))
+            self.assertIn("must explicitly set 'routes'", errs_inherit)
+            self.assertIn("env.staging.name must be 'flaregraph-staging'", errs_inherit)
+
+            bad_route_overlap = json.loads(json.dumps(local_cfg))
+            bad_route_overlap["env"]["staging"]["routes"] = [{"pattern": "mem.example.com/*", "custom_domain": True}]
+            bad_route_overlap["routes"] = [{"pattern": "mem.example.com/api/*", "custom_domain": True}]
+            (root / "wrangler.local.jsonc").write_text(json.dumps(bad_route_overlap), encoding="utf-8")
+            errs_overlap = "\n".join(LINT.check_wrangler_config(root))
+            self.assertIn("must not overlap top-level production routes", errs_overlap)
+
+            # Distinct staging route pattern passes
+            ok_distinct_routes = json.loads(json.dumps(local_cfg))
+            ok_distinct_routes["env"]["staging"]["routes"] = [{"pattern": "staging.example.com/*", "custom_domain": True}]
+            (root / "wrangler.local.jsonc").write_text(json.dumps(ok_distinct_routes), encoding="utf-8")
+            self.assertEqual(LINT.check_wrangler_config(root), [])
+
+            # Singular route inheritance fails
+            bad_singular = json.loads(json.dumps(local_cfg))
+            del bad_singular["routes"]
+            bad_singular["route"] = "mem.example.com/*"
+            del bad_singular["env"]["staging"]["routes"]
+            (root / "wrangler.local.jsonc").write_text(json.dumps(bad_singular), encoding="utf-8")
+            self.assertIn("must explicitly set 'routes'", "\n".join(LINT.check_wrangler_config(root)))
 
             # Reusing prod UUID in staging + missing staging Access AUD fails WITHOUT printing sensitive values
             bad_local = json.loads(json.dumps(local_cfg))

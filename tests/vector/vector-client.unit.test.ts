@@ -31,7 +31,7 @@ describe("src/vector/client: toVectorId", () => {
     expect(ids.size).toBe(3);
   });
 
-  it("produces deterministic 51-byte IDs via SHA-256 fallback for >45-char legacy IDs", async () => {
+  it("produces deterministic 52-byte IDs via SHA-256 :h prefix for non-canonical IDs (SEC-002)", async () => {
     const legacyId = "4:12345678-90ab-cdef-1234-567890abcdef:9876543210987654321";
     expect(legacyId.length).toBeGreaterThan(45);
 
@@ -41,8 +41,17 @@ describe("src/vector/client: toVectorId", () => {
 
     expect(id1).toBe(id2);
     expect(id1).not.toBe(otherLegacy);
-    expect(new TextEncoder().encode(id1).byteLength).toBe(51);
-    expect(id1).toMatch(/^[0-9a-f]{16}:f:[0-9a-f]{32}$/);
+    expect(new TextEncoder().encode(id1).byteLength).toBe(52);
+    expect(id1).toMatch(/^[0-9a-f]{16}:f:h[0-9a-f]{32}$/);
+  });
+
+  it("never collides a hashed non-canonical ID with its hash-matching canonical UUID (SEC-002)", async () => {
+    // sha256("alice").slice(0, 32) = 2bd806c97f0e00af1a1fc3328fa763a9
+    const nonCanonical = await toVectorId("tenant-1", "e", "alice");
+    const canonical = await toVectorId("tenant-1", "e", "2bd806c9-7f0e-00af-1a1f-c3328fa763a9");
+    expect(nonCanonical).not.toBe(canonical);
+    expect(nonCanonical).toMatch(/^[0-9a-f]{16}:e:h2bd806c97f0e00af1a1fc3328fa763a9$/);
+    expect(canonical).toMatch(/^[0-9a-f]{16}:e:2bd806c97f0e00af1a1fc3328fa763a9$/);
   });
 
   it("isolates IDs across tenants and vector kinds", async () => {
@@ -406,8 +415,45 @@ describe("src/vector/client: TenantVectorizeClient", () => {
       { kind: "e", uuid: compactUuid },
       { kind: "e", uuid: canonicalUuid },
     ]);
-    expect(getByIdsBatches).toEqual([]);
+    // compactUuid's pre-SEC-002 unprefixed hashed alias is probed via getByIds, while canonicalUuid's compact alias is skipped
+    expect(getByIdsBatches).toHaveLength(1);
+    expect(getByIdsBatches[0]).toHaveLength(1);
     expect(deleteByIdsBatches).toEqual([[compactCurrentId, legacyId]]);
+
+    // Owned pre-SEC-002 unprefixed hashed vector is deleted; mismatched owner is preserved (SEC-002)
+    const oldHashedAliasId = (await toVectorId("tenant-alpha", "e", compactUuid)).replace(
+      ":e:h",
+      ":e:",
+    );
+    await mock.upsert([
+      {
+        id: oldHashedAliasId,
+        values: makeBasisVector(3),
+        metadata: {
+          tenant_id: "tenant-alpha",
+          group_id: "group-a",
+          kind: "entity",
+          uuid: compactUuid,
+        },
+      },
+    ]);
+    await client.deleteByRecords("tenant-alpha", [{ kind: "e", uuid: compactUuid }]);
+    expect(await mock.getByIds([oldHashedAliasId])).toEqual([]);
+
+    await mock.upsert([
+      {
+        id: oldHashedAliasId,
+        values: makeBasisVector(3),
+        metadata: {
+          tenant_id: "tenant-alpha",
+          group_id: "group-a",
+          kind: "entity",
+          uuid: "other-canonical-uuid",
+        },
+      },
+    ]);
+    await client.deleteByRecords("tenant-alpha", [{ kind: "e", uuid: compactUuid }]);
+    expect(await mock.getByIds([oldHashedAliasId])).toHaveLength(1);
   });
 
   it("chunks legacy alias getByIds lookups into batches of at most 50 IDs", async () => {
@@ -431,7 +477,7 @@ describe("src/vector/client: TenantVectorizeClient", () => {
     }));
 
     await spyClient.upsertRecords("tenant-alpha", "group-a", records);
-    expect(getByIdsBatches).toEqual([50, 10]);
+    expect(getByIdsBatches).toEqual([50, 50, 20]);
   });
 
   it("chunks upsertRecords and deleteByIds into <= 1000-item batches and deletes by record", async () => {

@@ -62,9 +62,10 @@ export async function runScheduledCommunities(
            e.tenant_id,
            e.group_id,
            e.latest_edge_at,
+           c.latest_community_at,
            ROW_NUMBER() OVER (
              PARTITION BY e.tenant_id
-             ORDER BY e.latest_edge_at DESC, e.group_id ASC
+             ORDER BY c.latest_community_at IS NOT NULL ASC, c.latest_community_at ASC, e.latest_edge_at ASC, e.group_id ASC
            ) AS tenant_rank
          FROM (
            SELECT tenant_id, group_id, MAX(created_at) AS latest_edge_at
@@ -84,7 +85,7 @@ export async function runScheduledCommunities(
        )
        SELECT tenant_id, group_id
          FROM stale
-        ORDER BY tenant_rank ASC, latest_edge_at DESC, tenant_id ASC, group_id ASC
+        ORDER BY tenant_rank ASC, latest_community_at IS NOT NULL ASC, latest_community_at ASC, latest_edge_at ASC, tenant_id ASC, group_id ASC
         LIMIT ?`,
     )
     .bind(maxGroups)

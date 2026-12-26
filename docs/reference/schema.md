@@ -1,6 +1,6 @@
 # `flaregraph` D1 Schema Reference
 
-This reference documents the live Cloudflare D1 (SQLite + FTS5) schema across forward-only migrations `migrations/0001_initial.sql` through `migrations/0004_query_indexes.sql`.
+This reference documents the live Cloudflare D1 (SQLite + FTS5) schema across forward-only migrations `migrations/0001_initial.sql` through `migrations/0005_api_key_lineage.sql`.
 
 > **Forward-only migration rule:** Never edit, rename, or delete an existing migration file under `migrations/`. Always add a new numbered forward migration (enforced by `scripts/lint-invariants.py`).
 
@@ -14,6 +14,7 @@ This reference documents the live Cloudflare D1 (SQLite + FTS5) schema across fo
 | `migrations/0002_groups_registry.sql` | Creates the per-tenant `groups` registry table (`PRIMARY KEY (tenant_id, group_id)`) and `idx_groups_tenant` (later dropped in `0004`). |
 | `migrations/0003_agent_attribution.sql` | Adds `api_keys.label`, `episodes.created_by_key_id`, `episodes.agent_id`, and `idx_episodes_tenant_agent`. |
 | `migrations/0004_query_indexes.sql` | Adds 5 composite/partial query indexes (`idx_episodes_tenant_group_reftime`, `idx_episodes_tenant_group_saga`, `idx_dlq_pending`, `idx_communities_tenant_group_updated`, `idx_episode_entities_tenant_group`) and drops 3 redundant indexes (`idx_groups_tenant`, `idx_entities_tenant_group`, `idx_communities_tenant_group`). |
+| `migrations/0005_api_key_lineage.sql` | Adds nullable `api_keys.created_by_key_id` column and `idx_api_keys_tenant_creator(tenant_id, created_by_key_id)` index for API key minting lineage. |
 
 ---
 
@@ -80,7 +81,7 @@ All graph tables enforce structural multi-tenant isolation via composite primary
 | `decision_provider` | `TEXT` | nullable | Optional per-tenant decision provider override |
 | `created_at` | `TEXT` | `NOT NULL` | ISO-8601 UTC timestamp |
 
-### `api_keys` (`0001_initial.sql`, altered in `0003_agent_attribution.sql`)
+### `api_keys` (`0001_initial.sql`, altered in `0003_agent_attribution.sql`, `0005_api_key_lineage.sql`)
 
 | Column | Type | Constraints | Notes |
 | :--- | :--- | :--- | :--- |
@@ -93,6 +94,7 @@ All graph tables enforce structural multi-tenant isolation via composite primary
 | `expires_at` | `INTEGER` | nullable | Unix epoch ms; rejected when `expires_at <= nowMs` |
 | `revoked_at` | `INTEGER` | nullable | Unix epoch ms; rejected when `NOT NULL` |
 | `label` | `TEXT` | nullable (`0003`) | Human/tool label for multi-agent attribution |
+| `created_by_key_id` | `TEXT` | nullable (`0005`) | Minting `api_keys.id` or `"bootstrap"` for key lineage |
 
 ### `groups` (`0002_groups_registry.sql`)
 
@@ -262,11 +264,12 @@ How trigger sync works:
 
 ## 6. Indexes (Active & Dropped)
 
-### Active Secondary Indexes (17 Indexes)
+### Active Secondary Indexes (18 Indexes)
 
 | Index Name | Table | Columns & Filter | Added In | Query Pattern Served |
 | :--- | :--- | :--- | :--- | :--- |
 | `idx_api_keys_tenant` | `api_keys` | `(tenant_id)` | `0001` | Tenant API key lookups & listing |
+| `idx_api_keys_tenant_creator` | `api_keys` | `(tenant_id, created_by_key_id)` | `0005` | Child API key lineage lookups during revoke dry-run |
 | `idx_episodes_tenant_group_created` | `episodes` | `(tenant_id, group_id, created_at DESC)` | `0001` | Chronological episode queries by ingestion time |
 | `idx_episodes_dedup` | `episodes` | `(tenant_id, group_id, content_sha256)` | `0001` | Idempotent ingestion deduplication check |
 | `idx_episodes_tenant_agent` | `episodes` | `(tenant_id, agent_id)` | `0003` | Multi-agent attribution filtering |

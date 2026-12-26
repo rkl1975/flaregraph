@@ -9,9 +9,11 @@ from ..common import iter_dir_files
 from .analyzer import _analyze_sql_unit
 from .lexer import _strip_sql_comments, sql_sha256
 from .ts_extract import (
+    _decode_js_escapes,
     _extract_balanced_call_arg,
     _extract_single_string_literal,
     _resolve_local_const_sql,
+    _strip_js_comments_preserve_newlines,
     _verified_conditions_builders,
 )
 
@@ -55,14 +57,45 @@ def check_static_tenant_scoping(root: Path) -> list[str]:
             continue
         rel = path.relative_to(root).as_posix()
         text = path.read_text(encoding="utf-8", errors="ignore")
+        scan_text = _strip_js_comments_preserve_newlines(text)
 
-        for m in call_re.finditer(text):
+        # Reject indirect destructured prepare/exec references (SEC-010).
+        for dm in re.finditer(r"\{[^}]*\b(prepare|exec)\b[^}]*\}\s*=", scan_text):
+            d_lineno = scan_text.count("\n", 0, dm.start()) + 1
+            if dm.group(1) == "prepare" or re.search(
+                r"\b(?:db|d1|database)\b", scan_text[dm.end() : dm.end() + 40], re.IGNORECASE
+            ):
+                errors.append(
+                    f"[tenant-scope] {rel}:{d_lineno}: Indirect destructured {dm.group(1)} reference"
+                )
+
+        # Reject non-call property references to .prepare / .exec (e.g. db.prepare.bind(db)) (SEC-010).
+        for pm in re.finditer(
+            r"([A-Za-z0-9_.\])]+)\s*(?:!\s*)?(?:\?\.\s*(prepare|exec)\b|\.\s*(prepare|exec)\b|(?:\?\.)?\[\s*['\"`](prepare|exec)['\"`]\s*\])(?!\s*(?:<[^()]*>\s*)?(?:\?\.\s*)?\()",
+            scan_text,
+        ):
+            recv = pm.group(1).lower()
+            meth = pm.group(2) or pm.group(3) or pm.group(4)
+            is_db = (
+                recv.endswith("db")
+                or recv.endswith(".db")
+                or recv in {"d1", "database"}
+                or recv.endswith(".d1")
+                or recv.endswith(".database")
+            )
+            if meth == "prepare" or is_db:
+                p_lineno = scan_text.count("\n", 0, pm.start()) + 1
+                errors.append(
+                    f"[tenant-scope] {rel}:{p_lineno}: Indirect .{meth} reference"
+                )
+
+        for m in call_re.finditer(scan_text):
             receiver = m.group(1)
             method = m.group(2) or m.group(3) or m.group(4)
             assert method is not None
             open_paren = m.end() - 1
-            arg = _extract_balanced_call_arg(text, open_paren)
-            lineno = text.count("\n", 0, m.start()) + 1
+            arg = _extract_balanced_call_arg(scan_text, open_paren)
+            lineno = scan_text.count("\n", 0, m.start()) + 1
             recv_lower = receiver.lower()
             is_db_recv = (
                 recv_lower.endswith("db")
@@ -81,7 +114,7 @@ def check_static_tenant_scoping(root: Path) -> list[str]:
             raw_sql: str | None = _extract_single_string_literal(arg)
             decl_pos = m.start()
             if raw_sql is None and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", arg):
-                raw_sql, decl_pos = _resolve_local_const_sql(text, arg, m.start())
+                raw_sql, decl_pos = _resolve_local_const_sql(scan_text, arg, m.start())
 
             # Distinguish D1 `.exec(sql)` from `RegExp.exec(str)` after resolving local const SQL
             if method == "exec":
@@ -109,7 +142,8 @@ def check_static_tenant_scoping(root: Path) -> list[str]:
                 used_allowlist.add(digest)
                 continue
 
-            clean_sql = _strip_sql_comments(raw_sql)
+            decoded_sql = _decode_js_escapes(raw_sql)
+            clean_sql = _strip_sql_comments(decoded_sql)
             verified_builders = _verified_conditions_builders(text, clean_sql, decl_pos)
             sql_errors = _analyze_sql_unit(clean_sql, set(), verified_builders)
             for se in sql_errors:

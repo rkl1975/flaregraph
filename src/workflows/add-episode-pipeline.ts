@@ -5,6 +5,7 @@ import { recordIngestionDlq } from "../db/dlq";
 import { getTenantById } from "../db/tenants";
 import {
   EDGE_RESOLUTION_BATCH_SIZE,
+  MAX_EPISODE_DECISION_CALLS,
   resolveAndInvalidateEdgeBatch,
 } from "../graph/edge-invalidation";
 import { ENTITY_RESOLUTION_BATCH_SIZE, resolveEntityBatch } from "../graph/entity-resolution";
@@ -192,6 +193,7 @@ export async function runAddEpisodePipeline(
 
     // Step 3b: Chunked entity resolution (<= 10 entities per step)
     const entityNameToUuid: Record<string, string> = {};
+    let decisionCallsUsed = 0;
     const entityBatches = chunkArray(extraction.entities, ENTITY_RESOLUTION_BATCH_SIZE);
 
     for (let idx = 0; idx < entityBatches.length; idx++) {
@@ -202,8 +204,12 @@ export async function runAddEpisodePipeline(
 
       const stepName = `resolve-entities-batch-${idx}`;
       currentStep = stepName;
+      const remainingBeforeBatch = Math.max(0, MAX_EPISODE_DECISION_CALLS - decisionCallsUsed);
 
-      const batchMapping = await step.do<Record<string, string>>(stepName, async () => {
+      const batchResult = await step.do<{
+        nameToUuid: Record<string, string>;
+        decisionCalls: number;
+      }>(stepName, async () => {
         const ai = await getAi();
         const resolved = await resolveEntityBatch(
           {
@@ -218,12 +224,14 @@ export async function runAddEpisodePipeline(
             episodeUuid: params.episodeUuid,
             entities: batch,
             nowIso: now(),
+            decisionBudget: { remaining: remainingBeforeBatch },
           },
         );
-        return resolved.nameToUuid;
+        return { nameToUuid: resolved.nameToUuid, decisionCalls: resolved.stats.decisionCalls };
       });
 
-      for (const [norm, uuid] of Object.entries(batchMapping)) {
+      decisionCallsUsed += batchResult.decisionCalls;
+      for (const [norm, uuid] of Object.entries(batchResult.nameToUuid)) {
         setOwnString(entityNameToUuid, norm, uuid);
       }
     }
@@ -239,8 +247,12 @@ export async function runAddEpisodePipeline(
 
         const stepName = `resolve-and-invalidate-edges-batch-${idx}`;
         currentStep = stepName;
+        const remainingBeforeBatch = Math.max(0, MAX_EPISODE_DECISION_CALLS - decisionCallsUsed);
 
-        const batchUpdatedNames = await step.do<Record<string, string>>(stepName, async () => {
+        const batchResult = await step.do<{
+          nameToUuid: Record<string, string>;
+          decisionCalls: number;
+        }>(stepName, async () => {
           const ai = await getAi();
           const resolved = await resolveAndInvalidateEdgeBatch(
             {
@@ -257,12 +269,14 @@ export async function runAddEpisodePipeline(
               facts: batch,
               nameToUuid: entityNameToUuid,
               nowIso: now(),
+              decisionBudget: { remaining: remainingBeforeBatch },
             },
           );
-          return resolved.nameToUuid;
+          return { nameToUuid: resolved.nameToUuid, decisionCalls: resolved.stats.decisionCalls };
         });
 
-        for (const [norm, uuid] of Object.entries(batchUpdatedNames)) {
+        decisionCallsUsed += batchResult.decisionCalls;
+        for (const [norm, uuid] of Object.entries(batchResult.nameToUuid)) {
           setOwnString(entityNameToUuid, norm, uuid);
         }
       }

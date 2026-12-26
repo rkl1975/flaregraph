@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   createRedactRegExp,
+  redactPemBlocks,
   SECRET_DETECT_RULES,
   SECRET_REDACT_RULES,
 } from "../../src/lib/secret-patterns";
@@ -15,7 +16,7 @@ function detectFirst(text: string): string | null {
 }
 
 function redactAll(text: string): string {
-  let out = text;
+  let out = redactPemBlocks(text);
   for (const rule of SECRET_REDACT_RULES) {
     out = out.replace(createRedactRegExp(rule), rule.replacement);
   }
@@ -271,5 +272,102 @@ describe("src/lib/secret-patterns", () => {
     expect(redactAll(`${"Bea"}${"rer"} ${"A".repeat(24)}: failed`)).toBe(
       "Bearer [REDACTED]: failed",
     );
+  });
+
+  it("detects and redacts non-PEM secrets preceded by JSON-escaped whitespace while rejecting plain letters (SEC-003)", () => {
+    const escapes = ["\\n", "\\t", "\\r", "\\b", "\\f", "\\u0020"];
+    const samples: Array<[string, string]> = [
+      [fgApi, "flaregraph_api_key"],
+      [legacyGcf, "legacy_graphiti_api_key"],
+      [fgConfirm, "confirm_token"],
+      [legacyConfirm, "confirm_token"],
+      [googleVal, "google_api_key"],
+      [openaiVal, "openai_api_key"],
+      [ghClassic, "github_token"],
+      [ghPat, "github_pat"],
+      [awsId, "aws_access_key"],
+      [bearerHeader("X".repeat(24)), "bearer_token"],
+    ];
+
+    for (const esc of escapes) {
+      for (const [tok, expectedCat] of samples) {
+        const input = `{"msg":"prefix${esc}${tok}"}`;
+        expect(detectFirst(input), `missed ${expectedCat} after ${esc}`).toBe(expectedCat);
+        expect(redactAll(input), `unredacted ${expectedCat} after ${esc}`).not.toContain(tok);
+      }
+    }
+
+    // Benign token directly preceded by 'n' without backslash stays undetected
+    expect(detectFirst(`n${fgApi}`)).toBeNull();
+  });
+
+  it("resists ReDoS on 128 KB repeated prefixes across all rules and matches valid ghs_ tokens (SEC-004)", () => {
+    const repeatedGhs = "ghs_1_".repeat(22_000);
+    const start = Date.now();
+    for (const rule of SECRET_DETECT_RULES) {
+      rule.detectPattern.test(repeatedGhs);
+    }
+    for (const rule of SECRET_REDACT_RULES) {
+      repeatedGhs.replace(createRedactRegExp(rule), rule.replacement);
+    }
+    expect(Date.now() - start).toBeLessThan(2000);
+
+    const validGhs = `ghs_12345678_${"a".repeat(20)}.${"b".repeat(20)}.${"c".repeat(20)}`;
+    expect(detectFirst(validGhs)).toBe("github_token");
+    expect(redactAll(validGhs)).toBe("ghs_[REDACTED]");
+  });
+
+  it("detects and redacts the 7 added provider token rules with near-miss negatives (SEC-020)", () => {
+    const awsTemp = `ASIA${"1234ABCD".repeat(2)}`;
+    const awsSecret = `aws_secret_access_key=${"a1B2/+=c".repeat(5)}`;
+    const slackTok = ["xoxb", "1234567890", "abcdefghij"].join("-");
+    const slackNeg = ["xoxz", "1234567890", "abcdefghij"].join("-");
+    const stripeLive = `sk_live_${"A1b2C3d4".repeat(3)}`;
+    const stripeRk = `rk_live_${"Z9y8X7w6".repeat(3)}`;
+    const gitlabPat = `glpat-${"AbCdEfGhIj0123456789_-"}`;
+    const npmTok = `npm_${"aB1cD2".repeat(6)}`;
+    const hfTok = `hf_${"XyZ01".repeat(5)}`;
+
+    const cases: Array<[string, string, string]> = [
+      [awsTemp, "aws_access_key", `ASIA${"123"}`],
+      [awsSecret, "aws_secret_access_key", "aws_secret_access_key=tooshort"],
+      [slackTok, "slack_token", slackNeg],
+      [stripeLive, "stripe_live_key", `sk_test_${"A1b2C3d4".repeat(3)}`],
+      [stripeRk, "stripe_live_key", `rk_test_${"Z9y8X7w6".repeat(3)}`],
+      [gitlabPat, "gitlab_pat", "glpat-short"],
+      [npmTok, "npm_token", "npm_short"],
+      [hfTok, "huggingface_token", "hf_short"],
+    ];
+
+    for (const [pos, cat, neg] of cases) {
+      expect(detectFirst(pos), `positive ${cat}`).toBe(cat);
+      expect(redactAll(pos), `redact ${cat}`).toContain("[REDACTED]");
+      expect(detectFirst(neg), `negative ${cat}`).toBeNull();
+    }
+  });
+
+  it("redacts 300-line complete and truncated PEM blocks at JSON escape depths 0, 1, and 2 while keeping trailing prose (SEC-021)", () => {
+    const bodyLines = Array.from(
+      { length: 300 },
+      (_, i) => `MIIE${String(i).padStart(4, "0")}SECRETKEYLINE`,
+    );
+    const completeRaw = `${pemBegin("RSA ")}\n${bodyLines.join("\n")}\n${pemEnd("RSA ")}`;
+    const truncatedRaw = `${pemBegin("RSA ")}\n${bodyLines.join("\n")}`;
+
+    for (const depth of [0, 1, 2]) {
+      let complete = `${completeRaw} trailing-prose-ok`;
+      let truncated = truncatedRaw;
+      for (let d = 0; d < depth; d++) {
+        complete = JSON.stringify(complete).slice(1, -1);
+        truncated = JSON.stringify(truncated).slice(1, -1);
+      }
+
+      const redComplete = redactAll(complete);
+      expect(redComplete, `complete depth=${depth}`).not.toContain("SECRETKEYLINE");
+      expect(redComplete, `complete prose depth=${depth}`).toContain("trailing-prose-ok");
+
+      const redTrunc = redactAll(truncated);
+      expect(redTrunc, `truncated depth=${depth}`).not.toContain("SECRETKEYLINE");
+    }
   });
 });

@@ -3,8 +3,15 @@ export interface UpdateDepsOptions {
   major: boolean;
   skipVerify: boolean;
   syncAllowScripts: boolean;
+  reviewedPins: string[];
   json: boolean;
   help: boolean;
+}
+
+export interface UnpinnedInstallScript {
+  name: string;
+  path: string;
+  version: string;
 }
 
 export interface SemverParts {
@@ -66,4 +73,5 @@ export function syncAllowScripts(
 ): {
   nextAllowScripts: Record<string, boolean> | undefined;
   changedPackages: AllowScriptsChange[];
+  unpinnedPackages: UnpinnedInstallScript[];
 };

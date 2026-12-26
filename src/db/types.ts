@@ -2,7 +2,7 @@ import type { Scope } from "../auth/types";
 
 /**
  * Canonical D1 table row interfaces matching `migrations/0001_initial.sql`
- * through `migrations/0004_query_indexes.sql`.
+ * through `migrations/0005_api_key_lineage.sql`.
  */
 
 export interface TenantRecord {
@@ -24,6 +24,7 @@ export interface ApiKeyRow {
   created_at: number;
   expires_at: number | null;
   revoked_at: number | null;
+  created_by_key_id?: string | null;
 }
 
 export interface ApiKeyRecord {
@@ -35,6 +36,7 @@ export interface ApiKeyRecord {
   created_at: number;
   expires_at: number | null;
   revoked_at: number | null;
+  created_by_key_id?: string | null;
 }
 
 export interface EpisodeRecord {
