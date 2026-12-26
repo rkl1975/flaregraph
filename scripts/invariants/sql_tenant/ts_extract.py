@@ -60,6 +60,30 @@ def _strip_js_comments_outer(expr: str) -> str:
     return s.strip()
 
 
+def _skip_template_interpolation(
+    text: str, start: int, end: int | None = None
+) -> tuple[int, bool]:
+    """Advance past a template `${...}` starting at `$`. Returns (next_idx, closed)."""
+    n = len(text) if end is None else min(end, len(text))
+    depth = 1
+    i = start + 2
+    while i < n and depth > 0:
+        after_c = _skip_js_comment(text, i)
+        if after_c != i:
+            i = after_c
+            continue
+        c2 = text[i]
+        if c2 in ("'", '"', "`"):
+            i = _skip_js_string(text, i)
+            continue
+        if c2 == "{":
+            depth += 1
+        elif c2 == "}":
+            depth -= 1
+        i += 1
+    return (i, depth == 0)
+
+
 def _skip_js_string(text: str, start: int) -> int:
     """Advance past a JS single-, double-, or template-literal string starting at start."""
     n = len(text)
@@ -71,22 +95,7 @@ def _skip_js_string(text: str, start: int) -> int:
             i += 2
             continue
         if quote == "`" and ch == "$" and i + 1 < n and text[i + 1] == "{":
-            depth = 1
-            i += 2
-            while i < n and depth > 0:
-                after_c = _skip_js_comment(text, i)
-                if after_c != i:
-                    i = after_c
-                    continue
-                c2 = text[i]
-                if c2 in ("'", '"', "`"):
-                    i = _skip_js_string(text, i)
-                    continue
-                if c2 == "{":
-                    depth += 1
-                elif c2 == "}":
-                    depth -= 1
-                i += 1
+            i, _ = _skip_template_interpolation(text, i)
             continue
         if ch == quote:
             return i + 1
@@ -94,9 +103,10 @@ def _skip_js_string(text: str, start: int) -> int:
     return n
 
 
-def _extract_balanced_call_arg(text: str, open_paren_idx: int) -> str | None:
+def _extract_balanced(text: str, open_idx: int, open_ch: str, close_ch: str) -> str | None:
+    """Return raw inner slice between balanced open_ch at open_idx and matching close_ch, or None."""
     depth = 0
-    i = open_paren_idx
+    i = open_idx
     n = len(text)
     while i < n:
         after_c = _skip_js_comment(text, i)
@@ -110,15 +120,22 @@ def _extract_balanced_call_arg(text: str, open_paren_idx: int) -> str | None:
                 return None
             i = end_str
             continue
-        if ch == "(":
+        if ch == open_ch:
             depth += 1
-        elif ch == ")":
+        elif ch == close_ch:
             depth -= 1
             if depth == 0:
-                inner = _strip_js_comments_outer(text[open_paren_idx + 1 : i])
-                return inner.rstrip(",").strip()
+                return text[open_idx + 1 : i]
         i += 1
     return None
+
+
+def _extract_balanced_call_arg(text: str, open_paren_idx: int) -> str | None:
+    raw = _extract_balanced(text, open_paren_idx, "(", ")")
+    if raw is None:
+        return None
+    inner = _strip_js_comments_outer(raw)
+    return inner.rstrip(",").strip()
 
 
 def _extract_single_string_literal(expr: str) -> str | None:
@@ -135,23 +152,8 @@ def _extract_single_string_literal(expr: str) -> str | None:
             i += 2
             continue
         if quote == "`" and ch == "$" and i + 1 < n and s[i + 1] == "{":
-            depth = 1
-            i += 2
-            while i < n and depth > 0:
-                after_c = _skip_js_comment(s, i)
-                if after_c != i:
-                    i = after_c
-                    continue
-                c2 = s[i]
-                if c2 in ("'", '"', "`"):
-                    i = _skip_js_string(s, i)
-                    continue
-                if c2 == "{":
-                    depth += 1
-                elif c2 == "}":
-                    depth -= 1
-                i += 1
-            if depth != 0:
+            i, closed = _skip_template_interpolation(s, i)
+            if not closed:
                 return None
             continue
         if ch == quote:
@@ -161,29 +163,7 @@ def _extract_single_string_literal(expr: str) -> str | None:
 
 
 def _extract_balanced_bracket_content(text: str, open_bracket_idx: int) -> str | None:
-    depth = 0
-    i = open_bracket_idx
-    n = len(text)
-    while i < n:
-        after_c = _skip_js_comment(text, i)
-        if after_c != i:
-            i = after_c
-            continue
-        ch = text[i]
-        if ch in ("'", '"', "`"):
-            end_str = _skip_js_string(text, i)
-            if end_str >= n and text[n - 1] != ch:
-                return None
-            i = end_str
-            continue
-        if ch == "[":
-            depth += 1
-        elif ch == "]":
-            depth -= 1
-            if depth == 0:
-                return text[open_bracket_idx + 1 : i]
-        i += 1
-    return None
+    return _extract_balanced(text, open_bracket_idx, "[", "]")
 
 
 def _split_js_array_elements(arr_body: str) -> list[str]:
@@ -567,22 +547,7 @@ def _all_builder_uses_safe(after_decl: str, arr_name: str) -> bool:
                         j += 2
                         continue
                     if cj == "$" and j + 1 < n and after_decl[j + 1] == "{":
-                        depth = 1
-                        k = j + 2
-                        while k < n and depth > 0:
-                            after_ck = _skip_js_comment(after_decl, k)
-                            if after_ck != k:
-                                k = after_ck
-                                continue
-                            ck = after_decl[k]
-                            if ck in ("'", '"', "`"):
-                                k = _skip_js_string(after_decl, k)
-                                continue
-                            if ck == "{":
-                                depth += 1
-                            elif ck == "}":
-                                depth -= 1
-                            k += 1
+                        k, _ = _skip_template_interpolation(after_decl, j)
                         if not _all_builder_uses_safe(after_decl[j + 2 : k - 1], arr_name):
                             return False
                         j = k
@@ -707,22 +672,7 @@ def _resolve_local_const_sql(text: str, var_name: str, before_pos: int) -> tuple
             i += 2
             continue
         if quote == "`" and ch == "$" and i + 1 < n and text[i + 1] == "{":
-            depth = 1
-            i += 2
-            while i < n and depth > 0:
-                after_c = _skip_js_comment(text, i)
-                if after_c != i:
-                    i = after_c
-                    continue
-                c2 = text[i]
-                if c2 in ("'", '"', "`"):
-                    i = _skip_js_string(text, i)
-                    continue
-                if c2 == "{":
-                    depth += 1
-                elif c2 == "}":
-                    depth -= 1
-                i += 1
+            i, _ = _skip_template_interpolation(text, i, n)
             continue
         if ch == quote:
             # Verify no trailing concatenation (`+ ...`) before statement boundary

@@ -164,28 +164,9 @@ delete_probe_episode() {
     return 1
   fi
 
-  confirm_token="$(python3 - "$dry_body" <<'PY'
-import json
-import sys
+  confirm_token="$(json_field "$dry_body" "confirm_token" "str")" || return 1
 
-try:
-    with open(sys.argv[1], "r", encoding="utf-8") as fh:
-        data = json.load(fh)
-except (OSError, json.JSONDecodeError):
-    sys.exit(1)
-
-if not isinstance(data, dict):
-    sys.exit(1)
-
-token = data.get("confirm_token")
-if not isinstance(token, str) or not token or "\r" in token or "\n" in token or '"' in token or "\\" in token:
-    sys.exit(1)
-
-print(token)
-PY
-)" || return 1
-
-  if [[ -z "$confirm_token" ]]; then
+  if [[ -z "$confirm_token" || "$confirm_token" == *'"'* || "$confirm_token" == *'\'* ]]; then
     return 1
   fi
 
@@ -206,18 +187,9 @@ PY
     return 1
   fi
 
-  python3 - "$del_body" <<'PY'
-import json
-import sys
-
-try:
-    with open(sys.argv[1], "r", encoding="utf-8") as fh:
-        data = json.load(fh)
-except (OSError, json.JSONDecodeError):
-    sys.exit(1)
-
-sys.exit(0 if isinstance(data, dict) and data.get("deleted") is True else 1)
-PY
+  local deleted=""
+  deleted="$(json_field "$del_body" "deleted" "bool")" || return 1
+  [[ "$deleted" == "true" ]]
 }
 
 cleanup() {
@@ -257,10 +229,7 @@ status_body="${TMP_DIR}/status.body"
 if status_code="$(curl -sS --max-time 15 -o "$status_body" -w "%{http_code}" -H "Accept: application/json" -K "$ACCESS_CONFIG" -K "$AUTH_CONFIG" "${WORKER_URL}/v1/status")" \
   && [[ "$status_code" == "200" ]]; then
   if status_counts="$(extract_status_counts "$status_body")"; then
-    dlq_pending=""
-    if [[ "$status_counts" =~ (^|[[:space:]])dlq_pending=([^[:space:]]+)$ ]]; then
-      dlq_pending="${BASH_REMATCH[2]}"
-    fi
+    dlq_pending="$(parse_dlq_pending "$status_counts")"
     if [[ "$dlq_pending" =~ ^(0|[1-9][0-9]*)$ ]]; then
       if (( 10#$dlq_pending <= 10#$MAX_DLQ )); then
         echo "PASS [2/${total_checks}]: GET /v1/status healthy (${status_counts})"
@@ -313,25 +282,10 @@ print(json.dumps({
 
   if ingest_code="$(curl -sS --max-time 20 -X POST -o "$ingest_body" -w "%{http_code}" -H "Content-Type: application/json" -H "Accept: application/json" -K "$ACCESS_CONFIG" -K "$AUTH_CONFIG" -d "$ingest_payload" "${WORKER_URL}/v1/episodes")" \
     && [[ "$ingest_code" == "202" || "$ingest_code" == "200" ]]; then
-    PROBE_EPISODE_UUID="$(python3 - "$ingest_body" <<'PY'
-import json
-import re
-import sys
-
-try:
-    with open(sys.argv[1], "r", encoding="utf-8") as fh:
-        data = json.load(fh)
-except (OSError, json.JSONDecodeError):
-    sys.exit(0)
-
-if not isinstance(data, dict):
-    sys.exit(0)
-
-val = data.get("episode_uuid")
-if isinstance(val, str) and val not in {".", ".."} and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", val):
-    print(val)
-PY
-)"
+    raw_episode_uuid="$(json_field "$ingest_body" "episode_uuid" "str" 2>/dev/null || true)"
+    if [[ "$raw_episode_uuid" != "." && "$raw_episode_uuid" != ".." && "$raw_episode_uuid" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+      PROBE_EPISODE_UUID="$raw_episode_uuid"
+    fi
     if [[ -z "$PROBE_EPISODE_UUID" ]]; then
       echo "FAIL [4/${total_checks}]: POST /v1/episodes did not return episode_uuid" >&2
       failures=$((failures + 1))
@@ -342,7 +296,7 @@ PY
       while [[ $SECONDS -lt $deadline ]]; do
         if ent_code="$(curl -sS --max-time 15 -o "$entities_body" -w "%{http_code}" -H "Accept: application/json" -K "$ACCESS_CONFIG" -K "$AUTH_CONFIG" "${WORKER_URL}/v1/episodes/${PROBE_EPISODE_UUID}/entities")" \
           && [[ "$ent_code" == "200" ]]; then
-          ent_count="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("count",0))' "$entities_body" 2>/dev/null || echo 0)"
+          ent_count="$(json_field "$entities_body" "count" "int" 2>/dev/null || echo 0)"
           if [[ "$ent_count" =~ ^(0|[1-9][0-9]*)$ ]] && (( 10#$ent_count > 0 )); then
             extracted=1
             break
@@ -359,7 +313,9 @@ PY
         search_payload="$(python3 -c 'import json,sys; print(json.dumps({"query": sys.argv[1], "group_ids": [sys.argv[2]], "max_nodes": 5}))' "$marker" "$GROUP_ID")"
         if search_code="$(curl -sS --max-time 15 -X POST -o "$search_body" -w "%{http_code}" -H "Content-Type: application/json" -H "Accept: application/json" -K "$ACCESS_CONFIG" -K "$AUTH_CONFIG" -d "$search_payload" "${WORKER_URL}/v1/search/nodes")" \
           && [[ "$search_code" == "200" ]] \
-          && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("count",0) > 0 else 1)' "$search_body"; then
+          && search_count="$(json_field "$search_body" "count" "int" 2>/dev/null || echo 0)" \
+          && [[ "$search_count" =~ ^(0|[1-9][0-9]*)$ ]] \
+          && (( 10#$search_count > 0 )); then
           if delete_probe_episode; then
             PROBE_EPISODE_UUID=""
             echo "PASS [4/${total_checks}]: End-to-end write -> extract (${ent_count} entities) -> search -> delete succeeded"

@@ -96,11 +96,15 @@ init_probe_curl_configs() {
   write_curl_header "$auth_config" "Authorization: Bearer ${api_key}" || return $?
 }
 
-check_health_json() {
+# Print a top-level field from a JSON object file as text; exit 1 on missing, invalid, or wrong type.
+# Rejects CR/LF in strings because shell command substitution strips trailing newlines.
+# Optional expected_type: "any" (default), "str", "bool" (prints true/false), or "int" (excludes bool).
+json_field() {
   local body_file="$1"
+  local field="$2"
+  local expected_type="${3:-any}"
 
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$body_file" <<'PY'
+  python3 - "$body_file" "$field" "$expected_type" <<'PY'
 import json
 import sys
 
@@ -110,9 +114,46 @@ try:
 except (OSError, json.JSONDecodeError):
     sys.exit(1)
 
-if not isinstance(data, dict) or data.get("status") != "ok":
+if not isinstance(data, dict) or sys.argv[2] not in data:
+    sys.exit(1)
+
+val = data[sys.argv[2]]
+expected = sys.argv[3]
+if expected == "str":
+    if not isinstance(val, str) or "\r" in val or "\n" in val:
+        sys.exit(1)
+    print(val)
+elif expected == "bool":
+    if not isinstance(val, bool):
+        sys.exit(1)
+    print("true" if val else "false")
+elif expected == "int":
+    if not isinstance(val, int) or isinstance(val, bool):
+        sys.exit(1)
+    print(val)
+elif expected == "any":
+    if isinstance(val, bool):
+        print("true" if val else "false")
+    elif isinstance(val, str):
+        if "\r" in val or "\n" in val:
+            sys.exit(1)
+        print(val)
+    elif isinstance(val, (int, float)):
+        print(val)
+    else:
+        sys.exit(1)
+else:
     sys.exit(1)
 PY
+}
+
+check_health_json() {
+  local body_file="$1"
+
+  if command -v python3 >/dev/null 2>&1; then
+    local status=""
+    status="$(json_field "$body_file" "status" "str")" || return 1
+    [[ "$status" == "ok" ]]
   else
     grep -Fq '"status":"ok"' < <(tr -d '[:space:]' < "$body_file")
   fi
@@ -200,5 +241,12 @@ print(f"episodes={episodes} entities={entities} edges={edges} dlq_pending={dlq}"
 PY
   else
     printf 'episodes=? entities=? edges=? dlq_pending=unknown\n'
+  fi
+}
+
+parse_dlq_pending() {
+  local status_counts="${1:-}"
+  if [[ "$status_counts" =~ (^|[[:space:]])dlq_pending=([^[:space:]]+)$ ]]; then
+    printf '%s\n' "${BASH_REMATCH[2]}"
   fi
 }

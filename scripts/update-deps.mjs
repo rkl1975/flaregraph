@@ -72,6 +72,27 @@ function formatReport(plan, opts) {
   return `${lines.join("\n")}\n`;
 }
 
+const VERIFY_COMMANDS = [
+  ["run", "typecheck"],
+  ["run", "lint"],
+  ["run", "types:check"],
+  ["run", "invariants"],
+  ["run", "invariants:test"],
+  ["run", "test:unit"],
+  ["run", "check:licenses"],
+  ["audit", "--audit-level=high"],
+];
+
+function runVerification(rootDir) {
+  for (const cmdArgs of VERIFY_COMMANDS) {
+    process.stdout.write(`\n==> npm ${cmdArgs.join(" ")}\n`);
+    const res = runNpm(cmdArgs, rootDir);
+    if (res.status !== 0) {
+      process.exit(res.status ?? 1);
+    }
+  }
+}
+
 function main() {
   let opts;
   try {
@@ -144,22 +165,7 @@ function main() {
       process.stdout.write("\nSkipped verification (--skip-verify).\n");
       process.exit(0);
     }
-    for (const cmdArgs of [
-      ["run", "typecheck"],
-      ["run", "lint"],
-      ["run", "types:check"],
-      ["run", "invariants"],
-      ["run", "invariants:test"],
-      ["run", "test:unit"],
-      ["run", "check:licenses"],
-      ["audit", "--audit-level=high"],
-    ]) {
-      process.stdout.write(`\n==> npm ${cmdArgs.join(" ")}\n`);
-      const res = runNpm(cmdArgs, rootDir);
-      if (res.status !== 0) {
-        process.exit(res.status ?? 1);
-      }
-    }
+    runVerification(rootDir);
     process.stdout.write("\nAllowScripts sync and verification complete.\n");
     process.exit(0);
   }
@@ -225,24 +231,7 @@ function main() {
     process.exit(0);
   }
 
-  const verifyCommands = [
-    ["run", "typecheck"],
-    ["run", "lint"],
-    ["run", "types:check"],
-    ["run", "invariants"],
-    ["run", "invariants:test"],
-    ["run", "test:unit"],
-    ["run", "check:licenses"],
-    ["audit", "--audit-level=high"],
-  ];
-
-  for (const cmdArgs of verifyCommands) {
-    process.stdout.write(`\n==> npm ${cmdArgs.join(" ")}\n`);
-    const res = runNpm(cmdArgs, rootDir);
-    if (res.status !== 0) {
-      process.exit(res.status ?? 1);
-    }
-  }
+  runVerification(rootDir);
 
   process.stdout.write("\nDependency update and verification complete.\n");
 }

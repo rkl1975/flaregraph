@@ -705,6 +705,78 @@ class SmokeScriptTests(unittest.TestCase):
             self.assertNotEqual(res_bad.returncode, 0)
             self.assertIn("FAIL [7/7]", res_bad.stderr)
 
+    def test_json_field_and_parse_dlq_pending(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = Path(tmp) / "sample.json"
+            sample.write_text(
+                json.dumps(
+                    {
+                        "status": "ok",
+                        "newline_val": "ok\n",
+                        "cr_val": "a\rb",
+                        "count": 3,
+                        "flag": True,
+                        "nested": {"x": 1},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cases = (
+                ("status", "str", 0, "ok\n"),
+                ("newline_val", "str", 1, ""),
+                ("cr_val", "str", 1, ""),
+                ("count", "str", 1, ""),
+                ("count", "int", 0, "3\n"),
+                ("flag", "int", 1, ""),
+                ("flag", "bool", 0, "true\n"),
+                ("status", "bool", 1, ""),
+                ("nested", "any", 1, ""),
+                ("missing", "any", 1, ""),
+                ("status", "bogus", 1, ""),
+            )
+            for field, expected_type, expected_rc, expected_stdout in cases:
+                with self.subTest(field=field, expected_type=expected_type):
+                    res = subprocess.run(
+                        [
+                            "bash",
+                            "-c",
+                            'source "$1"; json_field "$2" "$3" "$4"',
+                            "_",
+                            str(PROBE_COMMON_LIB),
+                            str(sample),
+                            field,
+                            expected_type,
+                        ],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(res.returncode, expected_rc, res.stderr)
+                    if expected_rc == 0:
+                        self.assertEqual(res.stdout, expected_stdout)
+
+            for counts_str, expected_dlq in (
+                ("episodes=1 entities=2 edges=3 dlq_pending=4", "4\n"),
+                ("dlq_pending=unknown", "unknown\n"),
+                ("episodes=1 entities=2", ""),
+            ):
+                with self.subTest(counts=counts_str):
+                    res = subprocess.run(
+                        [
+                            "bash",
+                            "-c",
+                            'source "$1"; parse_dlq_pending "$2"',
+                            "_",
+                            str(PROBE_COMMON_LIB),
+                            counts_str,
+                        ],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    self.assertEqual(res.stdout, expected_dlq)
+
     def test_smoke_test_traps_signals_and_cleans_tmpdir(self) -> None:
         script_text = (REPO_ROOT / "scripts" / "smoke-test.sh").read_text(encoding="utf-8")
         self.assertIn("trap 'exit 129' HUP", script_text)
