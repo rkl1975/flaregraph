@@ -104,6 +104,10 @@ json_field() {
   local field="$2"
   local expected_type="${3:-any}"
 
+  if ! command -v python3 >/dev/null 2>&1; then
+    return 127
+  fi
+
   python3 - "$body_file" "$field" "$expected_type" <<'PY'
 import json
 import sys
