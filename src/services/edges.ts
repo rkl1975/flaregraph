@@ -1,7 +1,7 @@
 import { assertGroupAllowed, requireScope, requireScopes } from "../auth/scopes";
 import { type AuthContext, AuthError } from "../auth/types";
 import { getEdgeWithGroupCheck } from "../db/scoped-records";
-import { getTenantById } from "../db/tenants";
+import { getTenantById, resolveTargetTenantId } from "../db/tenants";
 import type { EdgeRecord } from "../db/types";
 import { type AddTripletResult, addTriplet } from "../graph/triplets";
 import {
@@ -17,7 +17,6 @@ import { assertGroupRegisteredIfStrict } from "./groups";
 import {
   deleteVectorsIfPresent,
   resolveAiForTenant,
-  resolveServiceTenantId,
   runConfirmTokenGate,
   type ServiceRuntimeDeps,
 } from "./runtime";
@@ -45,7 +44,7 @@ export async function addTripletService(
     );
   }
 
-  const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
+  const tenantId = await resolveTargetTenantId(deps.db, auth, parsed.tenant_id);
   await assertGroupRegisteredIfStrict(deps.db, auth, tenantId, parsed.group_id);
   const tenant = await getTenantById(deps.db, tenantId);
   const tenantAi = resolveAiForTenant(deps, tenant);

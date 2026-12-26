@@ -1,7 +1,7 @@
 import { requireScope } from "../auth/scopes";
 import type { AuthContext } from "../auth/types";
 import { isFeatureFlagEnabled } from "../config/env";
-import { getTenantById } from "../db/tenants";
+import { getTenantById, resolveTargetTenantId } from "../db/tenants";
 import { SearchFactsSchema, SearchNodesSchema } from "../schemas/core";
 import {
   type HybridSearchDeps,
@@ -12,7 +12,7 @@ import {
 } from "../search/hybrid";
 import type { RerankerBinding } from "../search/rerank";
 import { parseInput } from "./errors";
-import { resolveAiForTenant, resolveServiceTenantId, type ServiceRuntimeDeps } from "./runtime";
+import { resolveAiForTenant, type ServiceRuntimeDeps } from "./runtime";
 
 interface SearchExecutionContext {
   tenantId: string;
@@ -26,7 +26,7 @@ async function resolveSearchExecutionContext(
   requestedTenantId: string | undefined,
   rerankRequested: boolean,
 ): Promise<SearchExecutionContext> {
-  const tenantId = await resolveServiceTenantId(deps.db, auth, requestedTenantId);
+  const tenantId = await resolveTargetTenantId(deps.db, auth, requestedTenantId);
   const tenant = await getTenantById(deps.db, tenantId);
   const tenantAi = resolveAiForTenant(deps, tenant);
 

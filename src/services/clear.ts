@@ -1,15 +1,11 @@
 import { requireScope, resolveReadableGroupIds } from "../auth/scopes";
 import type { AuthContext } from "../auth/types";
+import { resolveTargetTenantId } from "../db/tenants";
 import { type ClearGraphInput, ClearGraphSchema } from "../schemas/synthesis";
 import type { IssueConfirmTokenResult } from "../security/confirm-token";
 import type { VectorDeleteRecord } from "../vector/client";
 import { parseInput, ServiceError } from "./errors";
-import {
-  deleteVectorsIfPresent,
-  resolveServiceTenantId,
-  runConfirmTokenGate,
-  type ServiceRuntimeDeps,
-} from "./runtime";
+import { deleteVectorsIfPresent, runConfirmTokenGate, type ServiceRuntimeDeps } from "./runtime";
 
 export interface ClearGraphImpact {
   episodes: number;
@@ -35,7 +31,7 @@ export async function clearGraphService(
   requireScope(auth, "admin");
   const parsed: ClearGraphInput = parseInput(ClearGraphSchema, input ?? {});
 
-  const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
+  const tenantId = await resolveTargetTenantId(deps.db, auth, parsed.tenant_id);
 
   if (
     parsed.group_ids !== undefined &&
@@ -61,9 +57,8 @@ export async function clearGraphService(
   const conditions = ["tenant_id = ?"];
   const scopeBindings: unknown[] = [tenantId];
   if (targetGroups !== null) {
-    const placeholders = targetGroups.map(() => "?").join(", ");
-    conditions.push(`group_id IN (${placeholders})`);
-    scopeBindings.push(...targetGroups);
+    conditions.push("group_id IN (SELECT value FROM json_each(?))");
+    scopeBindings.push(JSON.stringify(targetGroups));
   }
 
   const [edgesRes, entitiesRes, communitiesRes, episodesCount, epEntitiesCount, sagasCount] =

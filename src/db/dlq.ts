@@ -182,9 +182,8 @@ export async function listIngestionDlq(
 
   if (groupIds && groupIds.length > 0) {
     const uniqueGroups = Array.from(new Set(groupIds));
-    const placeholders = uniqueGroups.map(() => "?").join(", ");
-    conditions.push(`group_id IN (${placeholders})`);
-    bindings.push(...uniqueGroups);
+    conditions.push("group_id IN (SELECT value FROM json_each(?))");
+    bindings.push(JSON.stringify(uniqueGroups));
   }
 
   if (!options?.includeReplayed) {

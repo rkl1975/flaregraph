@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { AuthError } from "../../src/auth/types";
-import { resolveServiceDeps, resolveServiceTenantId } from "../../src/services/runtime";
+import { resolveTargetTenantId } from "../../src/db/tenants";
+import { resolveServiceDeps } from "../../src/services/runtime";
 import type { AppEnv } from "../../src/types/env";
 
 describe("src/services/runtime: resolveServiceDeps fail-closed checks", () => {
@@ -46,7 +47,7 @@ describe("src/services/runtime: resolveServiceDeps fail-closed checks", () => {
     }
   });
 
-  it("delegates bootstrap tenant fallback directly to resolveTargetTenantId", async () => {
+  it("resolves bootstrap tenant fallback via resolveTargetTenantId", async () => {
     const first = vi.fn(async () => ({
       id: "tenant-scoped",
       name: "Scoped",
@@ -68,7 +69,7 @@ describe("src/services/runtime: resolveServiceDeps fail-closed checks", () => {
       scopes: ["read" as const, "write" as const, "admin" as const],
       allowedGroupIds: null,
     };
-    await expect(resolveServiceTenantId(db, scopedBootstrap)).resolves.toBe("tenant-scoped");
+    await expect(resolveTargetTenantId(db, scopedBootstrap)).resolves.toBe("tenant-scoped");
 
     const platformBootstrap = {
       kind: "bootstrap" as const,
@@ -77,7 +78,7 @@ describe("src/services/runtime: resolveServiceDeps fail-closed checks", () => {
       scopes: ["read" as const, "write" as const, "admin" as const],
       allowedGroupIds: null,
     };
-    await expect(resolveServiceTenantId(db, platformBootstrap)).rejects.toMatchObject({
+    await expect(resolveTargetTenantId(db, platformBootstrap)).rejects.toMatchObject({
       status: 400,
       code: "tenant_id_required",
     });

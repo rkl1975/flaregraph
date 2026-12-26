@@ -1,11 +1,11 @@
 import { requireScope, resolveReadableGroupIds } from "../auth/scopes";
 import { type AuthContext, AuthError } from "../auth/types";
 import { readVectorCapacityConfig } from "../config/env";
-import { getTenantById } from "../db/tenants";
+import { getTenantById, resolveTargetTenantId } from "../db/tenants";
 import { GetStatusSchema } from "../schemas/synthesis";
 import { parseInput } from "./errors";
 import { listTenantRegisteredGroupIds } from "./groups";
-import { resolveAiForTenant, resolveServiceTenantId, type ServiceRuntimeDeps } from "./runtime";
+import { resolveAiForTenant, type ServiceRuntimeDeps } from "./runtime";
 
 export interface StatusCounts {
   episodes: number;
@@ -41,7 +41,7 @@ export async function getStatusService(
   const parsed = parseInput(GetStatusSchema, input ?? {});
   const allowedGroups = resolveReadableGroupIds(auth);
 
-  const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
+  const tenantId = await resolveTargetTenantId(deps.db, auth, parsed.tenant_id);
   const tenant = await getTenantById(deps.db, tenantId);
   if (!tenant) {
     throw new AuthError(404, "tenant_not_found", "Target tenant does not exist");
@@ -50,14 +50,12 @@ export async function getStatusService(
   const conditions = ["tenant_id = ?"];
   const countBindings: unknown[] = [tenantId];
   if (allowedGroups !== null) {
-    const placeholders = allowedGroups.map(() => "?").join(", ");
-    conditions.push(`group_id IN (${placeholders})`);
-    countBindings.push(...allowedGroups);
+    conditions.push("group_id IN (SELECT value FROM json_each(?))");
+    countBindings.push(JSON.stringify(allowedGroups));
   }
   const dlqConditions = ["tenant_id = ?", "replayed_at IS NULL"];
   if (allowedGroups !== null) {
-    const placeholders = allowedGroups.map(() => "?").join(", ");
-    dlqConditions.push(`group_id IN (${placeholders})`);
+    dlqConditions.push("group_id IN (SELECT value FROM json_each(?))");
   }
 
   const [

@@ -1,6 +1,8 @@
+import { D1_MAX_IN_PARAMS, sqlPlaceholders } from "../db/batch";
 import { chunkArray } from "../lib/collections";
 
-const D1_IN_CLAUSE_CHUNK_SIZE = 50;
+// Single IN clause plus 2 extra bindings (tenant_id, group_id) stays below D1's 100-parameter limit.
+const D1_IN_CLAUSE_CHUNK_SIZE = D1_MAX_IN_PARAMS;
 
 export interface EntityRow {
   uuid: string;
@@ -24,7 +26,7 @@ export async function fetchEntitiesByNormalizedNames(
   }
 
   for (const chunk of chunkArray(normalizedNames, D1_IN_CLAUSE_CHUNK_SIZE)) {
-    const placeholders = chunk.map(() => "?").join(", ");
+    const placeholders = sqlPlaceholders(chunk.length);
     const sql = `SELECT uuid, name, normalized_name, summary, labels, text_sha256, attributes
       FROM entities
       WHERE tenant_id = ? AND group_id = ? AND normalized_name IN (${placeholders})`;
@@ -56,7 +58,7 @@ export async function fetchEntitiesByUuids(
 
   const uniqueUuids = Array.from(new Set(uuids));
   for (const chunk of chunkArray(uniqueUuids, D1_IN_CLAUSE_CHUNK_SIZE)) {
-    const placeholders = chunk.map(() => "?").join(", ");
+    const placeholders = sqlPlaceholders(chunk.length);
     const sql = `SELECT uuid, name, normalized_name, summary, labels, text_sha256, attributes
       FROM entities
       WHERE tenant_id = ? AND group_id = ? AND uuid IN (${placeholders})`;

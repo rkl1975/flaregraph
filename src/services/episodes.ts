@@ -2,6 +2,7 @@ import { assertGroupAllowed, requireScope, resolveReadableGroupIds } from "../au
 import { type AuthContext, AuthError } from "../auth/types";
 import { isFeatureFlagEnabled } from "../config/env";
 import { getEpisodeWithGroupCheck } from "../db/scoped-records";
+import { resolveTargetTenantId } from "../db/tenants";
 import type { EntityRecord, EpisodeRecord } from "../db/types";
 import { sha256Hex } from "../lib/crypto";
 import {
@@ -21,7 +22,7 @@ import {
 } from "../workflows/ingest-queue";
 import { parseInput, ServiceError } from "./errors";
 import { assertGroupRegisteredIfStrict } from "./groups";
-import { requireWorkflowBinding, resolveServiceTenantId, type ServiceRuntimeDeps } from "./runtime";
+import { requireWorkflowBinding, type ServiceRuntimeDeps } from "./runtime";
 
 export interface AddMemoryResult {
   workflow_id: string;
@@ -67,7 +68,7 @@ async function prepareEpisodeParams(
   const groupId = parsed.group_id;
   assertGroupAllowed(auth, groupId);
 
-  const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
+  const tenantId = await resolveTargetTenantId(deps.db, auth, parsed.tenant_id);
   await assertGroupRegisteredIfStrict(deps.db, auth, tenantId, groupId);
 
   const episodeUuid = parsed.uuid ?? crypto.randomUUID();
@@ -293,15 +294,14 @@ export async function getEpisodesService(
     auth,
     parsed.group_id !== undefined ? [parsed.group_id] : undefined,
   );
-  const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
+  const tenantId = await resolveTargetTenantId(deps.db, auth, parsed.tenant_id);
 
   const conditions = ["tenant_id = ?"];
   const bindings: unknown[] = [tenantId];
 
   if (allowedGroups !== null) {
-    const placeholders = allowedGroups.map(() => "?").join(", ");
-    conditions.push(`group_id IN (${placeholders})`);
-    bindings.push(...allowedGroups);
+    conditions.push("group_id IN (SELECT value FROM json_each(?))");
+    bindings.push(JSON.stringify(allowedGroups));
   }
 
   bindings.push(parsed.last_n);

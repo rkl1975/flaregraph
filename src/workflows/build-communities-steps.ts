@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { EmbeddingProvider } from "../ai/embeddings";
 import type { ExtractionProvider } from "../ai/extraction";
-import { D1_MAX_IN_PARAMS, runD1Batches } from "../db/batch";
+import { D1_MAX_IN_PARAMS, runD1Batches, sqlPlaceholders } from "../db/batch";
 import {
   clusterEntitiesWithLabelPropagation,
   LABEL_PROPAGATION_MAX_ITERATIONS,
@@ -178,7 +178,7 @@ async function loadEntitiesForUuids(
   }
 
   for (const chunk of chunkArray(uuids, D1_MAX_IN_PARAMS)) {
-    const placeholders = chunk.map(() => "?").join(", ");
+    const placeholders = sqlPlaceholders(chunk.length);
     const res = await db
       .prepare(
         `SELECT uuid, name, labels, summary
@@ -209,7 +209,7 @@ async function loadActiveConnectingEdges(
   }
 
   if (uniqueMemberUuids.length <= 45) {
-    const placeholders = uniqueMemberUuids.map(() => "?").join(", ");
+    const placeholders = sqlPlaceholders(uniqueMemberUuids.length);
     const res = await db
       .prepare(
         `SELECT source_node_uuid, target_node_uuid, name, fact
@@ -327,7 +327,7 @@ export async function executePruneReplacedCommunitiesStep(
   );
 
   for (const chunk of chunkArray(previousCommunityUuids, D1_MAX_IN_PARAMS)) {
-    const placeholders = chunk.map(() => "?").join(", ");
+    const placeholders = sqlPlaceholders(chunk.length);
     await db
       .prepare(
         `DELETE FROM communities

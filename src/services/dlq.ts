@@ -6,12 +6,13 @@ import {
   listIngestionDlq,
   releaseDlqEntryClaim,
 } from "../db/dlq";
+import { resolveTargetTenantId } from "../db/tenants";
 import type { IngestionDlqRecord } from "../db/types";
 import { ListDlqSchema, ReplayDlqSchema } from "../schemas/admin";
 import { BoundedTypeHintRecordSchema } from "../schemas/primitives";
 import type { AddEpisodeParams } from "../types/workflows";
 import { parseInput, ServiceError } from "./errors";
-import { requireWorkflowBinding, resolveServiceTenantId, type ServiceRuntimeDeps } from "./runtime";
+import { requireWorkflowBinding, type ServiceRuntimeDeps } from "./runtime";
 
 export interface ListDlqResult {
   tenant_id: string;
@@ -30,7 +31,7 @@ export async function listDlqService(
     auth,
     parsed.group_id !== undefined ? [parsed.group_id] : undefined,
   );
-  const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
+  const tenantId = await resolveTargetTenantId(deps.db, auth, parsed.tenant_id);
 
   const entries = await listIngestionDlq(deps.db, tenantId, {
     groupIds: allowedGroups,
@@ -206,7 +207,7 @@ export async function replayDlqService(
     }
     targetTenantId = existing.tenant_id;
   } else {
-    targetTenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
+    targetTenantId = await resolveTargetTenantId(deps.db, auth, parsed.tenant_id);
     existing = await getIngestionDlqById(deps.db, parsed.id, targetTenantId);
     if (!existing) {
       throw new AuthError(404, "dlq_not_found", `DLQ entry '${parsed.id}' not found`);
