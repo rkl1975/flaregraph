@@ -96,6 +96,8 @@ Re-send the exact same target parameters along with `confirm_token`:
 - On REST `DELETE` routes (or any REST confirm route), pass the token in the `X-Confirm-Token` HTTP header (takes precedence if both header and body are sent) or in the JSON body (`"confirm_token": "fgct_..."`).
 - On MCP tools, pass `"confirm_token": "fgct_..."` in tool arguments (without `dry_run: true`).
 
+Destructive requests accept only the documented snake_case fields. Any other body field or tool argument, such as `groupId` or `dryRun`, is rejected and nothing is deleted or queued (REST returns `400 validation_error`).
+
 Validation rules enforced atomically in D1 (`confirm_tokens`):
 - Missing token returns `403` `{ "error": "confirm_token_required", "message": "...", "hint": "Call with dry_run=true first" }`.
 - Bound to `(tenant_id, key_id, action, canonical_params_hash)`.

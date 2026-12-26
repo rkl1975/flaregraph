@@ -15,14 +15,14 @@ export const ClearGraphSchema = z.strictObject({
 });
 export type ClearGraphInput = z.infer<typeof ClearGraphSchema>;
 
-export const ReembedGraphSchema = z.object({
+export const ReembedGraphSchema = z.strictObject({
   tenant_id: TenantIdSchema.optional(),
   group_id: GroupIdSchema.default("main"),
   dry_run: z.boolean().optional(),
   confirm_token: NonEmptyStringSchema.optional(),
 });
 
-export const BuildCommunitiesSchema = z.object({
+export const BuildCommunitiesSchema = z.strictObject({
   tenant_id: TenantIdSchema.optional(),
   group_id: GroupIdSchema.default("main"),
   dry_run: z.boolean().optional(),

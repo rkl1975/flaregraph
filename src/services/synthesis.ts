@@ -11,7 +11,6 @@ import {
 import type { IssueConfirmTokenResult } from "../security/confirm-token";
 import { parseInput } from "./errors";
 import {
-  normalizeCamelAliases,
   requireWorkflowBinding,
   resolveAiForTenant,
   resolveServiceTenantId,
@@ -32,15 +31,7 @@ export async function buildCommunitiesService(
   input?: unknown,
 ): Promise<IssueConfirmTokenResult | BuildCommunitiesResult> {
   requireScope(auth, "admin");
-  const parsed = parseInput(
-    BuildCommunitiesSchema,
-    normalizeCamelAliases(input ?? {}, {
-      tenantId: "tenant_id",
-      groupId: "group_id",
-      dryRun: "dry_run",
-      confirmToken: "confirm_token",
-    }),
-  );
+  const parsed = parseInput(BuildCommunitiesSchema, input ?? {});
   assertGroupAllowed(auth, parsed.group_id);
 
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);

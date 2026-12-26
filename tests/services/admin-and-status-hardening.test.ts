@@ -326,7 +326,7 @@ describe("src/services: admin, status, and build_communities hardening", () => {
     expect(Number(edgeCount?.count ?? 0)).toBe(0);
   });
 
-  it("blocks secrets in importRecordsService (SEC-005), enforces strict schemas with camelCase clear_graph compatibility (SEC-011), and enforces key lineage + minter active recheck (SEC-015)", async () => {
+  it("blocks secrets in importRecordsService (SEC-005), enforces strict schemas (SEC-011), and enforces key lineage + minter active recheck (SEC-015)", async () => {
     await seedTenant(testEnv.DB, { id: "t-sec-ops", name: "Sec Ops Tenant" });
     const bootstrapAuth = {
       kind: "bootstrap" as const,
@@ -379,13 +379,6 @@ describe("src/services: admin, status, and build_communities hardening", () => {
         dry_run: true,
       }),
     ).rejects.toMatchObject({ status: 400, code: "validation_error" });
-    // Intended camelCase alias still succeeds on clear_graph
-    const camelClear = await clearGraphService(deps, bootstrapAuth, {
-      tenantId: "t-sec-ops",
-      groupId: "g1",
-      dryRun: true,
-    });
-    expect(camelClear).toMatchObject({ dry_run: true });
 
     // SEC-015: mint parent key via bootstrap, mint child key via parent, check lineage + log + revoke dry-run impact + revoked minter failure
     const parent = await createKeyService(deps, bootstrapAuth, {

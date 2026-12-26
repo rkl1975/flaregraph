@@ -204,7 +204,6 @@ function parseGroupIdsQuery(c: Context<HonoAppEnv>): string[] | undefined {
 function applyQueryFieldPrecedence(
   input: Record<string, unknown>,
   snakeKey: string,
-  camelKey: string,
   queryValue: unknown,
   queryOverridesBody: boolean,
 ): void {
@@ -213,10 +212,9 @@ function applyQueryFieldPrecedence(
   }
   if (queryOverridesBody) {
     input[snakeKey] = queryValue;
-    delete input[camelKey];
     return;
   }
-  if (input[snakeKey] === undefined && input[camelKey] === undefined) {
+  if (input[snakeKey] === undefined) {
     input[snakeKey] = queryValue;
   }
 }
@@ -267,9 +265,9 @@ export async function extractDestructiveInput(
     ...extra,
   };
   const queryOverridesBody = Boolean(options?.queryOverridesBody);
-  applyQueryFieldPrecedence(input, "tenant_id", "tenantId", queryTenantId, queryOverridesBody);
-  applyQueryFieldPrecedence(input, "group_id", "groupId", queryGroupId, queryOverridesBody);
-  applyQueryFieldPrecedence(input, "group_ids", "groupIds", queryGroupIds, queryOverridesBody);
+  applyQueryFieldPrecedence(input, "tenant_id", queryTenantId, queryOverridesBody);
+  applyQueryFieldPrecedence(input, "group_id", queryGroupId, queryOverridesBody);
+  applyQueryFieldPrecedence(input, "group_ids", queryGroupIds, queryOverridesBody);
   if (queryDryRun !== undefined) {
     input.dry_run = queryDryRun;
   }

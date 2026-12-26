@@ -33,7 +33,7 @@ export const CreateKeySchema = z.strictObject({
   expires_at: z.number().int().positive().nullable().optional(),
 });
 
-export const RevokeKeySchema = z.object({
+export const RevokeKeySchema = z.strictObject({
   id: RecordIdSchema.optional(),
   tenant_id: TenantIdSchema.optional(),
   dry_run: z.boolean().optional(),

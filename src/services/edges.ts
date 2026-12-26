@@ -16,7 +16,6 @@ import { parseInput, ServiceError } from "./errors";
 import { assertGroupRegisteredIfStrict } from "./groups";
 import {
   deleteVectorsIfPresent,
-  normalizeCamelAliases,
   resolveAiForTenant,
   resolveServiceTenantId,
   runConfirmTokenGate,
@@ -96,14 +95,7 @@ export async function deleteEdgeService(
   input: unknown,
 ): Promise<IssueConfirmTokenResult | DeleteEdgeResult> {
   requireScopes(auth, "write", "admin");
-  const parsed: DeleteEdgeInput = parseInput(
-    DeleteEdgeSchema,
-    normalizeCamelAliases(input, {
-      tenantId: "tenant_id",
-      dryRun: "dry_run",
-      confirmToken: "confirm_token",
-    }),
-  );
+  const parsed: DeleteEdgeInput = parseInput(DeleteEdgeSchema, input);
 
   const edge = await getEdgeWithGroupCheck(deps.db, auth, parsed.uuid, parsed.tenant_id);
   if (!edge) {

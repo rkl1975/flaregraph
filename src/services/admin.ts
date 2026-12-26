@@ -17,12 +17,7 @@ import {
 } from "../schemas/admin";
 import type { IssueConfirmTokenResult } from "../security/confirm-token";
 import { parseInput, ServiceError } from "./errors";
-import {
-  normalizeCamelAliases,
-  resolveServiceTenantId,
-  runConfirmTokenGate,
-  type ServiceRuntimeDeps,
-} from "./runtime";
+import { resolveServiceTenantId, runConfirmTokenGate, type ServiceRuntimeDeps } from "./runtime";
 
 export async function createTenantService(
   deps: ServiceRuntimeDeps,
@@ -125,14 +120,7 @@ export async function revokeKeyService(
   input: unknown,
 ): Promise<IssueConfirmTokenResult | RevokeKeyResult> {
   requireScope(auth, "admin");
-  const parsed: RevokeKeySchemaInput = parseInput(
-    RevokeKeySchema,
-    normalizeCamelAliases(input, {
-      tenantId: "tenant_id",
-      dryRun: "dry_run",
-      confirmToken: "confirm_token",
-    }),
-  );
+  const parsed: RevokeKeySchemaInput = parseInput(RevokeKeySchema, input);
   if (!parsed.id) {
     throw new AuthError(400, "invalid_input", "key id is required");
   }

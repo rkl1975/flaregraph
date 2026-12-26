@@ -47,7 +47,7 @@ describe("src/routes/_shared: extractDestructiveInput and destructive DELETE rou
       return c.json(input);
     });
 
-    // Preserves malformed dry_run, empty confirm_token, and camelCase aliases; extra overrides body uuid
+    // Preserves malformed dry_run, empty confirm_token, and unknown fields for schema validation; extra overrides body uuid
     const malformed = await captureApp.request("https://test.local/override/url-uuid", {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
@@ -212,19 +212,19 @@ describe("src/routes/_shared: extractDestructiveInput and destructive DELETE rou
     expect(emptyEpToken.res.status).toBe(400);
     expect(emptyEpToken.data.error).toBe("validation_error");
 
-    // Same protections on DELETE /v1/edges/:uuid + camelCase dryRun alias works
-    const dryEdgeCamel = await restRequest<{ dry_run: true; confirm_token: string }>(
+    // Same protections on DELETE /v1/edges/:uuid
+    const dryEdge = await restRequest<{ dry_run: true; confirm_token: string }>(
       harness.app,
       harness.env,
       "/v1/edges/edge-guard-1",
       {
         method: "DELETE",
         token: adminKey,
-        body: { dryRun: true },
+        body: { dry_run: true },
       },
     );
-    expect(dryEdgeCamel.res.status).toBe(200);
-    expect(dryEdgeCamel.data.dry_run).toBe(true);
+    expect(dryEdge.res.status).toBe(200);
+    expect(dryEdge.data.dry_run).toBe(true);
 
     const badEdgeDry = await restRequest<{ error: string }>(
       harness.app,
@@ -233,7 +233,7 @@ describe("src/routes/_shared: extractDestructiveInput and destructive DELETE rou
       {
         method: "DELETE",
         token: adminKey,
-        headers: { "X-Confirm-Token": dryEdgeCamel.data.confirm_token },
+        headers: { "X-Confirm-Token": dryEdge.data.confirm_token },
         body: { dry_run: "true" },
       },
     );
@@ -260,7 +260,7 @@ describe("src/routes/_shared: extractDestructiveInput and destructive DELETE rou
     expect(emptyEdgeToken.data.error).toBe("validation_error");
   });
 
-  it("supports query group_id/group_ids on clear, build_communities, and reembed, rejects unknown query keys, and normalizes camelCase tenant precedence", async () => {
+  it("supports query group_id/group_ids on clear, build_communities, and reembed, and rejects unknown query keys", async () => {
     await baseEnv.DB.batch([
       baseEnv.DB.prepare(
         `INSERT INTO entities (tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, created_at, updated_at)
@@ -352,29 +352,33 @@ describe("src/routes/_shared: extractDestructiveInput and destructive DELETE rou
     );
     expect(dryReembed.res.status).toBe(200);
     expect(dryReembed.data.impact.entities).toBe(1);
+  });
 
-    // 5. camelCase tenantId precedence in extractDestructiveInput
-    const captureApp = new Hono<HonoAppEnv>();
-    captureApp.post("/default", async (c) => c.json(await extractDestructiveInput(c)));
-    captureApp.post("/override", async (c) =>
-      c.json(await extractDestructiveInput(c, undefined, { queryOverridesBody: true })),
-    );
-
-    const defaultCamel = await captureApp.request("https://test.local/default?tenant_id=t-query", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ tenantId: "t-body" }),
-    });
-    expect(await defaultCamel.json()).toEqual({ tenantId: "t-body" });
-
-    const overrideCamel = await captureApp.request(
-      "https://test.local/override?tenant_id=t-query",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tenantId: "t-body" }),
-      },
-    );
-    expect(await overrideCamel.json()).toEqual({ tenant_id: "t-query" });
+  it("rejects camelCase fields with 400 on every destructive route instead of ignoring them", async () => {
+    for (const [method, path] of [
+      ["POST", "/v1/graph/clear"],
+      ["POST", "/v1/communities/build"],
+      ["POST", "/v1/admin/reembed"],
+      ["POST", "/v1/admin/keys/key-1/revoke"],
+      ["DELETE", "/v1/episodes/ep-1"],
+      ["DELETE", "/v1/edges/edge-1"],
+    ] as const) {
+      for (const body of [
+        { dry_run: true, tenantId: "t-del" },
+        { dry_run: true, groupId: "foo" },
+        { dryRun: true },
+        { confirmToken: "fgct_camel" },
+      ]) {
+        const res = await restRequest<{ error: string }>(
+          harness.app,
+          { ...harness.env, FEATURE_BULK_REEMBED: "true" },
+          path,
+          { method, token: adminKey, body },
+        );
+        const label = `${method} ${path} ${Object.keys(body).join(",")}`;
+        expect(res.res.status, label).toBe(400);
+        expect(res.data.error, label).toBe("validation_error");
+      }
+    }
   });
 });
