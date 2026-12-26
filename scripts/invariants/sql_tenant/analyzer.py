@@ -154,7 +154,7 @@ def _strip_outer_parens(expr: str) -> str:
     return s
 
 
-def _check_insert_on_conflict_guard(raw_insert_sql: str, stripped_subs: str) -> list[str]:
+def _check_insert_on_conflict_guard(stripped_subs: str) -> list[str]:
     m_target = re.search(
         rf"^INSERT(?:\s+OR\s+(?:ABORT|FAIL|IGNORE|REPLACE|ROLLBACK))?\s+INTO\s+({SQL_TABLE_IDENT_PAT})",
         stripped_subs,
@@ -399,7 +399,7 @@ def _analyze_sql_unit(
 
     # 6. INSERT always checks ON CONFLICT DO UPDATE guard; VALUES-only INSERT returns immediately
     if re.match(r"^INSERT\b", stripped_subs, re.IGNORECASE):
-        errors.extend(_check_insert_on_conflict_guard(body, stripped_subs))
+        errors.extend(_check_insert_on_conflict_guard(stripped_subs))
         m_ins_sel = re.search(r"\bSELECT\b", stripped_subs, re.IGNORECASE)
         if not m_ins_sel:
             return errors
