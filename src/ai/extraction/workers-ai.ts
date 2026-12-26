@@ -1,6 +1,7 @@
 import type { AppEnv } from "../../types/env";
 import { AIProviderError } from "../errors";
 import { parseStructuredOutput, toOpenAIJsonSchema } from "../structured-output";
+import { runWorkersAi } from "../workers-ai";
 import {
   DEFAULT_EXTRACTION_MAX_OUTPUT_TOKENS,
   DEFAULT_TEXT_MAX_OUTPUT_TOKENS,
@@ -17,17 +18,10 @@ export function createWorkersAiExtractionProvider(env: AppEnv): ExtractionProvid
     providerName,
     model,
     async extractStructured<T>(params: ExtractStructuredParams<T>): Promise<T> {
-      if (!env.AI || typeof env.AI.run !== "function") {
-        throw new AIProviderError(
-          "provider_misconfigured",
-          providerName,
-          "Workers AI binding (AI) is not configured",
-        );
-      }
-
-      let result: unknown;
-      try {
-        result = await env.AI.run(model as "@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
+      const result = await runWorkersAi(
+        env,
+        model,
+        {
           messages: [
             { role: "system", content: params.system },
             { role: "user", content: params.prompt },
@@ -38,53 +32,26 @@ export function createWorkersAiExtractionProvider(env: AppEnv): ExtractionProvid
             type: "json_schema",
             json_schema: toOpenAIJsonSchema(params.schema),
           },
-        });
-      } catch (err) {
-        if (err instanceof AIProviderError) {
-          throw err;
-        }
-        throw new AIProviderError(
-          "provider_request_failed",
-          providerName,
-          `Workers AI extraction failed: ${err instanceof Error ? err.message : String(err)}`,
-          undefined,
-          { cause: err },
-        );
-      }
+        },
+        "extraction",
+      );
 
       const rawResponse = (result as { response?: unknown } | null | undefined)?.response;
       return parseStructuredOutput(rawResponse, params.schema, providerName);
     },
     async generateText(params: GenerateTextParams): Promise<string> {
-      if (!env.AI || typeof env.AI.run !== "function") {
-        throw new AIProviderError(
-          "provider_misconfigured",
-          providerName,
-          "Workers AI binding (AI) is not configured",
-        );
-      }
-
-      let result: unknown;
-      try {
-        result = await env.AI.run(model as "@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
+      const result = await runWorkersAi(
+        env,
+        model,
+        {
           messages: [
             { role: "system", content: params.system },
             { role: "user", content: params.prompt },
           ],
           max_tokens: params.maxTokens ?? DEFAULT_TEXT_MAX_OUTPUT_TOKENS,
-        });
-      } catch (err) {
-        if (err instanceof AIProviderError) {
-          throw err;
-        }
-        throw new AIProviderError(
-          "provider_request_failed",
-          providerName,
-          `Workers AI text generation failed: ${err instanceof Error ? err.message : String(err)}`,
-          undefined,
-          { cause: err },
-        );
-      }
+        },
+        "text generation",
+      );
 
       const text = (result as { response?: unknown } | null | undefined)?.response;
       if (typeof text !== "string" || text.trim().length === 0) {
