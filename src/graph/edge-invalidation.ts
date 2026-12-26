@@ -2,8 +2,8 @@ import type { DecisionProvider } from "../ai/decisions";
 import type { EmbeddingProvider } from "../ai/embeddings";
 import { assertUtf8MaxBytes } from "../auth/scopes";
 import { type AuthContext, AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
+import { edgeHashStamp } from "../db/hash-stamps";
 import type { EdgeRecord } from "../db/types";
-import { ServiceError } from "../services/errors";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
 import {
   collectContradictionCandidates,
@@ -23,7 +23,14 @@ import {
 } from "./edge-store";
 import type { ExtractedFact } from "./extraction-schema";
 import { resolveMissingFactEntities } from "./fallback-entities";
-import { computeEdgeTextSha256, getOwnString, normalizeEntityName, setOwnString } from "./text";
+import {
+  computeEdgeTextSha256,
+  edgeEmbedText,
+  getOwnString,
+  normalizeEntityName,
+  setOwnString,
+} from "./text";
+import { rethrowIfGroupConflict } from "./write-helpers";
 
 export const EDGE_SIMILARITY_CANDIDATE_THRESHOLD = 0.8;
 export const EDGE_RESOLUTION_BATCH_SIZE = 10;
@@ -164,7 +171,7 @@ export async function resolveAndInvalidateEdgeBatch(
       targetUuid,
       factName,
       factText,
-      embedText: `${factName}\n${factText}`,
+      embedText: edgeEmbedText(factName, factText),
       textSha256,
       newEdgeUuid,
     });
@@ -358,15 +365,7 @@ export async function resolveAndInvalidateEdgeBatch(
     try {
       await deps.db.batch(d1Statements);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/NOT NULL constraint failed:\s*(?:entities|edges)\.group_id/i.test(msg)) {
-        throw new ServiceError(
-          409,
-          "group_conflict",
-          "Concurrent cross-group conflict detected while writing edges",
-        );
-      }
-      throw err;
+      rethrowIfGroupConflict(err, "Concurrent cross-group conflict detected while writing edges");
     }
   }
 
@@ -376,11 +375,7 @@ export async function resolveAndInvalidateEdgeBatch(
 
   if (pendingEdgeHashStamps.length > 0) {
     const stampStatements = pendingEdgeHashStamps.map((stamp) =>
-      deps.db
-        .prepare(
-          "UPDATE edges SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
-        )
-        .bind(stamp.textSha256, input.tenantId, input.groupId, stamp.uuid),
+      edgeHashStamp(deps.db, input.tenantId, input.groupId, stamp.uuid, stamp.textSha256),
     );
     await deps.db.batch(stampStatements);
   }

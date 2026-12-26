@@ -3,6 +3,8 @@ import { ExtractedEntitySchema } from "../../src/graph/extraction-schema";
 import {
   computeEdgeTextSha256,
   computeEntityTextSha256,
+  edgeEmbedText,
+  entityEmbedText,
   MAX_ATTRIBUTE_STRING_CHARS,
   MAX_ATTRIBUTES_KEYS,
   MAX_ENTITY_LABEL_CHARS,
@@ -11,6 +13,7 @@ import {
   mergeLabelArrays,
   normalizeEntityName,
 } from "../../src/graph/text";
+import { sha256Hex } from "../../src/lib/crypto";
 
 describe("src/graph/text: normalization and deterministic SHA-256 helpers", () => {
   it("normalizes entity names by trimming, lowercasing, and collapsing whitespace", () => {
@@ -18,6 +21,18 @@ describe("src/graph/text: normalization and deterministic SHA-256 helpers", () =
     expect(normalizeEntityName("  Alice   Marie\t\nSmith  ")).toBe("alice marie smith");
     expect(normalizeEntityName("Graphiti-CF")).toBe("graphiti-cf");
     expect(normalizeEntityName("   ")).toBe("");
+  });
+
+  it("formats entity and edge embed text consistently with their SHA-256 helpers", async () => {
+    expect(entityEmbedText("Alice", "Staff engineer")).toBe("Alice\nStaff engineer");
+    expect(entityEmbedText("Alice", "")).toBe("Alice\n");
+    expect(edgeEmbedText("WORKS_AT", "Alice works at Acme")).toBe("WORKS_AT\nAlice works at Acme");
+    expect(await computeEntityTextSha256("Alice", "Staff engineer")).toBe(
+      await sha256Hex(entityEmbedText("Alice", "Staff engineer")),
+    );
+    expect(await computeEdgeTextSha256("WORKS_AT", "Alice works at Acme")).toBe(
+      await sha256Hex(edgeEmbedText("WORKS_AT", "Alice works at Acme")),
+    );
   });
 
   it("computes deterministic entity text SHA-256", async () => {

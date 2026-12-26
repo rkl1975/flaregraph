@@ -1,11 +1,12 @@
 import type { EmbeddingProvider } from "../ai/embeddings";
 import { assertGroupAllowed, assertUtf8MaxBytes } from "../auth/scopes";
 import { type AuthContext, AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
+import { edgeHashStamp, entityHashStamp } from "../db/hash-stamps";
 import { resolveTargetTenantId } from "../db/tenants";
-import type { EntityRecord } from "../db/types";
+import type { EdgeRecord, EntityRecord } from "../db/types";
 import { ServiceError } from "../services/errors";
 import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
-import { computeEdgeTextSha256, normalizeEntityName } from "./text";
+import { computeEdgeTextSha256, edgeEmbedText, normalizeEntityName } from "./text";
 import {
   createTripletEdgeInsertStatement,
   createTripletEntityUpsertStatement,
@@ -24,6 +25,7 @@ import {
   type ResolvedEntityDraft,
   type TripletEntityInput,
 } from "./triplet-validation";
+import { rethrowIfGroupConflict } from "./write-helpers";
 
 export interface AddTripletEntityResult {
   uuid: string;
@@ -191,7 +193,7 @@ export async function addTriplet(
       : null;
 
   const edgeUuid = existingEdge ? existingEdge.uuid : (edgeUuidInput ?? crypto.randomUUID());
-  const edgeText = `${edgeName}\n${edgeFact}`;
+  const edgeText = edgeEmbedText(edgeName, edgeFact);
   const edgeTextSha256 = await computeEdgeTextSha256(edgeName, edgeFact);
   const edgeNeedsEmbed = existingEdge === null || existingEdge.text_sha256 !== edgeTextSha256;
 
@@ -222,24 +224,28 @@ export async function addTriplet(
   const episodesJson = existingEdge ? existingEdge.episodes : "[]";
   const edgeCreatedAt = existingEdge ? existingEdge.created_at : nowIso;
 
-  if (
-    existingEdge !== null &&
-    !edgeMatchesExisting(existingEdge, {
-      sourceNodeUuid: finalSourceDraft.uuid,
-      targetNodeUuid: targetDraft.uuid,
-      name: edgeName,
-      fact: edgeFact,
-      validAt,
-      invalidAt,
-      expiredAt,
-      attributesJson: edgeAttributesJson,
-    })
-  ) {
-    throw new ServiceError(
-      409,
-      "edge_conflict",
-      `Edge '${edgeUuid}' already exists with different endpoints, fact, temporal state, or attributes. Use delete_entity_edge before recreating it.`,
-    );
+  const edgeCandidate = {
+    sourceNodeUuid: finalSourceDraft.uuid,
+    targetNodeUuid: targetDraft.uuid,
+    name: edgeName,
+    fact: edgeFact,
+    validAt,
+    invalidAt,
+    expiredAt,
+    attributesJson: edgeAttributesJson,
+  };
+  const assertEdgeMatches = (edge: EdgeRecord): void => {
+    if (!edgeMatchesExisting(edge, edgeCandidate)) {
+      throw new ServiceError(
+        409,
+        "edge_conflict",
+        `Edge '${edgeUuid}' already exists with different endpoints, fact, temporal state, or attributes. Use delete_entity_edge before recreating it.`,
+      );
+    }
+  };
+
+  if (existingEdge !== null) {
+    assertEdgeMatches(existingEdge);
   }
 
   const embedItems: Array<{ kind: "e" | "f"; uuid: string; text: string }> = [];
@@ -333,15 +339,7 @@ export async function addTriplet(
   try {
     batchResults = await deps.db.batch(statements);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (/NOT NULL constraint failed:\s*(?:entities|edges)\.group_id/i.test(msg)) {
-      throw new ServiceError(
-        409,
-        "group_conflict",
-        "Concurrent cross-group conflict detected while writing triplet",
-      );
-    }
-    throw err;
+    rethrowIfGroupConflict(err, "Concurrent cross-group conflict detected while writing triplet");
   }
 
   let edgeCreated = existingEdge === null;
@@ -361,24 +359,7 @@ export async function addTriplet(
             "Concurrent cross-group conflict detected while writing edge",
           );
         }
-        if (
-          !edgeMatchesExisting(persistedEdge, {
-            sourceNodeUuid: finalSourceDraft.uuid,
-            targetNodeUuid: targetDraft.uuid,
-            name: edgeName,
-            fact: edgeFact,
-            validAt,
-            invalidAt,
-            expiredAt,
-            attributesJson: edgeAttributesJson,
-          })
-        ) {
-          throw new ServiceError(
-            409,
-            "edge_conflict",
-            `Edge '${edgeUuid}' already exists with different endpoints, fact, temporal state, or attributes. Use delete_entity_edge before recreating it.`,
-          );
-        }
+        assertEdgeMatches(persistedEdge);
         edgeCreated = false;
         if (persistedEdge.text_sha256 === edgeTextSha256) {
           finalEdgeNeedsEmbed = false;
@@ -405,30 +386,22 @@ export async function addTriplet(
   const stampStatements: D1PreparedStatement[] = [];
   if (finalSourceDraft.needsEmbed) {
     stampStatements.push(
-      deps.db
-        .prepare(
-          "UPDATE entities SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
-        )
-        .bind(finalSourceDraft.textSha256, tenantId, groupId, finalSourceDraft.uuid),
+      entityHashStamp(
+        deps.db,
+        tenantId,
+        groupId,
+        finalSourceDraft.uuid,
+        finalSourceDraft.textSha256,
+      ),
     );
   }
   if (!isSameAsSource && targetDraft.needsEmbed) {
     stampStatements.push(
-      deps.db
-        .prepare(
-          "UPDATE entities SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
-        )
-        .bind(targetDraft.textSha256, tenantId, groupId, targetDraft.uuid),
+      entityHashStamp(deps.db, tenantId, groupId, targetDraft.uuid, targetDraft.textSha256),
     );
   }
   if (finalEdgeNeedsEmbed) {
-    stampStatements.push(
-      deps.db
-        .prepare(
-          "UPDATE edges SET text_sha256 = ? WHERE tenant_id = ? AND group_id = ? AND uuid = ?",
-        )
-        .bind(edgeTextSha256, tenantId, groupId, edgeUuid),
-    );
+    stampStatements.push(edgeHashStamp(deps.db, tenantId, groupId, edgeUuid, edgeTextSha256));
   }
   if (stampStatements.length > 0) {
     await deps.db.batch(stampStatements);
