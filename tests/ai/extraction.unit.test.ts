@@ -520,7 +520,7 @@ describe("src/ai/extraction: ExtractionProvider adapters (all 4 providers)", () 
     ).toBe(false);
   });
 
-  it("preserves user property names and Gemini-supported minItems, maxItems, and additionalProperties in toGeminiResponseSchema", () => {
+  it("preserves user property names and additionalProperties while stripping minItems/maxItems in toGeminiResponseSchema", () => {
     const FieldNameCollisionSchema = z.object({
       default: z.string().min(1).default("fallback"),
       maxLength: z.number(),
@@ -546,21 +546,25 @@ describe("src/ai/extraction: ExtractionProvider adapters (all 4 providers)", () 
     expect(geminiSchema.properties.minItems).toEqual({
       type: "array",
       items: { type: "string" },
-      minItems: 1,
-      maxItems: 3,
     });
 
     const episodeSchema = toGeminiResponseSchema(EpisodeExtractionSchema) as {
       properties: {
         entities: {
           maxItems?: number;
-          items: { properties: { attributes: { anyOf: Array<Record<string, unknown>> } } };
+          items: {
+            properties: {
+              labels: { maxItems?: number };
+              attributes: { anyOf: Array<Record<string, unknown>> };
+            };
+          };
         };
         facts: { maxItems?: number };
       };
     };
-    expect(episodeSchema.properties.entities.maxItems).toBe(50);
-    expect(episodeSchema.properties.facts.maxItems).toBe(100);
+    expect(episodeSchema.properties.entities.maxItems).toBeUndefined();
+    expect(episodeSchema.properties.entities.items.properties.labels.maxItems).toBeUndefined();
+    expect(episodeSchema.properties.facts.maxItems).toBeUndefined();
     expect(
       episodeSchema.properties.entities.items.properties.attributes.anyOf[0]?.additionalProperties,
     ).toEqual({ type: ["string", "number", "boolean", "null"] });

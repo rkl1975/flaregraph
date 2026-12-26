@@ -112,9 +112,19 @@ export function toOpenAIJsonSchema(schema: z.ZodType): Record<string, unknown> {
 
 export function toGeminiResponseSchema(schema: z.ZodType): Record<string, unknown> {
   const raw = z.toJSONSchema(schema);
+  // Strip minItems/maxItems to avoid Gemini's constrained-decoding FSM state limit on
+  // large/nested array bounds; parseStructuredOutput still enforces full Zod bounds locally.
   return stripJsonSchemaKeys(
     raw,
-    new Set(["$schema", "propertyNames", "default", "minLength", "maxLength"]),
+    new Set([
+      "$schema",
+      "propertyNames",
+      "default",
+      "minLength",
+      "maxLength",
+      "minItems",
+      "maxItems",
+    ]),
   ) as Record<string, unknown>;
 }
 
