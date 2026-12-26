@@ -144,6 +144,7 @@ export async function createOrRecoverEpisodeWorkflow(
         existingRow.group_id,
         params.groupId,
         existingRow.content_sha256 === incomingSha,
+        { exposeExistingGroup: false },
       );
     }
 
