@@ -175,28 +175,6 @@ export async function deleteVectorsIfPresent(
   }
 }
 
-export function normalizeCamelAliases(
-  input: unknown,
-  aliases: Readonly<Record<string, string>>,
-): unknown {
-  if (typeof input !== "object" || input === null || Array.isArray(input)) {
-    return input;
-  }
-  const raw = input as Record<string, unknown>;
-  const normalized: Record<string, unknown> = { ...raw };
-  for (const [camelKey, snakeKey] of Object.entries(aliases)) {
-    if (raw[camelKey] !== undefined) {
-      if (normalized[snakeKey] === undefined) {
-        normalized[snakeKey] = raw[camelKey];
-      }
-      if (camelKey !== snakeKey) {
-        delete normalized[camelKey];
-      }
-    }
-  }
-  return normalized;
-}
-
 export function requireWorkflowBinding<T>(
   binding: Workflow<T> | undefined,
   bindingName: string,

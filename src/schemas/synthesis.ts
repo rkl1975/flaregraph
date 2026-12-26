@@ -15,7 +15,7 @@ export const ClearGraphSchema = z.strictObject({
 });
 export type ClearGraphInput = z.infer<typeof ClearGraphSchema>;
 
-export const ReembedGraphSchema = z.object({
+export const ReembedGraphSchema = z.strictObject({
   tenant_id: TenantIdSchema.optional(),
   group_id: GroupIdSchema.default("main"),
   dry_run: z.boolean().optional(),
@@ -23,7 +23,7 @@ export const ReembedGraphSchema = z.object({
 });
 export type ReembedGraphInput = z.infer<typeof ReembedGraphSchema>;
 
-export const BuildCommunitiesSchema = z.object({
+export const BuildCommunitiesSchema = z.strictObject({
   tenant_id: TenantIdSchema.optional(),
   group_id: GroupIdSchema.default("main"),
   dry_run: z.boolean().optional(),

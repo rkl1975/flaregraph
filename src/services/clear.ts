@@ -6,7 +6,6 @@ import type { VectorDeleteRecord } from "../vector/client";
 import { parseInput, ServiceError } from "./errors";
 import {
   deleteVectorsIfPresent,
-  normalizeCamelAliases,
   resolveServiceTenantId,
   runConfirmTokenGate,
   type ServiceRuntimeDeps,
@@ -34,16 +33,7 @@ export async function clearGraphService(
   input?: unknown,
 ): Promise<IssueConfirmTokenResult | ClearGraphResult> {
   requireScope(auth, "admin");
-  const parsed: ClearGraphInput = parseInput(
-    ClearGraphSchema,
-    normalizeCamelAliases(input ?? {}, {
-      tenantId: "tenant_id",
-      groupId: "group_id",
-      groupIds: "group_ids",
-      dryRun: "dry_run",
-      confirmToken: "confirm_token",
-    }),
-  );
+  const parsed: ClearGraphInput = parseInput(ClearGraphSchema, input ?? {});
 
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
 

@@ -128,7 +128,7 @@ export const GetEdgeSchema = z.object({
 });
 export type GetEdgeInput = z.infer<typeof GetEdgeSchema>;
 
-export const DeleteEpisodeSchema = z.object({
+export const DeleteEpisodeSchema = z.strictObject({
   uuid: RecordIdSchema,
   tenant_id: TenantIdSchema.optional(),
   dry_run: z.boolean().optional(),
@@ -136,7 +136,7 @@ export const DeleteEpisodeSchema = z.object({
 });
 export type DeleteEpisodeInput = z.infer<typeof DeleteEpisodeSchema>;
 
-export const DeleteEdgeSchema = z.object({
+export const DeleteEdgeSchema = z.strictObject({
   uuid: RecordIdSchema,
   tenant_id: TenantIdSchema.optional(),
   dry_run: z.boolean().optional(),

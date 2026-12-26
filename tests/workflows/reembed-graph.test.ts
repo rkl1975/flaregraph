@@ -295,9 +295,9 @@ describe("src/workflows/reembed-graph: feature-flagged bulk re-embedding Workflo
     expect(prepareSpy).not.toHaveBeenCalled();
   });
 
-  it("supports camelCase aliases and delegates CONFIRM_TOKEN_SECRET enforcement to runConfirmTokenGate", async () => {
+  it("delegates CONFIRM_TOKEN_SECRET enforcement to runConfirmTokenGate", async () => {
     await seedTenant(testEnv.DB, { id: "t-reembed", name: "Reembed Tenant" });
-    const wfCreate = vi.fn(async () => ({ id: "reembed-wf-camel" }));
+    const wfCreate = vi.fn(async () => ({ id: "reembed-wf-confirm" }));
     const auth = makeApiKeyAuth({
       tenantId: "t-reembed",
       keyId: "k-admin",
@@ -318,7 +318,7 @@ describe("src/workflows/reembed-graph: feature-flagged bulk re-embedding Workflo
       },
     );
     await expect(
-      reembedGraphService(missingSecretDeps, auth, { groupId: "main", dryRun: true }),
+      reembedGraphService(missingSecretDeps, auth, { group_id: "main", dry_run: true }),
     ).rejects.toMatchObject({
       status: 503,
       code: "server_misconfigured",
@@ -338,20 +338,20 @@ describe("src/workflows/reembed-graph: feature-flagged bulk re-embedding Workflo
       },
     );
     const dryRun = await reembedGraphService(deps, auth, {
-      tenantId: "t-reembed",
-      groupId: "main",
-      dryRun: true,
+      tenant_id: "t-reembed",
+      group_id: "main",
+      dry_run: true,
     });
     expect("confirm_token" in dryRun).toBe(true);
     if (!("confirm_token" in dryRun)) throw new Error("Expected confirm_token");
 
     const queued = await reembedGraphService(deps, auth, {
-      tenantId: "t-reembed",
-      groupId: "main",
-      confirmToken: dryRun.confirm_token,
+      tenant_id: "t-reembed",
+      group_id: "main",
+      confirm_token: dryRun.confirm_token,
     });
     expect(queued).toEqual({
-      workflow_id: "reembed-wf-camel",
+      workflow_id: "reembed-wf-confirm",
       tenant_id: "t-reembed",
       group_id: "main",
       status: "queued",

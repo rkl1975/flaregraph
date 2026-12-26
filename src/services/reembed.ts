@@ -5,7 +5,6 @@ import { ReembedGraphSchema } from "../schemas/synthesis";
 import type { IssueConfirmTokenResult } from "../security/confirm-token";
 import { parseInput } from "./errors";
 import {
-  normalizeCamelAliases,
   requireWorkflowBinding,
   resolveServiceTenantId,
   runConfirmTokenGate,
@@ -28,15 +27,7 @@ export async function reembedGraphService(
   if (!isFeatureFlagEnabled(deps.env.FEATURE_BULK_REEMBED)) {
     throw new AuthError(403, "feature_disabled", "Bulk re-embedding is disabled");
   }
-  const parsed = parseInput(
-    ReembedGraphSchema,
-    normalizeCamelAliases(input, {
-      tenantId: "tenant_id",
-      groupId: "group_id",
-      dryRun: "dry_run",
-      confirmToken: "confirm_token",
-    }),
-  );
+  const parsed = parseInput(ReembedGraphSchema, input);
   const tenantId = await resolveServiceTenantId(deps.db, auth, parsed.tenant_id);
   assertGroupAllowed(auth, parsed.group_id);
 

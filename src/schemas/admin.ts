@@ -35,7 +35,7 @@ export const CreateKeySchema = z.strictObject({
 });
 export type CreateKeySchemaInput = z.infer<typeof CreateKeySchema>;
 
-export const RevokeKeySchema = z.object({
+export const RevokeKeySchema = z.strictObject({
   id: RecordIdSchema.optional(),
   tenant_id: TenantIdSchema.optional(),
   dry_run: z.boolean().optional(),

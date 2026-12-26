@@ -7,12 +7,7 @@ import { type DeleteEpisodeInput, DeleteEpisodeSchema } from "../schemas/core";
 import type { IssueConfirmTokenResult } from "../security/confirm-token";
 import type { VectorDeleteRecord } from "../vector/client";
 import { parseInput } from "./errors";
-import {
-  deleteVectorsIfPresent,
-  normalizeCamelAliases,
-  runConfirmTokenGate,
-  type ServiceRuntimeDeps,
-} from "./runtime";
+import { deleteVectorsIfPresent, runConfirmTokenGate, type ServiceRuntimeDeps } from "./runtime";
 
 export interface DeleteEpisodeImpact {
   episodes: number;
@@ -34,14 +29,7 @@ export async function deleteEpisodeService(
   input: unknown,
 ): Promise<IssueConfirmTokenResult | DeleteEpisodeResult> {
   requireScopes(auth, "write", "admin");
-  const parsed: DeleteEpisodeInput = parseInput(
-    DeleteEpisodeSchema,
-    normalizeCamelAliases(input, {
-      tenantId: "tenant_id",
-      dryRun: "dry_run",
-      confirmToken: "confirm_token",
-    }),
-  );
+  const parsed: DeleteEpisodeInput = parseInput(DeleteEpisodeSchema, input);
 
   const episode = await getEpisodeWithGroupCheck(deps.db, auth, parsed.uuid, parsed.tenant_id);
   if (!episode) {

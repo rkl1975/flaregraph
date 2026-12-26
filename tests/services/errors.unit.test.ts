@@ -27,7 +27,6 @@ describe("src/services/errors: ServiceError, parseInput, and toErrorEnvelope", (
       "resolveServiceTenantId",
       "runConfirmTokenGate",
       "deleteVectorsIfPresent",
-      "normalizeCamelAliases",
       "requireWorkflowBinding",
     ]) {
       expect(exportedKeys.has(internalName), `${internalName} must not be re-exported`).toBe(false);
