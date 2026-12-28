@@ -13,7 +13,7 @@ import {
   revokeKeyService,
 } from "../../src/services/graphiti";
 import { TenantVectorizeClient } from "../../src/vector/client";
-import { makeApiKeyAuth } from "../helpers/auth";
+import { makeApiKeyAuth, makeBootstrapAuth } from "../helpers/auth";
 import { ensureTestMigrations, resetAllTables, seedTenant } from "../helpers/db";
 import type { TestAppEnv } from "../helpers/env";
 import { MockVectorize } from "../helpers/mock-vectorize";
@@ -98,7 +98,7 @@ describe("src/services: admin, status, and build_communities hardening", () => {
     expect(status.counts.entities).toBe(1);
   });
 
-  it("evaluates vector_capacity_warning against configurable VECTOR_CAPACITY_LIMIT", async () => {
+  it("evaluates bootstrap-only vector_capacity_warning against configurable VECTOR_CAPACITY_LIMIT", async () => {
     await seedTenant(testEnv.DB, { id: "t-sec", name: "Sec Tenant" });
     const vecClient = new TenantVectorizeClient(new MockVectorize());
     const describeSpy = vi.spyOn(vecClient, "describe");
@@ -110,11 +110,7 @@ describe("src/services: admin, status, and build_communities hardening", () => {
       vectorCount,
       dimensions: 768,
     });
-    const readAuth = makeApiKeyAuth({
-      tenantId: "t-sec",
-      keyId: "k-read-cap",
-      scopes: ["read"],
-    });
+    const bootstrapAuth = makeBootstrapAuth();
 
     const paidDeps = resolveServiceDeps(testEnv, { db: testEnv.DB, vectorize: vecClient });
     for (const [count, expected] of [
@@ -123,8 +119,9 @@ describe("src/services: admin, status, and build_communities hardening", () => {
       [16_000_000, true],
     ] as const) {
       describeSpy.mockResolvedValueOnce(mockDescribe(count));
-      const res = await getStatusService(paidDeps, readAuth);
+      const res = await getStatusService(paidDeps, bootstrapAuth, { tenant_id: "t-sec" });
       expect(res.vector_capacity_warning).toBe(expected);
+      expect(res.vector_count).toBe(count);
     }
 
     const freeOverrideDeps = resolveServiceDeps(
@@ -136,9 +133,29 @@ describe("src/services: admin, status, and build_communities hardening", () => {
       [5_208, true],
     ] as const) {
       describeSpy.mockResolvedValueOnce(mockDescribe(count));
-      const res = await getStatusService(freeOverrideDeps, readAuth);
+      const res = await getStatusService(freeOverrideDeps, bootstrapAuth, { tenant_id: "t-sec" });
       expect(res.vector_capacity_warning).toBe(expected);
     }
+  });
+
+  it("redacts global vector_capacity_warning and vector_count from non-bootstrap tenant keys", async () => {
+    await seedTenant(testEnv.DB, { id: "t-sec", name: "Sec Tenant" });
+    const vecClient = new TenantVectorizeClient(new MockVectorize());
+    const describeSpy = vi.spyOn(vecClient, "describe");
+    const deps = resolveServiceDeps(
+      { ...testEnv, VECTOR_CAPACITY_LIMIT: "1" },
+      { db: testEnv.DB, vectorize: vecClient },
+    );
+
+    for (const scopes of [["read"], ["read", "write", "admin"]] as const) {
+      const res = await getStatusService(
+        deps,
+        makeApiKeyAuth({ tenantId: "t-sec", keyId: "k-status", scopes: [...scopes] }),
+      );
+      expect(res).not.toHaveProperty("vector_capacity_warning");
+      expect(res).not.toHaveProperty("vector_count");
+    }
+    expect(describeSpy).not.toHaveBeenCalled();
   });
 
   it("enforces admin scope, group restrictions, and group-bound confirm_token on build_communities", async () => {

@@ -533,7 +533,7 @@ describe("src/workflows/ingest-queue: batch dispatch, chunking, oversized fallba
     expect(retried).toEqual([]);
   });
 
-  it("recovers duplicate workflow IDs after delete/failure, preserves running duplicates, and rejects conflicting content", async () => {
+  it("recovers duplicate workflow IDs after delete/failure with current params, preserves running duplicates, and rejects conflicting content", async () => {
     const fixedNowMs = 1_750_000_000_000;
     const auth = {
       kind: "api_key" as const,
@@ -553,56 +553,85 @@ describe("src/workflows/ingest-queue: batch dispatch, chunking, oversized fallba
         { vectorizeBinding: harness.vectorize, ai: harness.ai },
       );
 
-    // 1. Deleted episode (no D1 row) with prior instance "complete" starts a fresh workflow ID
     const statusMap = new Map<string, string>();
     const wfRecover = createStubAddEpisodeWorkflow({
       idPrefix: "wf-fresh",
       onCreate: async (opts) => {
         if (opts?.id) {
-          throw new Error(`Workflow instance ${opts.id} already exists`);
+          if (statusMap.has(opts.id)) {
+            throw new Error(`Workflow instance ${opts.id} already exists`);
+          }
+          statusMap.set(opts.id, "queued");
         }
       },
-      getStatus: (id) => ({ status: statusMap.get(id) ?? "complete" }),
+      getStatus: (id) => ({ status: statusMap.get(id) ?? "running" }),
     });
     const depsRecover = mkDeps(wfRecover.workflow);
+    const deriveId = async (uuid: string, body: string, groupId = "personal") =>
+      deriveIngestWorkflowId("t-queue", groupId, uuid, await sha256Hex(body));
+
+    // 1. Deleted episode with prior instance "complete" creates one deterministic recovery
+    // workflow with the current params instead of a fresh random ID or stale restart.
     const epDeletedId = "ep-recover-deleted";
+    const deletedWfId = await deriveId(epDeletedId, "Fresh body after delete");
+    statusMap.set(deletedWfId, "complete");
     const resDeleted = await addMemoryService(depsRecover, auth, {
       uuid: epDeletedId,
       group_id: "personal",
       name: "Re-added after delete",
       episode_body: "Fresh body after delete",
     });
-    expect(resDeleted.workflow_id).toBe("wf-fresh-2");
+    expect(resDeleted.workflow_id).not.toBe(deletedWfId);
     expect(wfRecover.calls).toHaveLength(1);
+    expect(wfRecover.calls[0]?.id).toBe(resDeleted.workflow_id);
+    expect(wfRecover.calls[0]?.params?.name).toBe("Re-added after delete");
+    expect(wfRecover.restarts).toEqual([]);
 
-    // 2. Prior instance "errored" starts a fresh workflow ID
+    // 2. Prior instance "errored" receives current metadata via deterministic recovery ID.
     const epErroredId = "ep-recover-errored";
-    statusMap.set(
-      await deriveIngestWorkflowId(
-        "t-queue",
-        "personal",
-        epErroredId,
-        await sha256Hex("Retry body"),
-      ),
-      "errored",
-    );
+    const erroredWfId = await deriveId(epErroredId, "Retry body");
+    statusMap.set(erroredWfId, "errored");
     const resErrored = await addMemoryService(depsRecover, auth, {
       uuid: epErroredId,
       group_id: "personal",
       name: "Retry after error",
       episode_body: "Retry body",
+      saga: "release-1",
     });
-    expect(resErrored.workflow_id).toBe("wf-fresh-4");
+    expect(resErrored.workflow_id).not.toBe(erroredWfId);
+    expect(wfRecover.calls).toHaveLength(2);
+    expect(wfRecover.calls[1]?.id).toBe(resErrored.workflow_id);
+    expect(wfRecover.calls[1]?.params).toMatchObject({
+      name: "Retry after error",
+      saga: "release-1",
+    });
+
+    // Repeating the same retry while recovery is queued is idempotent (no extra workflow).
+    const resErroredRepeat = await addMemoryService(depsRecover, auth, {
+      uuid: epErroredId,
+      group_id: "personal",
+      name: "Retry after error",
+      episode_body: "Retry body",
+      saga: "release-1",
+    });
+    expect(resErroredRepeat.workflow_id).toBe(resErrored.workflow_id);
     expect(wfRecover.calls).toHaveLength(2);
 
-    // 3. Prior instance "running" with no conflict stays idempotent
+    const epTerminatedId = "ep-recover-terminated";
+    const terminatedWfId = await deriveId(epTerminatedId, "Terminated body");
+    statusMap.set(terminatedWfId, "terminated");
+    const resTerminated = await addMemoryService(depsRecover, auth, {
+      uuid: epTerminatedId,
+      group_id: "personal",
+      name: "Retry after terminate",
+      episode_body: "Terminated body",
+    });
+    expect(resTerminated.workflow_id).not.toBe(terminatedWfId);
+    expect(wfRecover.calls).toHaveLength(3);
+
+    // 3. Prior instance "running" with no conflict stays idempotent on the base ID.
     const epRunningId = "ep-still-running";
-    const runningWfId = await deriveIngestWorkflowId(
-      "t-queue",
-      "personal",
-      epRunningId,
-      await sha256Hex("Still running"),
-    );
+    const runningWfId = await deriveId(epRunningId, "Still running");
     statusMap.set(runningWfId, "running");
     const resRunning = await addMemoryService(depsRecover, auth, {
       uuid: epRunningId,
@@ -611,7 +640,7 @@ describe("src/workflows/ingest-queue: batch dispatch, chunking, oversized fallba
       episode_body: "Still running",
     });
     expect(resRunning.workflow_id).toBe(runningWfId);
-    expect(wfRecover.calls).toHaveLength(2);
+    expect(wfRecover.calls).toHaveLength(3);
 
     // 3b. With instance A running and no D1 row, group B or conflicting content is NOT deduplicated (SEC-016)
     const resGroupB = await addMemoryService(depsRecover, auth, {
@@ -621,7 +650,8 @@ describe("src/workflows/ingest-queue: batch dispatch, chunking, oversized fallba
       episode_body: "Still running",
     });
     expect(resGroupB.workflow_id).not.toBe(runningWfId);
-    expect(wfRecover.calls).toHaveLength(3);
+    expect(resGroupB.workflow_id).toBe(await deriveId(epRunningId, "Still running", "work"));
+    expect(wfRecover.calls).toHaveLength(4);
 
     const resDiffContent = await addMemoryService(depsRecover, auth, {
       uuid: epRunningId,
@@ -630,7 +660,7 @@ describe("src/workflows/ingest-queue: batch dispatch, chunking, oversized fallba
       episode_body: "Different content",
     });
     expect(resDiffContent.workflow_id).not.toBe(runningWfId);
-    expect(wfRecover.calls).toHaveLength(4);
+    expect(wfRecover.calls).toHaveLength(5);
 
     // 3c. DLQ consumer writes redacted rows to D1 ingestion_dlq and retries when D1 is down (SEC-029)
     const dlqAcked: string[] = [];
@@ -692,6 +722,9 @@ describe("src/workflows/ingest-queue: batch dispatch, chunking, oversized fallba
 
     // 4. Duplicate workflow ID in handleIngestQueueBatch with conflicting D1 content acks+rejects
     const epConflictId = "ep-queue-conflict";
+    const conflictBody = "Conflicting body";
+    const conflictWfId = await deriveId(epConflictId, conflictBody);
+    statusMap.set(conflictWfId, "running");
     await baseEnv.DB.prepare(
       `INSERT INTO episodes (
         tenant_id, uuid, group_id, name, source, content, content_sha256, reference_time, created_at
@@ -712,7 +745,7 @@ describe("src/workflows/ingest-queue: batch dispatch, chunking, oversized fallba
             episodeUuid: epConflictId,
             name: "Conflict",
             source: "text",
-            content: "Conflicting body",
+            content: conflictBody,
             referenceTime: "2026-01-01T00:00:00.000Z",
             createdByKeyId: writeKeyId,
           },
@@ -732,5 +765,115 @@ describe("src/workflows/ingest-queue: batch dispatch, chunking, oversized fallba
     );
     expect(summary).toEqual({ total: 1, acked: 1, deduplicated: 0, rejected: 1, retried: 0 });
     expect(acked).toEqual(["msg-conflict"]);
+  });
+
+  it("short-circuits content-deduplicated completions and keeps concurrent same-UUID retries on one deterministic recovery instance (SEC-009)", async () => {
+    const fixedNowMs = 1_750_000_000_000;
+    const statusMap = new Map<string, string>();
+    const wf = createStubAddEpisodeWorkflow({
+      onCreate: async (opts) => {
+        if (opts?.id) {
+          if (statusMap.has(opts.id)) {
+            throw new Error(`Workflow instance ${opts.id} already exists`);
+          }
+          statusMap.set(opts.id, "queued");
+        }
+      },
+      getStatus: (id) => ({ status: statusMap.get(id) ?? "running" }),
+      onRestart: (id) => {
+        if (statusMap.get(id) === "running") {
+          throw new Error("instance is already running");
+        }
+        statusMap.set(id, "running");
+      },
+    });
+
+    // Same content already stored under another episode UUID in this group: the prior
+    // "complete" instance content-deduplicated, so retries are a no-op (no recovery).
+    await baseEnv.DB.prepare(
+      `INSERT INTO episodes (
+        tenant_id, uuid, group_id, name, source, content, content_sha256, reference_time, created_at
+      ) VALUES ('t-queue', 'ep-canonical', 'personal', 'Canonical', 'text', 'Shared body', ?, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+    )
+      .bind(await sha256Hex("Shared body"))
+      .run();
+
+    const mkMsg = (id: string, episodeUuid: string, content: string) => ({
+      id,
+      attempts: 1,
+      body: {
+        tenantId: "t-queue",
+        groupId: "personal",
+        episodeUuid,
+        name: episodeUuid,
+        source: "text",
+        content,
+        referenceTime: "2026-01-01T00:00:00.000Z",
+        createdByKeyId: writeKeyId,
+      },
+      ack() {},
+      retry() {
+        throw new Error(`unexpected retry for ${id}`);
+      },
+    });
+    const run = (messages: ReturnType<typeof mkMsg>[]) =>
+      handleIngestQueueBatch(
+        { queue: "flaregraph-ingest", messages } as unknown as MessageBatch<AddEpisodeParams>,
+        testEnv({ ADD_EPISODE_WORKFLOW: wf.workflow }),
+        { nowMs: () => fixedNowMs, jitterFn: () => 0 },
+      );
+
+    const dupWfId = await deriveIngestWorkflowId(
+      "t-queue",
+      "personal",
+      "ep-dup-retry",
+      await sha256Hex("Shared body"),
+    );
+    statusMap.set(dupWfId, "complete");
+    const dedupSummary = await run([
+      mkMsg("m-dup-1", "ep-dup-retry", "Shared body"),
+      mkMsg("m-dup-2", "ep-dup-retry", "Shared body"),
+    ]);
+    expect(dedupSummary).toEqual({ total: 2, acked: 2, deduplicated: 2, rejected: 0, retried: 0 });
+    expect(wf.calls).toHaveLength(0);
+    expect(wf.restarts).toEqual([]);
+
+    // Concurrent retries of an errored base instance create one deterministic recovery
+    // instance; the racing retry observes it queued and deduplicates instead of fanning out.
+    const erroredWfId = await deriveIngestWorkflowId(
+      "t-queue",
+      "personal",
+      "ep-errored-race",
+      await sha256Hex("Race body"),
+    );
+    statusMap.set(erroredWfId, "errored");
+    const [first, second] = await Promise.all([
+      run([mkMsg("m-race-1", "ep-errored-race", "Race body")]),
+      run([mkMsg("m-race-2", "ep-errored-race", "Race body")]),
+    ]);
+    expect(first.acked + second.acked).toBe(2);
+    expect(first.deduplicated + second.deduplicated).toBe(1);
+    expect(wf.calls).toHaveLength(1);
+    expect(wf.restarts).toEqual([]);
+    const recoveryWfId = wf.calls[0]?.id;
+    expect(recoveryWfId).toBeDefined();
+    expect(recoveryWfId).not.toBe(erroredWfId);
+
+    // A later retry while the recovery instance runs is a no-op.
+    const repeat = await run([mkMsg("m-race-3", "ep-errored-race", "Race body")]);
+    expect(repeat.deduplicated).toBe(1);
+    expect(wf.calls).toHaveLength(1);
+    expect(wf.restarts).toEqual([]);
+
+    // If the deterministic recovery instance itself errors, a retry restarts that same
+    // recovery ID (params hash matches by construction), never a random ID.
+    if (!recoveryWfId) {
+      throw new Error("Expected deterministic recovery workflow ID");
+    }
+    statusMap.set(recoveryWfId, "errored");
+    const restartSummary = await run([mkMsg("m-race-4", "ep-errored-race", "Race body")]);
+    expect(restartSummary.deduplicated).toBe(0);
+    expect(wf.calls).toHaveLength(1);
+    expect(wf.restarts).toEqual([recoveryWfId]);
   });
 });

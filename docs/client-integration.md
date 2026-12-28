@@ -4,7 +4,7 @@
 
 This guide shows how to connect local AI coding agents (Antigravity, Claude Code, Cursor, or any Streamable HTTP MCP client) to FlareGraph and automate persistent cross-session memory using:
 
-1. **MCP Client Configuration** (per-tool API keys + optional Cloudflare Access service token)
+1. **MCP Client Configuration** (per-tool API keys + Cloudflare Access service token, required for deployed Workers)
 2. **Multi-Agent Attribution** (`agent_id` vs per-tool API keys)
 3. **Global Agent Instructions** (`AGENTS.md` / `CLAUDE.md`)
 4. **Memory Workflow Rule** (`flaregraph-memory.md`)
@@ -17,7 +17,7 @@ This guide shows how to connect local AI coding agents (Antigravity, Claude Code
 
 ## 1. Mint Per-Tool API Keys & Configure MCP
 
-Mint a dedicated labeled API key for each agent tool (or teammate) so writes are auditable by key in D1 (`api_keys.label` + `episodes.created_by_key_id`). Include `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers on all `curl` calls when `CF_ACCESS_ENABLED` is `"true"`:
+Mint a dedicated labeled API key for each agent tool (or teammate) so writes are auditable by key in D1 (`api_keys.label` + `episodes.created_by_key_id`). Deployed Workers require Cloudflare Access, so include `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers on all `curl` calls (only offline local dev with the tracked template can disable Access):
 
 ```bash
 curl -sS -X POST "https://memory.yourdomain.com/v1/admin/keys" \
@@ -35,7 +35,7 @@ Repeat with `"label": "claude-code"`, `"label": "cursor"`, or `"label": "ci-bot"
 
 ### Antigravity (`~/.gemini/config/mcp_config.json`)
 
-Set permissions to `chmod 600 ~/.gemini/config/mcp_config.json`. Include the `CF-Access-*` headers if `CF_ACCESS_ENABLED` is `"true"`:
+Set permissions to `chmod 600 ~/.gemini/config/mcp_config.json`. Include the `CF-Access-*` headers required by deployed Workers:
 
 ```json
 {
@@ -326,7 +326,7 @@ In your GitHub repository, go to **Settings -> Secrets and variables -> Actions 
 
 - `FLAREGRAPH_URL` (e.g., `https://memory.yourdomain.com`)
 - `FLAREGRAPH_API_KEY` (the `fg_...` key from Step 2)
-- `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` (only required if `CF_ACCESS_ENABLED` is `"true"`)
+- `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` (required for all deployed Workers)
 
 ```bash
 gh secret set FLAREGRAPH_URL --body "https://memory.yourdomain.com"
@@ -336,7 +336,7 @@ gh secret set CF_ACCESS_CLIENT_SECRET --body "<your-cf-access-client-secret>"
 ```
 
 ### Step 4: Add the Workflow File
-Create `.github/workflows/flaregraph-pr-memory.yml` to automatically record merged PRs into the repo's `group_id` (omit the two `CF-Access-*` headers if `CF_ACCESS_ENABLED` is `"false"`):
+Create `.github/workflows/flaregraph-pr-memory.yml` to automatically record merged PRs into the repo's `group_id` (include the two `CF-Access-*` headers, required by deployed Workers):
 
 ```yaml
 name: Record Merged PR to FlareGraph

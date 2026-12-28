@@ -1,3 +1,4 @@
+import { lookup } from "node:dns/promises";
 import { redactText } from "../observability/redact";
 import type { AppEnv } from "../types/env";
 import { AIProviderError } from "./errors";
@@ -304,6 +305,80 @@ export function assertSafeExternalUrl(
   return parsed;
 }
 
+/** Resolves a hostname to its A/AAAA address literals. */
+export type HostResolver = (hostname: string) => Promise<string[]>;
+
+/** Platform DNS lookup (`node:dns/promises` under `nodejs_compat` in Workers, native in Node). */
+const resolveHostAddresses: HostResolver = async (hostname) => {
+  const records = await lookup(hostname, { all: true, verbatim: true });
+  return records.map((record) => record.address);
+};
+
+function isBlockedResolvedAddress(address: string): boolean {
+  if (address.includes(":")) {
+    return isBlockedIPv6(address);
+  }
+  const octets = parseIPv4Octets(address);
+  return octets === null || isBlockedIPv4(octets);
+}
+
+function isIpLiteralHostname(hostname: string): boolean {
+  return parseIPv4Octets(hostname) !== null || hostname.startsWith("[");
+}
+
+const DEFAULT_ALLOWED_AI_HOST_SET: ReadonlySet<string> = new Set(DEFAULT_ALLOWED_AI_HOSTS);
+
+/**
+ * Rejects operator-allowlisted custom AI hosts whose DNS resolves to private or
+ * reserved addresses, failing closed when resolution fails (SEC-019). Built-in
+ * provider hosts are trusted and IP literals are already validated by
+ * `assertSafeExternalUrl`. Workers cannot pin the resolved IP for the subsequent
+ * fetch, so custom hosts remain trusted infrastructure against DNS rebinding.
+ */
+async function assertResolvedHostSafe(
+  hostname: string,
+  resolveHost: HostResolver,
+  provider = "ssrf",
+): Promise<void> {
+  if (DEFAULT_ALLOWED_AI_HOST_SET.has(hostname) || isIpLiteralHostname(hostname)) {
+    return;
+  }
+
+  let addresses: string[];
+  try {
+    addresses = await resolveHost(hostname);
+  } catch (err) {
+    throw new AIProviderError(
+      "ssrf_blocked",
+      provider,
+      `DNS resolution failed for custom AI host '${hostname}'`,
+      undefined,
+      { cause: err },
+    );
+  }
+
+  if (addresses.length === 0) {
+    throw new AIProviderError(
+      "ssrf_blocked",
+      provider,
+      `DNS resolution returned no addresses for custom AI host '${hostname}'`,
+    );
+  }
+  const blocked = addresses.find(isBlockedResolvedAddress);
+  if (blocked !== undefined) {
+    throw new AIProviderError(
+      "ssrf_blocked",
+      provider,
+      `Custom AI host '${hostname}' resolved to private/reserved address '${blocked}'`,
+    );
+  }
+}
+
+/**
+ * DNS validation of custom hosts runs with the platform resolver whenever the
+ * platform `fetch` is used, or with `resolveHost` when one is injected. Injected
+ * test `fetchImpl` mocks without a resolver never reach the network or DNS.
+ */
 export async function safeFetch(
   url: string | URL,
   init: RequestInit | undefined,
@@ -311,12 +386,22 @@ export async function safeFetch(
   fetchImpl: typeof fetch = fetch,
   provider = "ssrf",
   timeoutMs = DEFAULT_AI_FETCH_TIMEOUT_MS,
+  resolveHost?: HostResolver,
 ): Promise<Response> {
   const safeUrl = assertSafeExternalUrl(
     typeof url === "string" ? url : url.toString(),
     allowlistedHosts,
     provider,
   );
+  const hostResolver =
+    resolveHost ?? (fetchImpl === globalThis.fetch ? resolveHostAddresses : undefined);
+  if (hostResolver) {
+    await assertResolvedHostSafe(
+      safeUrl.hostname.toLowerCase().replace(/\.$/, ""),
+      hostResolver,
+      provider,
+    );
+  }
 
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const signal = init?.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;

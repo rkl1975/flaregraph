@@ -13,6 +13,7 @@ from _helpers import (
     PROD_UUID,
     STAGING_UUID,
     DiffBaseTestCase,
+    make_valid_local_wrangler,
     make_valid_wrangler,
     scaffold_minimal_repo,
 )
@@ -47,14 +48,10 @@ class WranglerInvariantTests(DiffBaseTestCase):
             scaffold_minimal_repo(root)
 
             # Valid local config with allowed extra keys and explicit empty staging routes passes
-            local_cfg = make_valid_wrangler()
+            local_cfg = make_valid_local_wrangler()
             local_cfg["account_id"] = "acct-" + "123"
             local_cfg["routes"] = [{"pattern": "mem.example.com", "custom_domain": True}]
-            local_cfg["preview_urls"] = False
-            local_cfg["d1_databases"][0]["database_id"] = PROD_UUID
-            local_cfg["env"]["staging"]["d1_databases"][0]["database_id"] = STAGING_UUID
             local_cfg["env"]["staging"]["routes"] = []
-            local_cfg["vars"]["CF_ACCESS_ENABLED"] = "true"
             local_cfg["vars"]["CF_ACCESS_AUD"] = aud_marker
             local_cfg["vars"]["CF_ACCESS_TEAM_DOMAIN"] = "team.cloudflareaccess.com"
             (root / "wrangler.local.jsonc").write_text(json.dumps(local_cfg), encoding="utf-8")
@@ -172,16 +169,25 @@ class WranglerInvariantTests(DiffBaseTestCase):
             self.assertIn("top-level production requires workers_dev: false", errs)
             self.assertIn("top-level production requires preview_urls: false", errs)
 
-            # Valid staging with workers_dev: true + Access false, prod locked down
+            # Prod locked down but Access disabled on prod and public staging must fail (SEC-005)
             cfg["workers_dev"] = False
             cfg["preview_urls"] = False
+            (root / "wrangler.local.jsonc").write_text(json.dumps(cfg), encoding="utf-8")
+            errs_access_off = "\n".join(LINT.check_wrangler_config(root))
+            self.assertIn(
+                "wrangler.local.jsonc.vars.CF_ACCESS_ENABLED must be 'true'", errs_access_off
+            )
+            self.assertIn(
+                "wrangler.local.jsonc env.staging.vars.CF_ACCESS_ENABLED must be 'true'",
+                errs_access_off,
+            )
+
+            # Access enabled on prod and staging with locked-down staging passes
+            cfg = make_valid_local_wrangler()
             (root / "wrangler.local.jsonc").write_text(json.dumps(cfg), encoding="utf-8")
             self.assertEqual(LINT.check_wrangler_config(root), [])
 
             # Access enabled with preview_urls: true must fail
-            cfg["vars"]["CF_ACCESS_ENABLED"] = "true"
-            cfg["vars"]["CF_ACCESS_AUD"] = "aud-123"
-            cfg["vars"]["CF_ACCESS_TEAM_DOMAIN"] = "team.cloudflareaccess.com"
             cfg["preview_urls"] = True
             (root / "wrangler.local.jsonc").write_text(json.dumps(cfg), encoding="utf-8")
             errs_acc = "\n".join(LINT.check_wrangler_config(root))
@@ -208,6 +214,61 @@ class WranglerInvariantTests(DiffBaseTestCase):
             cfg["env"]["staging"]["routes"] = [{"pattern": "api.example.com/*"}]
             (root / "wrangler.local.jsonc").write_text(json.dumps(cfg), encoding="utf-8")
             self.assertIn("must not overlap", "\n".join(LINT.check_wrangler_config(root)))
+
+    def test_tracked_staging_exposure_ratelimits_and_security_vars(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            scaffold_minimal_repo(root)
+            self.assertEqual(LINT.check_wrangler_config(root), [])
+
+            cfg = make_valid_wrangler()
+            cfg["env"]["staging"]["workers_dev"] = True
+            del cfg["env"]["staging"]["preview_urls"]
+            cfg["env"]["staging"]["ratelimits"][0]["namespace_id"] = "1001"
+            cfg["env"]["staging"]["ratelimits"][1]["simple"]["limit"] = 999
+            cfg["ratelimits"] = cfg["ratelimits"][:1]
+            cfg["vars"]["TENANT_DAILY_AI_CALL_LIMIT"] = "unlimited"
+            (root / "wrangler.jsonc").write_text(json.dumps(cfg), encoding="utf-8")
+            errs = "\n".join(LINT.check_wrangler_config(root))
+            self.assertIn("env.staging.workers_dev must be false", errs)
+            self.assertIn("env.staging.preview_urls must be false", errs)
+            self.assertIn("Top-level.ratelimits missing bindings: TENANT_RATE_LIMITER", errs)
+            self.assertIn("env.staging.ratelimits bindings differ", errs)
+            self.assertIn("Top-level.vars.TENANT_DAILY_AI_CALL_LIMIT must be a non-negative integer", errs)
+
+            cfg = make_valid_wrangler()
+            cfg["env"]["staging"]["ratelimits"][0]["namespace_id"] = "1001"
+            cfg["env"]["staging"]["ratelimits"][1]["simple"]["period"] = 30
+            (root / "wrangler.jsonc").write_text(json.dumps(cfg), encoding="utf-8")
+            errs = "\n".join(LINT.check_wrangler_config(root))
+            self.assertIn("namespace_id values must differ from production", errs)
+            self.assertIn("ratelimits[TENANT_RATE_LIMITER].simple.period must be 10 or 60", errs)
+            self.assertIn("ratelimits[TENANT_RATE_LIMITER].simple does not match", errs)
+
+    def test_wrangler_local_ratelimit_and_security_var_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            scaffold_minimal_repo(root)
+            cfg = make_valid_local_wrangler()
+            cfg["env"]["staging"]["ratelimits"] = make_valid_local_wrangler()["ratelimits"]
+            cfg["ratelimits"][0]["simple"]["limit"] = 100000
+            cfg["env"]["staging"]["vars"]["TENANT_DAILY_WORKFLOW_LIMIT"] = "-1"
+            (root / "wrangler.local.jsonc").write_text(json.dumps(cfg), encoding="utf-8")
+            errs = "\n".join(LINT.check_wrangler_config(root))
+            self.assertIn(
+                "wrangler.local.jsonc env.staging.ratelimits namespace_id values must differ from production",
+                errs,
+            )
+            self.assertIn("wrangler.local.jsonc.ratelimits[ANON_RATE_LIMITER].simple does not match", errs)
+            self.assertIn(
+                "wrangler.local.jsonc env.staging.vars.TENANT_DAILY_WORKFLOW_LIMIT must be a non-negative integer",
+                errs,
+            )
+
+            del cfg["env"]["staging"]["ratelimits"]
+            (root / "wrangler.local.jsonc").write_text(json.dumps(cfg), encoding="utf-8")
+            errs = "\n".join(LINT.check_wrangler_config(root))
+            self.assertIn("wrangler.local.jsonc env.staging.ratelimits missing bindings", errs)
 
     def test_workflow_export_parity(self) -> None:
         with tempfile.TemporaryDirectory() as td:

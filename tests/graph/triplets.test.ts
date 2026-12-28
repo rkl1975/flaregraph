@@ -1,7 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EmbeddingProvider } from "../../src/ai/embeddings";
-import { AuthError } from "../../src/auth/types";
 import { normalizeEntityName } from "../../src/graph/text";
 import { addTriplet } from "../../src/graph/triplets";
 import { sha256Hex } from "../../src/lib/crypto";
@@ -638,7 +637,7 @@ describe("src/graph/triplets: synchronous addTriplet", () => {
           edge: { name: "HIJACKS", fact: "Cross-group access" },
         },
       ),
-    ).rejects.toThrow(AuthError);
+    ).rejects.toMatchObject({ status: 409, code: "group_conflict" });
 
     // Bootstrap auth requires valid tenantId
     const bootstrapAuth = makeBootstrapAuth();
@@ -1063,6 +1062,41 @@ describe("src/graph/triplets: synchronous addTriplet", () => {
     expect(woRes.source_entity.labels).toEqual([]);
     expect(woRes.source_entity.summary).toBe("");
     expect(woRes.source_entity.text_sha256).toBe("");
+    // Existing UUIDs resolved by name are never disclosed to write-only keys,
+    // directly, as edge endpoints, or embedded in vector IDs; created records still are.
+    expect(woRes.source_entity.uuid).toBe("");
+    expect(woRes.edge.source_node_uuid).toBe("");
+    expect(woRes.target_entity.created).toBe(true);
+    expect(woRes.target_entity.uuid).not.toBe("");
+    expect(woRes.edge.target_node_uuid).toBe(woRes.target_entity.uuid);
+    expect(woRes.edge.created).toBe(true);
+    expect(woRes.edge.uuid).not.toBe("");
+    const existingVectorId = await toVectorId("tenant-alpha", "e", "ent-sec13");
+    expect(woRes.vector_ids).not.toContain(existingVectorId);
+    expect(woRes.vector_ids).toContain(
+      await toVectorId("tenant-alpha", "e", woRes.target_entity.uuid),
+    );
+    expect(JSON.stringify(woRes)).not.toContain("ent-sec13");
+    expect(JSON.stringify(woRes)).not.toContain(existingVectorId);
+
+    // Same edge replayed by UUID: endpoints resolved by name stay masked; the caller-supplied
+    // edge UUID and caller-supplied entity UUIDs are echoed back.
+    const woReplay = await addTriplet(
+      { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+      writeOnlyAuth,
+      {
+        groupId: "g1",
+        sourceEntity: { name: "alicesecret" },
+        targetEntity: { uuid: woRes.target_entity.uuid, name: "OrgC" },
+        edge: { uuid: woRes.edge.uuid, name: "ADVISES", fact: "alicesecret advises OrgC" },
+      },
+    );
+    expect(woReplay.edge.created).toBe(false);
+    expect(woReplay.edge.uuid).toBe(woRes.edge.uuid);
+    expect(woReplay.source_entity.uuid).toBe("");
+    expect(woReplay.edge.source_node_uuid).toBe("");
+    expect(woReplay.target_entity.uuid).toBe(woRes.target_entity.uuid);
+    expect(JSON.stringify(woReplay)).not.toContain("ent-sec13");
 
     // read+write key still receives stored summary/labels/canonical name
     const rwRes = await addTriplet(
@@ -1079,5 +1113,23 @@ describe("src/graph/triplets: synchronous addTriplet", () => {
     expect(rwRes.source_entity.labels).toEqual(["VIP"]);
     expect(rwRes.source_entity.summary).toBe("Confidential executive summary");
     expect(rwRes.source_entity.text_sha256).not.toBe("");
+    expect(rwRes.source_entity.uuid).toBe("ent-sec13");
+    expect(rwRes.edge.source_node_uuid).toBe("ent-sec13");
+
+    // Re-embedding an existing entity (new summary) must not leak its vector ID either.
+    const woReembed = await addTriplet(
+      { db: testEnv.DB, vectorize, embedding: embeddingMock.provider },
+      writeOnlyAuth,
+      {
+        groupId: "g1",
+        sourceEntity: { name: "alicesecret", summary: "Writer-supplied summary" },
+        targetEntity: { name: "OrgE" },
+        edge: { name: "ADVISES", fact: "alicesecret advises OrgE" },
+      },
+    );
+    expect(woReembed.source_entity.embedded).toBe(true);
+    expect(woReembed.source_entity.uuid).toBe("");
+    expect(woReembed.vector_ids).not.toContain(existingVectorId);
+    expect(woReembed.vector_ids).toHaveLength(woReembed.embedded_count - 1);
   });
 });

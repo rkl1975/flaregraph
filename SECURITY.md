@@ -13,7 +13,8 @@ Include as much detail as possible (affected endpoint or MCP tool, reproduction 
 ## Security Architecture Highlights
 
 - Strict `tenant_id` and `group_id` isolation across D1 and 768-dim Vectorize.
-- Keyed `HMAC-SHA256` API keys (`fg_...`) verified with `timingSafeEqual` and optional Cloudflare Access RS256 edge JWT verification.
+- Keyed `HMAC-SHA256` API keys (`fg_...`) verified with `timingSafeEqual` and mandatory Cloudflare Access RS256 edge JWT verification for deployed Workers.
+- Worker rate limits (per-IP before auth, per-key after auth) and atomic per-tenant daily AI/workflow budgets.
 - Deterministic secret/credential scanning (`400 secret_detected`) on episode ingestion.
 - Two-phase `dry_run` -> `confirm_token` guardrails on destructive operations.
-- SSRF allowlisting (`ALLOWED_AI_HOSTS`) for custom OpenAI-compatible endpoints.
+- SSRF allowlisting (`ALLOWED_AI_HOSTS`) with DNS resolution checks for custom OpenAI-compatible endpoints.

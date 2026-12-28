@@ -3,7 +3,10 @@ import {
   detectSecretInEpisodeFields,
   detectSecretInText,
   detectSecretInUnknownValue,
+  MAX_SECRET_SCAN_DEPTH,
+  MAX_SECRET_SCAN_NODES,
   normalizeEpisodeContent,
+  PayloadComplexityError,
 } from "../../src/security/ingest-hygiene";
 
 describe("src/security/ingest-hygiene: normalizers and secret guardrail", () => {
@@ -154,5 +157,86 @@ describe("src/security/ingest-hygiene: normalizers and secret guardrail", () => 
       category: "flaregraph_api_key",
     });
     expect(detectSecretInUnknownValue({ clean: "safe text", count: 3 })).toBeNull();
+  });
+
+  it("detects awsSecretAccessKey and aws-secret-access-key spellings (SEC-006)", () => {
+    const awsSecret = "a1B2/+=c".repeat(5);
+    for (const name of [
+      "aws_secret_access_key",
+      "AWS_SECRET_ACCESS_KEY",
+      "awsSecretAccessKey",
+      "aws-secret-access-key",
+      '"awsSecretAccessKey"',
+      '\\"aws-secret-access-key\\"',
+    ]) {
+      expect(detectSecretInText(`${name}: "${awsSecret}"`), name).toEqual({
+        category: "aws_secret_access_key",
+      });
+    }
+    expect(
+      detectSecretInEpisodeFields({
+        groupId: "personal",
+        name: "AWS",
+        source: "json",
+        content: JSON.stringify({ awsSecretAccessKey: awsSecret }),
+      }),
+    ).toEqual({ category: "aws_secret_access_key" });
+  });
+
+  it("bounds structured traversal depth and node count with a controlled 400 error (SEC-020)", () => {
+    const fgKey = `fg_0123456789abcdef_${"a".repeat(24)}`;
+    const nest = (depth: number, leaf: unknown): unknown => {
+      let value: unknown = leaf;
+      for (let i = 0; i < depth; i += 1) {
+        value = i % 2 === 0 ? [value] : { k: value };
+      }
+      return value;
+    };
+
+    // Normal traversal at the depth limit still scans every string.
+    expect(detectSecretInUnknownValue(nest(MAX_SECRET_SCAN_DEPTH, fgKey))).toEqual({
+      category: "flaregraph_api_key",
+    });
+    expect(detectSecretInUnknownValue(nest(MAX_SECRET_SCAN_DEPTH, "clean"))).toBeNull();
+    const shared = { v: "clean" };
+    expect(detectSecretInUnknownValue({ a: shared, b: [shared, shared] })).toBeNull();
+
+    // One level deeper fails closed with a 400 invalid_input instead of recursing.
+    const tooDeep = (): unknown => detectSecretInUnknownValue(nest(MAX_SECRET_SCAN_DEPTH + 1, "x"));
+    expect(tooDeep).toThrow(PayloadComplexityError);
+    try {
+      tooDeep();
+    } catch (err) {
+      expect(err).toMatchObject({ status: 400, code: "invalid_input" });
+    }
+
+    // 100k-deep nesting (well beyond any call stack) returns the bounded error, not RangeError.
+    const hugeDepth = 100_000;
+    const deepJson = `${"[".repeat(hugeDepth)}"${fgKey}"${"]".repeat(hugeDepth)}`;
+    expect(() => detectSecretInUnknownValue(JSON.parse(deepJson))).toThrow(PayloadComplexityError);
+    const deepCleanJson = `${"[".repeat(hugeDepth)}"clean"${"]".repeat(hugeDepth)}`;
+    expect(() =>
+      detectSecretInEpisodeFields({ groupId: "personal", name: "deep", content: deepCleanJson }),
+    ).toThrow(PayloadComplexityError);
+    expect(() =>
+      detectSecretInEpisodeFields({
+        groupId: "personal",
+        name: "deep",
+        content: "clean",
+        entityTypes: { Deep: JSON.parse(deepJson) as unknown },
+      }),
+    ).toThrow(PayloadComplexityError);
+
+    const deepNormalized = normalizeEpisodeContent(deepJson, "json");
+    expect(deepNormalized.ok).toBe(false);
+    if (!deepNormalized.ok) {
+      expect(deepNormalized.code).toBe("invalid_json_episode");
+      expect(deepNormalized.message).toContain(String(MAX_SECRET_SCAN_DEPTH));
+    }
+
+    // Node budget caps wide payloads.
+    const wide = new Array<number>(MAX_SECRET_SCAN_NODES).fill(0);
+    expect(() => detectSecretInUnknownValue(wide)).toThrow(PayloadComplexityError);
+    expect(detectSecretInUnknownValue(wide.slice(0, 1000))).toBeNull();
   });
 });

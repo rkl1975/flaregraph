@@ -3,6 +3,11 @@ import { createJwksCache } from "./auth/cloudflare-access";
 import { createMcpRoutes } from "./mcp/server";
 import { authMiddleware, type HonoAppEnv } from "./middleware/auth";
 import { requestLoggingMiddleware } from "./middleware/logging";
+import {
+  anonymousRateLimitMiddleware,
+  tenantBudgetMiddleware,
+  tenantRateLimitMiddleware,
+} from "./middleware/rate-limit";
 import { securityHeadersMiddleware } from "./middleware/security-headers";
 import { createLogger } from "./observability/logger";
 import { handleRouteError, safeGetLoggerFromDepsFactory } from "./routes/_shared";
@@ -43,8 +48,13 @@ export function createApp(options?: CreateAppOptions): Hono<HonoAppEnv> {
 
   const jwksCache = createJwksCache();
   const authOptions = { ...options?.authOptions, jwksCache };
-  app.use("/v1/*", authMiddleware(authOptions));
-  app.use("/mcp", authMiddleware(authOptions));
+  const budgetOptions = { nowMs: options?.authOptions?.nowMs };
+  for (const path of ["/v1/*", "/mcp"]) {
+    app.use(path, anonymousRateLimitMiddleware());
+    app.use(path, authMiddleware(authOptions));
+    app.use(path, tenantRateLimitMiddleware());
+    app.use(path, tenantBudgetMiddleware(budgetOptions));
+  }
 
   const routeOptions = options?.depsFactory ? { depsFactory: options.depsFactory } : undefined;
   app.route("/", createCoreRoutes(routeOptions));

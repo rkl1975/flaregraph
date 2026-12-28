@@ -13,7 +13,10 @@ from .wrangler_common import (
     PLACEHOLDER_D1_ID_RE,
     QUEUE_CONSUMER_TUNING_KEYS,
     _check_access_lock_for_env,
+    check_ratelimit_section,
+    check_security_var_values,
     diff_key_sets,
+    diff_ratelimits,
     extract_binding_map,
 )
 from .wrangler_local import check_wrangler_local_parity
@@ -96,6 +99,22 @@ def check_wrangler_config(root: Path) -> list[str]:
             errors.append(
                 f"[wrangler-tracked-hygiene] Forbidden key 'env.staging.{key}' in tracked wrangler.jsonc"
             )
+
+    # Staging must not be publicly reachable on workers.dev or preview URLs (SEC-005).
+    for exposure_key in ("workers_dev", "preview_urls"):
+        if staging.get(exposure_key) is not False:
+            errors.append(
+                f"[wrangler-staging-exposure] env.staging.{exposure_key} must be false in tracked wrangler.jsonc"
+            )
+
+    # Workers Rate Limiting bindings and security var values (SEC-001)
+    errors.extend(check_ratelimit_section(cfg, "Top-level", "wrangler-ratelimits"))
+    errors.extend(check_ratelimit_section(staging, "env.staging", "wrangler-ratelimits"))
+    errors.extend(
+        diff_ratelimits(cfg, staging, "env.staging", "wrangler-staging-parity", distinct_namespaces=True)
+    )
+    errors.extend(check_security_var_values(cfg, "Top-level", "wrangler-security-vars"))
+    errors.extend(check_security_var_values(staging, "env.staging", "wrangler-security-vars"))
 
     stg_vars = staging.get("vars") if isinstance(staging.get("vars"), dict) else {}
     for access_var in ("CF_ACCESS_AUD", "CF_ACCESS_TEAM_DOMAIN"):

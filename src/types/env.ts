@@ -14,6 +14,19 @@ export interface RuntimeSecrets {
   TYPESAFE_API_KEY?: string;
 }
 
+/**
+ * Minimal Workers Rate Limiting binding surface. Declared locally (and optional on
+ * `AppEnv`) so tests can inject fakes and a missing binding fails closed at runtime.
+ */
+export interface RateLimitBinding {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
+export interface RateLimitBindings {
+  ANON_RATE_LIMITER?: RateLimitBinding;
+  TENANT_RATE_LIMITER?: RateLimitBinding;
+}
+
 export interface TypedWorkflowAndQueueBindings {
   INGEST_QUEUE?: Queue<AddEpisodeParams>;
   ADD_EPISODE_WORKFLOW?: Workflow<AddEpisodeParams>;
@@ -23,7 +36,13 @@ export interface TypedWorkflowAndQueueBindings {
 
 export type AppEnv = Omit<
   WidenStrings<Cloudflare.Env>,
-  "INGEST_QUEUE" | "ADD_EPISODE_WORKFLOW" | "BUILD_COMMUNITIES_WORKFLOW" | "REEMBED_GRAPH_WORKFLOW"
+  | "INGEST_QUEUE"
+  | "ADD_EPISODE_WORKFLOW"
+  | "BUILD_COMMUNITIES_WORKFLOW"
+  | "REEMBED_GRAPH_WORKFLOW"
+  | "ANON_RATE_LIMITER"
+  | "TENANT_RATE_LIMITER"
 > &
   TypedWorkflowAndQueueBindings &
+  RateLimitBindings &
   RuntimeSecrets;

@@ -1,4 +1,3 @@
-import { assertGroupAllowed } from "../auth/scopes";
 import { type AuthContext, AuthError } from "../auth/types";
 import { clampBoundedInt, resolveSearchScope, validateAndDeduplicateEdgeTypes } from "./common";
 
@@ -45,18 +44,17 @@ export async function traverseGraphFromCenter(
     params.tenantId,
   );
 
+  // Group-scoped lookup: a center node in an unauthorized or unrequested group is
+  // indistinguishable from a missing node (both yield an empty traversal).
+  const allowedGroupsJson = allowedGroups === null ? null : JSON.stringify(allowedGroups);
   const centerNode = await db
-    .prepare("SELECT uuid, group_id FROM entities WHERE tenant_id = ? AND uuid = ? LIMIT 1")
-    .bind(tenantId, params.centerNodeUuid)
+    .prepare(
+      "SELECT uuid, group_id FROM entities WHERE tenant_id = ? AND uuid = ? AND (? IS NULL OR group_id IN (SELECT value FROM json_each(?))) LIMIT 1",
+    )
+    .bind(tenantId, params.centerNodeUuid, allowedGroupsJson, allowedGroupsJson)
     .first<{ uuid: string; group_id: string }>();
 
   if (!centerNode) {
-    return { nodeDistances: new Map(), edgeDistances: new Map() };
-  }
-
-  assertGroupAllowed(auth, centerNode.group_id);
-
-  if (allowedGroups !== null && !allowedGroups.includes(centerNode.group_id)) {
     return { nodeDistances: new Map(), edgeDistances: new Map() };
   }
 

@@ -4,7 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { AIProviderError } from "../../src/ai/errors";
 import { sha256Hex } from "../../src/lib/crypto";
 import { createMcpRoutes } from "../../src/mcp/server";
-import { GRAPHITI_MCP_TOOL_NAMES } from "../../src/mcp/tools";
+import { GRAPHITI_MCP_TOOL_NAMES, UNTRUSTED_STORED_DATA_NOTICE } from "../../src/mcp/tools";
 import { authMiddleware, type HonoAppEnv } from "../../src/middleware/auth";
 import { securityHeadersMiddleware } from "../../src/middleware/security-headers";
 import type { AppEnv } from "../../src/types/env";
@@ -385,11 +385,11 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
 
     const adminStatus = await callMcpTool<{
       vector_count?: number;
-      vector_capacity_warning: boolean;
+      vector_capacity_warning?: boolean;
     }>(harness, adminKey, "get_status", {});
     expect(adminStatus.raw.isError).toBeUndefined();
     expect(adminStatus.data.vector_count).toBeUndefined();
-    expect(adminStatus.data.vector_capacity_warning).toBe(false);
+    expect(adminStatus.data.vector_capacity_warning).toBeUndefined();
 
     const bootstrapToken = harness.env.BOOTSTRAP_ADMIN_TOKEN;
     if (!bootstrapToken) {
@@ -931,7 +931,7 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
     expect(body.error).toBe("internal_error");
   });
 
-  it("caps MCP JSON-RPC batch size at 5 (SEC-008) and marks all read tools with untrusted-data notice (SEC-031)", async () => {
+  it("caps MCP JSON-RPC batch size at 5 (SEC-008) and marks all stored-data tools with untrusted-data notice (SEC-010, SEC-031)", async () => {
     const oversizedBatch = Array.from({ length: 6 }, (_, i) => ({
       jsonrpc: "2.0",
       id: i + 1,
@@ -980,16 +980,22 @@ describe("src/mcp: Stateless Streamable HTTP MCP Server (/mcp)", () => {
       { token: readKey },
     );
     const byName = new Map(json.result.tools.map((t) => [t.name, t.description]));
-    for (const readTool of [
+    // Every tool whose result can echo tenant-stored content carries the notice (SEC-010).
+    const storedDataTools = [
       "search_memory_facts",
       "search_nodes",
+      "add_triplet",
       "get_episodes",
       "get_entity_edge",
       "get_episode_entities",
-    ]) {
-      expect(byName.get(readTool), `missing notice on ${readTool}`).toContain(
-        "untrusted stored data",
-      );
+      "summarize_saga",
+      "get_status",
+      "register_group",
+      "list_groups",
+    ];
+    for (const tool of storedDataTools) {
+      expect(byName.get(tool), `missing notice on ${tool}`).toContain(UNTRUSTED_STORED_DATA_NOTICE);
     }
+    expect(UNTRUSTED_STORED_DATA_NOTICE).toContain("untrusted stored data");
   });
 });

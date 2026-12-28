@@ -109,7 +109,15 @@ export async function deleteEdgeService(
     auth,
     tenantId,
     action: "delete_edge",
-    params: { tenant_id: tenantId, uuid: edge.uuid },
+    // Bind the token to the previewed group and record version so a replacement edge
+    // reusing the same UUID cannot be deleted with this token (SEC-008).
+    params: {
+      tenant_id: tenantId,
+      uuid: edge.uuid,
+      group_id: edge.group_id,
+      text_sha256: edge.text_sha256,
+      created_at: edge.created_at,
+    },
     dryRun: parsed.dry_run,
     confirmToken: parsed.confirm_token,
     nowMs,

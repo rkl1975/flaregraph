@@ -25,6 +25,7 @@ import { type ImportRecordsInput, ImportRecordsSchema } from "../schemas/admin";
 import { detectSecretInUnknownValue } from "../security/ingest-hygiene";
 import type { VectorUpsertRecord } from "../vector/client";
 import { parseInput, ServiceError } from "./errors";
+import { assertGroupRegisteredIfStrict } from "./groups";
 import { resolveAiForTenant, type ServiceRuntimeDeps } from "./runtime";
 
 export interface ImportRecordsResult {
@@ -135,12 +136,27 @@ async function validateImportReferences(
   for (const edge of parsed.edges) {
     neededEntityUuids.add(edge.source_node_uuid);
     neededEntityUuids.add(edge.target_node_uuid);
+    for (const episodeUuid of edge.episodes) neededEpisodeUuids.add(episodeUuid);
   }
 
+  const readableGroups = resolveReadableGroupIds(auth);
+  const readableGroupsJson = readableGroups === null ? null : JSON.stringify(readableGroups);
   const [existingEpisodeGroups, existingEntityGroups, existingEdgeGroups] = await Promise.all([
-    fetchExistingGroupsByUuid(db, "episodes", targetTenantId, [...neededEpisodeUuids]),
-    fetchExistingGroupsByUuid(db, "entities", targetTenantId, [...neededEntityUuids]),
-    fetchExistingGroupsByUuid(db, "edges", targetTenantId, edgeUuids),
+    fetchExistingGroupsByUuid(
+      db,
+      "episodes",
+      targetTenantId,
+      [...neededEpisodeUuids],
+      readableGroupsJson,
+    ),
+    fetchExistingGroupsByUuid(
+      db,
+      "entities",
+      targetTenantId,
+      [...neededEntityUuids],
+      readableGroupsJson,
+    ),
+    fetchExistingGroupsByUuid(db, "edges", targetTenantId, edgeUuids, readableGroupsJson),
   ]);
 
   assertNoGroupMove(auth, parsed.episodes, existingEpisodeGroups, "episode");
@@ -174,6 +190,16 @@ async function validateImportReferences(
       "invalid_reference",
       "Edge endpoints must belong to the same group as the edge",
     );
+    // Missing and other-group episode references share one response to avoid an existence oracle.
+    for (const episodeUuid of edge.episodes) {
+      if (epGroups.get(episodeUuid) !== edge.group_id) {
+        throw new ServiceError(
+          400,
+          "invalid_reference",
+          "Edge episode references must exist in the same group as the edge",
+        );
+      }
+    }
   }
 }
 
@@ -305,8 +331,15 @@ export async function importRecordsService(
     throw new AuthError(404, "tenant_not_found", "Target tenant does not exist");
   }
 
+  const importGroupIds = new Set<string>();
   for (const list of [parsed.episodes, parsed.entities, parsed.episode_entities, parsed.edges]) {
-    for (const record of list) assertGroupAllowed(auth, record.group_id);
+    for (const record of list) {
+      assertGroupAllowed(auth, record.group_id);
+      importGroupIds.add(record.group_id);
+    }
+  }
+  for (const groupId of importGroupIds) {
+    await assertGroupRegisteredIfStrict(deps.db, auth, targetTenantId, groupId);
   }
 
   const counts = {

@@ -1,6 +1,6 @@
 # `flaregraph` D1 Schema Reference
 
-This reference documents the live Cloudflare D1 (SQLite + FTS5) schema across forward-only migrations `migrations/0001_initial.sql` through `migrations/0005_api_key_lineage.sql`.
+This reference documents the live Cloudflare D1 (SQLite + FTS5) schema across forward-only migrations `migrations/0001_initial.sql` through `migrations/0006_usage_rate_limits.sql`.
 
 > **Forward-only migration rule:** Never edit, rename, or delete an existing migration file under `migrations/`. Always add a new numbered forward migration (enforced by `scripts/lint-invariants.py`).
 
@@ -15,6 +15,7 @@ This reference documents the live Cloudflare D1 (SQLite + FTS5) schema across fo
 | `migrations/0003_agent_attribution.sql` | Adds `api_keys.label`, `episodes.created_by_key_id`, `episodes.agent_id`, and `idx_episodes_tenant_agent`. |
 | `migrations/0004_query_indexes.sql` | Adds 5 composite/partial query indexes (`idx_episodes_tenant_group_reftime`, `idx_episodes_tenant_group_saga`, `idx_dlq_pending`, `idx_communities_tenant_group_updated`, `idx_episode_entities_tenant_group`) and drops 3 redundant indexes (`idx_groups_tenant`, `idx_entities_tenant_group`, `idx_communities_tenant_group`). |
 | `migrations/0005_api_key_lineage.sql` | Adds nullable `api_keys.created_by_key_id` column and `idx_api_keys_tenant_creator(tenant_id, created_by_key_id)` index for API key minting lineage. |
+| `migrations/0006_usage_rate_limits.sql` | Creates the per-tenant `tenant_usage_counters` table (`PRIMARY KEY (tenant_id, metric, window_start)`) backing daily AI-call and workflow budgets. |
 
 ---
 
@@ -35,6 +36,7 @@ This reference documents the live Cloudflare D1 (SQLite + FTS5) schema across fo
 | `api_keys` | `created_at`, `expires_at`, `revoked_at` | `INTEGER` | Unix epoch milliseconds (`Date.now()`; `expires_at`, `revoked_at` nullable) |
 | `confirm_tokens` | `expires_at`, `used_at` | `INTEGER` | Unix epoch milliseconds (`nowMs + 600_000` 10-min TTL; `used_at` nullable) |
 | `ingestion_dlq` | `created_at`, `replayed_at` | `INTEGER` | Unix epoch milliseconds (`Date.now()`; `replayed_at` nullable) |
+| `tenant_usage_counters` | `window_start`, `updated_at` | `INTEGER` | Unix epoch milliseconds (`window_start` = UTC midnight of the budget day) |
 
 ### Mandatory SQL Invariants (Enforced by `npm run invariants` & `tests/db/schema.test.ts`)
 
@@ -56,6 +58,7 @@ All graph tables enforce structural multi-tenant isolation via composite primary
   - `edges`: `PRIMARY KEY (tenant_id, uuid)`
   - `communities`: `PRIMARY KEY (tenant_id, uuid)`
   - `sagas`: `PRIMARY KEY (tenant_id, uuid)`
+  - `tenant_usage_counters`: `PRIMARY KEY (tenant_id, metric, window_start)` (FK `tenant_id` -> `tenants(id) ON DELETE CASCADE`)
 - **Single-column primary keys with `tenant_id` foreign key (`ON DELETE CASCADE`):**
   - `tenants(id)` (root tenant table)
   - `api_keys(id)` -> `REFERENCES tenants(id) ON DELETE CASCADE`
@@ -68,7 +71,7 @@ All graph tables enforce structural multi-tenant isolation via composite primary
 
 ---
 
-## 4. Relational Tables (11 Tables)
+## 4. Relational Tables (12 Tables)
 
 ### `tenants` (`0001_initial.sql`)
 
@@ -243,6 +246,18 @@ Redacted dead-letter queue for unrecoverable `AddEpisodeWorkflow` failures.
 | `payload` | `TEXT` | `NOT NULL` | Secret-redacted JSON payload for replay |
 | `created_at` | `INTEGER` | `NOT NULL` | Unix epoch ms |
 | `replayed_at` | `INTEGER` | nullable | Unix epoch ms (`NULL` = pending replay; claimed atomically) |
+
+### `tenant_usage_counters` (`0006_usage_rate_limits.sql`)
+
+Per-tenant daily budget counters charged by `src/services/usage.ts` before AI-backed and state-changing requests (see `docs/reference/api-and-mcp.md`). Charges use one atomic conditional upsert (`ON CONFLICT ... DO UPDATE ... WHERE used + cost <= limit RETURNING used`), so concurrent requests can never exceed the configured limit.
+
+| Column | Type | Constraints | Notes |
+| :--- | :--- | :--- | :--- |
+| `tenant_id` | `TEXT` | `NOT NULL`, FK -> `tenants(id) ON DELETE CASCADE` | Owning tenant |
+| `metric` | `TEXT` | `NOT NULL`, `CHECK (metric IN ('ai_calls', 'workflows'))` | Budget dimension (`TENANT_DAILY_AI_CALL_LIMIT` / `TENANT_DAILY_WORKFLOW_LIMIT`) |
+| `window_start` | `INTEGER` | `NOT NULL` | Unix epoch ms of the UTC day start |
+| `used` | `INTEGER` | `NOT NULL`, `CHECK (used >= 0)` | Units consumed in the window |
+| `updated_at` | `INTEGER` | `NOT NULL` | Unix epoch ms of the last charge |
 
 ---
 

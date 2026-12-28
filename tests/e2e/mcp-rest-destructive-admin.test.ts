@@ -517,7 +517,7 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity (D
         sagas: number;
         dlq_pending: number;
       };
-      vector_capacity_warning: boolean;
+      vector_capacity_warning?: boolean;
       vector_count?: number;
     }>(harness, "/v1/status", { token: readKey });
     const mcpReadStatus = await callMcpTool<typeof restReadStatus.data>(
@@ -541,7 +541,8 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity (D
     });
     expect("vector_count" in restReadStatus.data).toBe(false);
     expect("vector_count" in mcpReadStatus.data).toBe(false);
-    expect(restReadStatus.data.vector_capacity_warning).toBe(false);
+    expect("vector_capacity_warning" in restReadStatus.data).toBe(false);
+    expect("vector_capacity_warning" in mcpReadStatus.data).toBe(false);
 
     const restAdminStatus = await restRequest<typeof restReadStatus.data>(harness, "/v1/status", {
       token: adminKey,
@@ -558,7 +559,8 @@ describe("src/mcp + src/routes: End-to-End Miniflare Worker MCP & REST Parity (D
     expect(mcpAdminStatus.data).toEqual(restAdminStatus.data);
     expect("vector_count" in restAdminStatus.data).toBe(false);
     expect("vector_count" in mcpAdminStatus.data).toBe(false);
-    expect(restAdminStatus.data.vector_capacity_warning).toBe(false);
+    expect("vector_capacity_warning" in restAdminStatus.data).toBe(false);
+    expect("vector_capacity_warning" in mcpAdminStatus.data).toBe(false);
 
     const bootstrapToken = harness.env.BOOTSTRAP_ADMIN_TOKEN;
     if (!bootstrapToken) {

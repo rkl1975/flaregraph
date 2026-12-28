@@ -3,7 +3,17 @@ set -euo pipefail
 
 # Bootstrap per-worktree node_modules fast and safely.
 # On macOS APFS, copy-on-write clones node_modules from the primary checkout
-# when package-lock.json SHA-256 matches; otherwise falls back to npm ci --prefer-offline.
+# when package-lock.json SHA-256 matches; otherwise falls back to
+# npm ci --ignore-scripts --prefer-offline. Either way, only the audited native
+# packages are rebuilt, mirroring CI (.github/workflows/ci.yml) so dependency
+# lifecycle scripts never run on developer machines.
+
+AUDITED_NATIVE_PACKAGES=(esbuild workerd)
+
+rebuild_audited_native_packages() {
+  echo "Rebuilding audited native packages: ${AUDITED_NATIVE_PACKAGES[*]}"
+  npm rebuild "${AUDITED_NATIVE_PACKAGES[@]}"
+}
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
@@ -42,14 +52,16 @@ if [[ "$PRIMARY_ROOT" != "$REPO_ROOT" ]] \
   PRIMARY_HASH="$(sha256_file "${PRIMARY_ROOT}/package-lock.json")"
   if [[ "$LOCAL_HASH" == "$PRIMARY_HASH" ]]; then
     echo "package-lock.json matches primary checkout; CoW-cloning node_modules..."
-    if cp -cR "${PRIMARY_ROOT}/node_modules" "${REPO_ROOT}/node_modules" 2>/dev/null; then
+    if cp -cR "${PRIMARY_ROOT}/node_modules" "${REPO_ROOT}/node_modules" 2>/dev/null \
+      && rebuild_audited_native_packages; then
       echo "Bootstrapped node_modules via APFS copy-on-write clone."
       exit 0
     fi
     rm -rf "${REPO_ROOT}/node_modules"
-    echo "APFS clone unavailable; falling back to npm ci --prefer-offline..."
+    echo "APFS clone or native rebuild failed; falling back to npm ci --ignore-scripts --prefer-offline..."
   fi
 fi
 
-echo "Installing dependencies via npm ci --prefer-offline..."
-npm ci --prefer-offline
+echo "Installing dependencies via npm ci --ignore-scripts --prefer-offline..."
+npm ci --ignore-scripts --prefer-offline
+rebuild_audited_native_packages

@@ -7,7 +7,7 @@ import type { TestD1Migration } from "./env";
 export { DEFAULT_TEST_NOW_ISO, DEFAULT_TEST_NOW_MS };
 
 /**
- * Every user table defined across migrations 0001-0004 in foreign-key-safe
+ * Every user table defined across migrations 0001-0006 in foreign-key-safe
  * deletion order (child tables before parent tables).
  * Content-backed FTS5 virtual tables (`entities_fts`, `edges_fts`) are cleared
  * automatically by their `AFTER DELETE` triggers when `entities` and `edges` are emptied.
@@ -22,6 +22,7 @@ export const ALL_USER_TABLES = [
   "entities",
   "episodes",
   "groups",
+  "tenant_usage_counters",
   "api_keys",
   "tenants",
 ] as const;
@@ -55,7 +56,7 @@ export async function ensureTestMigrations(
 }
 
 /**
- * Deletes all rows from every user table (migrations 0001-0004, including `groups`)
+ * Deletes all rows from every user table (migrations 0001-0006, including `groups`)
  * in a single foreign-key-safe D1 batch.
  */
 export async function resetAllTables(db: D1Database): Promise<void> {

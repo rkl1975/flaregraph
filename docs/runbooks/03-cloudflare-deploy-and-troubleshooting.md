@@ -1,6 +1,6 @@
 # Runbook 03: Cloudflare Day-2 Operations, Zero Trust & Troubleshooting
 
-This runbook covers **Day-2 production operations** for `flaregraph` on Cloudflare: account pinning in gitignored `wrangler.local.jsonc`, shared-account token blast radius, Vectorize metadata index checks, Zero Trust Access `/health` bypass, WAF rate limiting, token rotation, live log correlation, and D1 DLQ replay.
+This runbook covers **Day-2 production operations** for `flaregraph` on Cloudflare: account pinning in gitignored `wrangler.local.jsonc`, shared-account token blast radius, Vectorize metadata index checks, mandatory Zero Trust Access with `/health` bypass, Worker rate limits and tenant budgets, token rotation, live log correlation, and D1 DLQ replay.
 
 > **Day-1 provisioning:** To create D1 databases, Vectorize indexes, Queues, initial secrets, `wrangler.local.jsonc`, tenants, scoped keys, and GitHub Actions CI environments from scratch, start with [`docs/runbooks/01-setup.md`](01-setup.md).
 
@@ -64,9 +64,9 @@ If semantic search returns empty results despite non-zero `vector_count` in `GET
 
 ### Custom Domain, `workers_dev: false` & Access `/health` Bypass
 
-To prevent callers from bypassing your zone WAF or Cloudflare Access via `*.workers.dev`:
+Cloudflare Access is mandatory for both production and `env.staging` (no opt-out; `npm run invariants` rejects a `wrangler.local.jsonc` where either environment has `CF_ACCESS_ENABLED` other than `"true"`, empty Access values, `workers_dev: true`, or `preview_urls: true`). Staging gets its own non-overlapping custom route and Access application. To prevent callers from bypassing your zone WAF or Cloudflare Access via `*.workers.dev`:
 
-1. In gitignored `wrangler.local.jsonc`, disable `workers_dev` and `preview_urls` and attach your custom domain route:
+1. In gitignored `wrangler.local.jsonc`, disable `workers_dev` and `preview_urls` and attach your custom domain route (repeat under `env.staging` with the staging hostname):
    ```jsonc
    "workers_dev": false,
    "preview_urls": false,
@@ -77,13 +77,13 @@ To prevent callers from bypassing your zone WAF or Cloudflare Access via `*.work
 2. In **Cloudflare Zero Trust -> Access -> Applications**:
    - Maintain a **Self-hosted** application for `flaregraph.yourdomain.com` with a **Service Auth** policy allowing your Cloudflare Access **Service Token** (`CF-Access-Client-Id` / `CF-Access-Client-Secret`) for MCP clients, scripts, and CI probes.
    - Maintain a separate **Bypass** application specifically for `flaregraph.yourdomain.com/health` so post-deploy liveness checks (`/health` returns only `{"status":"ok"}`) succeed without triggering automatic `wrangler rollback`.
-3. Set the Access vars in `wrangler.local.jsonc` (preserving `vars` key parity with `env.staging`):
+3. Set the Access vars in `wrangler.local.jsonc` for top-level production **and** `env.staging` (each with its own application AUD):
    ```jsonc
    "CF_ACCESS_ENABLED": "true",
    "CF_ACCESS_TEAM_DOMAIN": "<team>.cloudflareaccess.com",
    "CF_ACCESS_AUD": "<APPLICATION_AUD_TAG>"
    ```
-4. Validate invariants (verifies `workers_dev: false` whenever `CF_ACCESS_ENABLED: "true"`) and redeploy (`--env=""` explicitly targets top-level production because `env.staging` is defined in the same Wrangler config):
+4. Validate invariants (verifies `CF_ACCESS_ENABLED: "true"`, non-empty Access values, `workers_dev: false`, and `preview_urls: false` for both environments) and redeploy (`--env=""` explicitly targets top-level production because `env.staging` is defined in the same Wrangler config):
    ```bash
    npm run invariants
    npm run deploy:local
@@ -95,12 +95,17 @@ To prevent callers from bypassing your zone WAF or Cloudflare Access via `*.work
    ```
    Expected: `200 {"status":"ok"}` with `Strict-Transport-Security`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, and `Cache-Control: no-store`.
 
-### WAF Rate Limiting & AI Spend Guardrails
+### Worker Rate Limits, Tenant Budgets & AI Spend Guardrails
 
-- Set a monthly budget alert and hard cap in your Google Cloud / Gemini API billing console (or monitor Cloudflare Workers AI Neuron usage against the 10,000 Neurons/day free allowance if running Workers AI mode).
-- In Cloudflare Dashboard -> your zone -> **Security -> WAF -> Rate limiting rules**, add rate limits on `flaregraph.yourdomain.com` for:
-  - `POST /v1/episodes` and `POST /mcp` (e.g., 30 req/min per IP)
-  - `POST /v1/communities/build` and `POST /v1/sagas/*/summarize` (e.g., 5 req/min per IP)
+The Worker enforces limits itself, so no WAF rule is required for correctness:
+
+- **`ANON_RATE_LIMITER`** (Workers Rate Limiting binding, 600 req / 60 s): every `/v1/*` and `/mcp` request per `CF-Connecting-IP`, checked before authentication so invalid-key floods are throttled before D1 key lookups.
+- **`TENANT_RATE_LIMITER`** (300 req / 60 s): every authenticated request per tenant API key.
+- **Tenant daily budgets** (UTC day, D1 `tenant_usage_counters`): `TENANT_DAILY_AI_CALL_LIMIT` (default `5000`) covers AI MCP tools (`search_memory_facts`, `search_nodes`, `summarize_saga`), `POST /v1/search/facts`, `POST /v1/search/nodes`, and `POST /v1/sagas/:name/summarize`; `TENANT_DAILY_WORKFLOW_LIMIT` (default `2000`) covers state-changing MCP tools and matched state-changing `/v1/*` routes, with `POST /v1/episodes/batch` charged 100 units. Unknown routes are uncharged and client-side 4xx rejections are refunded. Bootstrap is exempt from budgets.
+- Limiters return `429 rate_limited` (`Retry-After: 60`); exhausted budgets return `429 tenant_budget_exceeded` with `Retry-After` until the next UTC midnight. Tune limits in `wrangler.jsonc` (`ratelimits[].simple`) and the `TENANT_DAILY_*` vars, keeping top-level, `env.staging`, and `wrangler.local.jsonc` in parity (enforced by `npm run invariants`). Staging `namespace_id` values must differ from production.
+- Inspect a tenant's current usage: `npx wrangler d1 execute flaregraph-db --remote -c wrangler.local.jsonc --command "SELECT metric, used FROM tenant_usage_counters WHERE tenant_id = '<tenant>' ORDER BY window_start DESC LIMIT 2"`.
+- Query embeddings are not cached; repeated searches each count against `TENANT_DAILY_AI_CALL_LIMIT`.
+- Still set a monthly budget alert and hard cap in your Google Cloud / Gemini API billing console (or monitor Cloudflare Workers AI Neuron usage against the 10,000 Neurons/day free allowance if running Workers AI mode). Optional zone WAF rate limiting rules remain useful defense in depth on the custom domain.
 
 ---
 
@@ -194,7 +199,7 @@ curl -fsS -X POST "https://flaregraph.yourdomain.com/v1/admin/dlq/${DLQ_ID}/repl
   -H "Authorization: Bearer ${ADMIN_KEY}"
 ```
 
-*(Omit the `CF-Access-Client-*` headers only when `CF_ACCESS_ENABLED` is `"false"`, such as an unprotected staging Worker.)*
+*(Omit the `CF-Access-Client-*` headers only for offline local development with the tracked template, where `CF_ACCESS_ENABLED` is `"false"`; every deployed environment requires them.)*
 
 ### Common Error Codes
 
@@ -205,5 +210,7 @@ curl -fsS -X POST "https://flaregraph.yourdomain.com/v1/admin/dlq/${DLQ_ID}/repl
 | `401` | `cf_access_unauthorized` | Missing/expired `Cf-Access-Jwt-Assertion` or wrong `CF_ACCESS_AUD` / `CF_ACCESS_TEAM_DOMAIN` in `wrangler.local.jsonc`. |
 | `403` | `feature_disabled` | Calling `/v1/admin/reembed` while `FEATURE_BULK_REEMBED` is `"false"`. |
 | `403` | `confirm_token_required` | Call with `dry_run=true` first, then resubmit with `confirm_token` / `X-Confirm-Token`. |
+| `429` | `rate_limited` | Per-IP or per-key Workers Rate Limiting binding denied the request. Back off for `Retry-After` seconds. |
+| `429` | `tenant_budget_exceeded` | Tenant daily `ai_calls` or `workflows` budget is exhausted. Wait for the UTC day reset (`Retry-After`) or raise `TENANT_DAILY_AI_CALL_LIMIT` / `TENANT_DAILY_WORKFLOW_LIMIT`. |
 | `502` | `provider_request_failed` | Upstream Gemini/OpenAI/Jev/compat error. Search Cloudflare Logs by `X-Request-Id` for the redacted server-side `AI provider error` entry. |
-| `503` | `server_misconfigured` | Missing `DB`, `VECTORIZE`, `CONFIRM_TOKEN_SECRET`, `API_KEY_PEPPER`, `BOOTSTRAP_ADMIN_TOKEN`, or Workflow binding in `wrangler.local.jsonc` / Worker secrets. |
+| `503` | `server_misconfigured` | Missing `DB`, `VECTORIZE`, `CONFIRM_TOKEN_SECRET`, `API_KEY_PEPPER`, `BOOTSTRAP_ADMIN_TOKEN`, `ANON_RATE_LIMITER` / `TENANT_RATE_LIMITER`, or Workflow binding in `wrangler.local.jsonc` / Worker secrets, or a `BOOTSTRAP_ADMIN_TOKEN` that matches the `fg_<16 hex>_<43 base64url>` API key shape (regenerate it with `openssl rand -base64 32`). |

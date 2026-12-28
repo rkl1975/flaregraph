@@ -28,7 +28,7 @@ export interface GetStatusResult {
   counts: StatusCounts;
   registered_groups: string[];
   providers: StatusProviderSummary;
-  vector_capacity_warning: boolean;
+  vector_capacity_warning?: boolean;
   vector_count?: number;
 }
 
@@ -58,49 +58,37 @@ export async function getStatusService(
     dlqConditions.push("group_id IN (SELECT value FROM json_each(?))");
   }
 
-  const [
-    episodesRow,
-    entitiesRow,
-    edgesRow,
-    communitiesRow,
-    sagasRow,
-    dlqRow,
-    registeredGroups,
-    vecDescribe,
-  ] = await Promise.all([
-    deps.db
-      .prepare(`SELECT COUNT(*) AS count FROM episodes WHERE ${conditions.join(" AND ")}`)
-      .bind(...countBindings)
-      .first<{ count: number }>(),
-    deps.db
-      .prepare(`SELECT COUNT(*) AS count FROM entities WHERE ${conditions.join(" AND ")}`)
-      .bind(...countBindings)
-      .first<{ count: number }>(),
-    deps.db
-      .prepare(`SELECT COUNT(*) AS count FROM edges WHERE ${conditions.join(" AND ")}`)
-      .bind(...countBindings)
-      .first<{ count: number }>(),
-    deps.db
-      .prepare(`SELECT COUNT(*) AS count FROM communities WHERE ${conditions.join(" AND ")}`)
-      .bind(...countBindings)
-      .first<{ count: number }>(),
-    deps.db
-      .prepare(`SELECT COUNT(*) AS count FROM sagas WHERE ${conditions.join(" AND ")}`)
-      .bind(...countBindings)
-      .first<{ count: number }>(),
-    deps.db
-      .prepare(`SELECT COUNT(*) AS count FROM ingestion_dlq WHERE ${dlqConditions.join(" AND ")}`)
-      .bind(...countBindings)
-      .first<{ count: number }>(),
-    listTenantRegisteredGroupIds(deps.db, tenantId, allowedGroups),
-    deps.vectorize.describe(),
-  ]);
+  const [episodesRow, entitiesRow, edgesRow, communitiesRow, sagasRow, dlqRow, registeredGroups] =
+    await Promise.all([
+      deps.db
+        .prepare(`SELECT COUNT(*) AS count FROM episodes WHERE ${conditions.join(" AND ")}`)
+        .bind(...countBindings)
+        .first<{ count: number }>(),
+      deps.db
+        .prepare(`SELECT COUNT(*) AS count FROM entities WHERE ${conditions.join(" AND ")}`)
+        .bind(...countBindings)
+        .first<{ count: number }>(),
+      deps.db
+        .prepare(`SELECT COUNT(*) AS count FROM edges WHERE ${conditions.join(" AND ")}`)
+        .bind(...countBindings)
+        .first<{ count: number }>(),
+      deps.db
+        .prepare(`SELECT COUNT(*) AS count FROM communities WHERE ${conditions.join(" AND ")}`)
+        .bind(...countBindings)
+        .first<{ count: number }>(),
+      deps.db
+        .prepare(`SELECT COUNT(*) AS count FROM sagas WHERE ${conditions.join(" AND ")}`)
+        .bind(...countBindings)
+        .first<{ count: number }>(),
+      deps.db
+        .prepare(`SELECT COUNT(*) AS count FROM ingestion_dlq WHERE ${dlqConditions.join(" AND ")}`)
+        .bind(...countBindings)
+        .first<{ count: number }>(),
+      listTenantRegisteredGroupIds(deps.db, tenantId, allowedGroups),
+    ]);
 
   const tenantAi = resolveAiForTenant(deps, tenant);
-  const vectorCount = Number(vecDescribe.vectorCount ?? 0);
-  const { warningThreshold } = readVectorCapacityConfig(deps.env);
-  const vectorCapacityWarning = vectorCount >= warningThreshold;
-  const canViewGlobalVectorCount = auth.kind === "bootstrap";
+  const globalVectorFields = auth.kind === "bootstrap" ? await readGlobalVectorFields(deps) : {};
 
   return {
     status: "ok",
@@ -128,7 +116,19 @@ export async function getStatusService(
         model: tenantAi.decision.model,
       },
     },
-    vector_capacity_warning: vectorCapacityWarning,
-    ...(canViewGlobalVectorCount ? { vector_count: vectorCount } : {}),
+    ...globalVectorFields,
   };
+}
+
+/**
+ * Index-wide Vectorize stats (exact count and the capacity warning derived from it)
+ * are a cross-tenant side channel, so only the platform bootstrap principal sees them.
+ */
+async function readGlobalVectorFields(
+  deps: ServiceRuntimeDeps,
+): Promise<Pick<GetStatusResult, "vector_capacity_warning" | "vector_count">> {
+  const description = await deps.vectorize.describe();
+  const vectorCount = Number(description.vectorCount ?? 0);
+  const { warningThreshold } = readVectorCapacityConfig(deps.env);
+  return { vector_capacity_warning: vectorCount >= warningThreshold, vector_count: vectorCount };
 }

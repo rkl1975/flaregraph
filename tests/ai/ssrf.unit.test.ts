@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AIProviderError } from "../../src/ai/errors";
-import { assertSafeExternalUrl, buildAllowedAiHosts, safeFetch } from "../../src/ai/ssrf";
+import {
+  assertSafeExternalUrl,
+  buildAllowedAiHosts,
+  type HostResolver,
+  safeFetch,
+} from "../../src/ai/ssrf";
 import {
   limitResponseBody,
   ResponseBodyTooLargeError,
@@ -8,8 +13,13 @@ import {
   readResponseTextWithLimit,
 } from "../../src/lib/http";
 
+const dnsLookup = vi.hoisted(() => vi.fn());
+vi.mock("node:dns/promises", () => ({ lookup: dnsLookup }));
+
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  dnsLookup.mockReset();
 });
 
 describe("src/ai/ssrf: SSRF guard", () => {
@@ -259,5 +269,112 @@ describe("src/ai/ssrf: SSRF guard", () => {
     });
     const wrapped = limitResponseBody(new Response(cappedStream, { status: 200 }), 64);
     await expect(wrapped.text()).rejects.toBeInstanceOf(ResponseBodyTooLargeError);
+  });
+
+  describe("custom host DNS validation (SEC-019)", () => {
+    const hosts = buildAllowedAiHosts({ ALLOWED_AI_HOSTS: "llm.example.com" });
+    const okFetch = () => vi.fn<typeof fetch>(async () => new Response("{}", { status: 200 }));
+    const resolverReturning = (addresses: string[]) => vi.fn<HostResolver>(async () => addresses);
+    const callSafeFetch = (
+      url: string,
+      fetchImpl: typeof fetch,
+      resolveHost?: HostResolver,
+    ): Promise<Response> =>
+      safeFetch(url, { method: "POST" }, hosts, fetchImpl, "openai", 5000, resolveHost);
+
+    it("allows custom hosts that resolve only to public addresses", async () => {
+      const fetchImpl = okFetch();
+      const resolver = resolverReturning(["93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"]);
+      const res = await callSafeFetch("https://LLM.example.com./v1/chat", fetchImpl, resolver);
+      expect(res.status).toBe(200);
+      expect(resolver).toHaveBeenCalledWith("llm.example.com");
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ["10.0.0.5"],
+      ["127.0.0.1"],
+      ["169.254.169.254"],
+      ["100.64.0.1"],
+      ["::1"],
+      ["fd00::1"],
+      ["fe80::1%eth0"],
+      ["::ffff:10.0.0.1"],
+      ["not-an-ip"],
+    ])(
+      "blocks custom hosts resolving to private/reserved address %s before fetching",
+      async (addr) => {
+        const fetchImpl = okFetch();
+        await expect(
+          callSafeFetch(
+            "https://llm.example.com/v1/chat",
+            fetchImpl,
+            resolverReturning(["93.184.216.34", addr]),
+          ),
+        ).rejects.toMatchObject({ code: "ssrf_blocked", provider: "openai" });
+        expect(fetchImpl).not.toHaveBeenCalled();
+      },
+    );
+
+    it("fails closed when DNS lookup throws or returns no addresses", async () => {
+      const fetchImpl = okFetch();
+      const lookupErr = new Error("ENOTFOUND llm.example.com");
+      const failing = vi.fn<HostResolver>(async () => {
+        throw lookupErr;
+      });
+      const caught = await callSafeFetch("https://llm.example.com/v1", fetchImpl, failing).catch(
+        (err: unknown) => err,
+      );
+      expect(caught).toBeInstanceOf(AIProviderError);
+      expect(caught).toMatchObject({
+        code: "ssrf_blocked",
+        message: expect.stringContaining("DNS resolution failed"),
+      });
+      expect((caught as AIProviderError).cause).toBe(lookupErr);
+
+      await expect(
+        callSafeFetch("https://llm.example.com/v1", fetchImpl, resolverReturning([])),
+      ).rejects.toMatchObject({ code: "ssrf_blocked" });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it("trusts built-in provider hosts and skips DNS for injected fetch mocks without a resolver", async () => {
+      const resolver = resolverReturning(["10.0.0.1"]);
+      const fetchImpl = okFetch();
+      await callSafeFetch("https://api.openai.com/v1/embeddings", fetchImpl, resolver);
+      expect(resolver).not.toHaveBeenCalled();
+
+      await callSafeFetch("https://llm.example.com/v1", fetchImpl);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    });
+
+    it("uses the platform node:dns lookup when safeFetch runs with the platform fetch", async () => {
+      const platformFetch = vi.fn<typeof fetch>(async () => new Response("{}", { status: 200 }));
+      vi.stubGlobal("fetch", platformFetch);
+      dnsLookup.mockResolvedValueOnce([{ address: "169.254.169.254", family: 4 }]);
+      await expect(
+        safeFetch("https://llm.example.com/v1", { method: "POST" }, hosts),
+      ).rejects.toMatchObject({ code: "ssrf_blocked" });
+      expect(dnsLookup).toHaveBeenCalledWith("llm.example.com", { all: true, verbatim: true });
+      expect(platformFetch).not.toHaveBeenCalled();
+
+      dnsLookup.mockResolvedValueOnce([{ address: "93.184.216.34", family: 4 }]);
+      const res = await safeFetch("https://llm.example.com/v1", { method: "POST" }, hosts);
+      expect(res.status).toBe(200);
+      expect(platformFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps redirect blocking after a successful DNS check", async () => {
+      const redirectFetch = vi.fn<typeof fetch>(
+        async () => new Response(null, { status: 307, headers: { Location: "https://x.test" } }),
+      );
+      await expect(
+        callSafeFetch(
+          "https://llm.example.com/v1",
+          redirectFetch,
+          resolverReturning(["93.184.216.34"]),
+        ),
+      ).rejects.toMatchObject({ code: "ssrf_redirect_blocked", status: 307 });
+    });
   });
 });

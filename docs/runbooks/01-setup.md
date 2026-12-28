@@ -19,7 +19,8 @@ Ensure you have:
 Install dependencies and run the offline verification suite (`npm run verify` or `npm test`) before touching cloud resources:
 
 ```bash
-npm ci
+npm ci --ignore-scripts
+npm rebuild esbuild workerd
 npm run typecheck
 npm run lint
 npm run invariants
@@ -40,7 +41,8 @@ Paste **all** environment-specific values exclusively into `wrangler.local.jsonc
 - Top-level `"account_id"` (and optionally `env.staging.account_id` if staging lives in a separate Cloudflare account)
 - Real D1 `database_id` values (`d1_databases[0].database_id` and `env.staging.d1_databases[0].database_id`)
 - Custom domain `"routes"` entries (`custom_domain: true`)
-- Cloudflare Access `"CF_ACCESS_ENABLED"`, `"CF_ACCESS_TEAM_DOMAIN"`, and `"CF_ACCESS_AUD"`
+- Cloudflare Access `"CF_ACCESS_ENABLED": "true"`, `"CF_ACCESS_TEAM_DOMAIN"`, and `"CF_ACCESS_AUD"` for **both** top-level production and `env.staging` (mandatory: `npm run invariants` rejects a `wrangler.local.jsonc` with Access disabled, empty Access values, `workers_dev: true`, or `preview_urls: true` in either environment; see Pass 3 step 4)
+- Optional account-specific `ratelimits[].namespace_id` values (positive integers, unique per account; staging ids must differ from production). Binding names and `simple` limits must match tracked `wrangler.jsonc`, and `TENANT_DAILY_AI_CALL_LIMIT` / `TENANT_DAILY_WORKFLOW_LIMIT` must stay non-negative integer strings.
 
 Every provisioning, migration, secret, and deploy command below targets `-c wrangler.local.jsonc` (or `npm run deploy:local`). For offline verification, use `npm run verify` / `npm test`; see Pass 2 step 1.5 before using `npm run dev:local`.
 
@@ -199,7 +201,7 @@ npm run deploy:local
 npx wrangler d1 create flaregraph-db-staging -c wrangler.local.jsonc
 ```
 
-If staging uses a custom domain with Cloudflare Access, add a custom route under `env.staging.routes` and set `env.staging.workers_dev` to `false` in `wrangler.local.jsonc`. Because Wrangler inherits top-level `route`/`routes` into environments that omit them, always declare explicit `env.staging.routes` (including `[]` if using `workers.dev`) whenever top-level routes are configured so staging never takes over production routes.
+Staging is never public on `workers.dev`: tracked `wrangler.jsonc` sets `env.staging.workers_dev: false` and `preview_urls: false`, and `wrangler.local.jsonc` must give staging its own custom route under `env.staging.routes` protected by Cloudflare Access (`CF_ACCESS_ENABLED: "true"` with its own AUD). Because Wrangler inherits top-level `route`/`routes` into environments that omit them, always declare explicit, non-overlapping `env.staging.routes` whenever top-level routes are configured so staging never takes over production routes.
 
 2. Create the staging 768-dim cosine Vectorize index and metadata indexes:
 
@@ -242,7 +244,7 @@ WORKER_URL="https://flaregraph-staging.yourdomain.com" \
 
 ---
 
-## Pass 3: Bootstrap Tenant, Scoped Keys, Optional Access & MCP Clients
+## Pass 3: Bootstrap Tenant, Scoped Keys, Required Access & MCP Clients
 
 Set your custom domain Worker URL and bootstrap token in your shell session:
 
@@ -345,14 +347,14 @@ curl -fsS -X POST "${WORKER_URL}/v1/groups" \
 
 You can also register new projects at any time from MCP clients using the `register_group` tool and inspect them via `list_groups` or `get_status`.
 
-### 4. Optional: Harden Edge with Cloudflare Access (Zero Trust)
+### 4. Required: Cloudflare Access (Zero Trust)
 
-For production deployments exposed on a custom domain, enable Cloudflare Access JWT verification in addition to Bearer API keys:
+Every deployed production and staging Worker must enable Cloudflare Access JWT verification in addition to Bearer API keys. There is no supported opt-out: `npm run invariants` (also run by `deploy.yml` against the materialized config) fails when either environment in `wrangler.local.jsonc` lacks it. Complete these steps before the first deploy:
 
 1. Attach a custom route/domain to your Worker in `wrangler.local.jsonc` and in the Cloudflare dashboard.
 2. Create a **Cloudflare Access Self-Hosted Application** protecting that hostname, plus a **Service Token** (`CF-Access-Client-Id` / `CF-Access-Client-Secret`) for non-browser MCP and CLI clients, and a separate **Bypass** application for `/health` (see [`docs/runbooks/03-cloudflare-deploy-and-troubleshooting.md`](03-cloudflare-deploy-and-troubleshooting.md#3-zero-trust-access-health-bypass--waf-guardrails)).
-3. Update gitignored `wrangler.local.jsonc` (top-level and/or `env.staging` while preserving `vars` key parity):
-   - Set `"workers_dev": false` (mandatory whenever `CF_ACCESS_ENABLED` is `"true"`; enforced by `scripts/lint-invariants.py` so the Access policy cannot be bypassed via `*.workers.dev`).
+3. Update gitignored `wrangler.local.jsonc` (top-level **and** `env.staging`, preserving `vars` key parity):
+   - Set `"workers_dev": false` and `"preview_urls": false` (enforced by `scripts/lint-invariants.py` so the Access policy cannot be bypassed via `*.workers.dev` or preview URLs).
    - Set `"CF_ACCESS_ENABLED": "true"`.
    - Set `"CF_ACCESS_TEAM_DOMAIN": "<your-team>.cloudflareaccess.com"`.
    - Set `"CF_ACCESS_AUD": "<your-access-application-aud-tag>"`.
@@ -442,7 +444,7 @@ Configure the following **exclusively inside each GitHub Environment** (**Settin
 
 | Variable Name | Example / Value | Status | Purpose |
 | :--- | :--- | :--- | :--- |
-| `vars.SMOKE_ACCESS_REQUIRED` | `"true"` or `"false"` | Active in `deploy.yml` | Signals whether the post-deploy smoke probe must enforce Cloudflare Access headers (`SMOKE_CF_ACCESS_CLIENT_ID` / `SMOKE_CF_ACCESS_CLIENT_SECRET`), verify unauthenticated Access-less requests are rejected, and fail closed if missing. |
+| `vars.SMOKE_ACCESS_REQUIRED` | `"true"` (required now that Access is mandatory for every deployed environment) | Active in `deploy.yml` | Signals whether the post-deploy smoke probe must enforce Cloudflare Access headers (`SMOKE_CF_ACCESS_CLIENT_ID` / `SMOKE_CF_ACCESS_CLIENT_SECRET`), verify unauthenticated Access-less requests are rejected, and fail closed if missing. |
 
 ### 3. GitHub Environment Branch Protection & Reviewers
 

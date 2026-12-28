@@ -1,6 +1,5 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
-import { AuthError } from "../../src/auth/types";
 import { traverseGraphFromCenter } from "../../src/search/traversal";
 import { makeApiKeyAuth } from "../helpers/auth";
 import { ensureTestMigrations, seedTenant } from "../helpers/db";
@@ -285,12 +284,16 @@ describe("src/search/traversal: cycle-safe iterative BFS graph traversal", () =>
     expect(crossTenant.nodeDistances.size).toBe(0);
     expect(crossTenant.edgeDistances.size).toBe(0);
 
-    // Disallowed center node group throws 403
-    await expect(
-      traverseGraphFromCenter(testEnv.DB, authGroup1, {
-        centerNodeUuid: "n-secret",
-      }),
-    ).rejects.toThrow(AuthError);
+    // Disallowed center node group is indistinguishable from a missing node (SEC-014)
+    const forbiddenCenter = await traverseGraphFromCenter(testEnv.DB, authGroup1, {
+      centerNodeUuid: "n-secret",
+    });
+    const missingCenter = await traverseGraphFromCenter(testEnv.DB, authGroup1, {
+      centerNodeUuid: "n-does-not-exist",
+    });
+    expect(forbiddenCenter.nodeDistances.size).toBe(0);
+    expect(forbiddenCenter.edgeDistances.size).toBe(0);
+    expect(forbiddenCenter).toEqual(missingCenter);
 
     // Disallowed edge group is never traversed from an allowed center node
     const groupScoped = await traverseGraphFromCenter(testEnv.DB, authGroup1, {
