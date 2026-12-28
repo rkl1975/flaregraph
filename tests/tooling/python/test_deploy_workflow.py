@@ -105,13 +105,14 @@ class DeployWorkflowTests(unittest.TestCase):
         smoke_norm_line = content[smoke_norm_idx : content.find("\n", smoke_norm_idx)]
         self.assertNotIn("tr -d '[:space:]'", smoke_norm_line)
         self.assertIn("sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'", smoke_norm_line)
-        smoke_req_idx = content.find('if [ "$SMOKE_ACCESS_REQUIRED_NORM" = "true" ]; then')
-        smoke_prod_idx = content.find('elif [ "$TARGET_ENV" = "production" ] && [ -z "$SMOKE_TEST_API_KEY" ]; then')
-        smoke_skip_idx = content.find('elif [ -z "$SMOKE_TEST_API_KEY" ]; then')
+        smoke_req_idx = content.find('      "true") ;;')
+        smoke_fail_idx = content.find('    ""|"false")')
+        smoke_creds_idx = content.find('SMOKE_TEST_API_KEY and SMOKE_CF_ACCESS_CLIENT_ID/SECRET are required')
         self.assertGreater(smoke_norm_idx, 0)
         self.assertLess(smoke_norm_idx, smoke_req_idx)
-        self.assertLess(smoke_req_idx, smoke_prod_idx)
-        self.assertLess(smoke_prod_idx, smoke_skip_idx)
+        self.assertLess(smoke_req_idx, smoke_fail_idx)
+        self.assertLess(smoke_fail_idx, smoke_creds_idx)
+        self.assertIn('echo "access_required=true" >> "$GITHUB_OUTPUT"', content)
 
 
 if __name__ == "__main__":

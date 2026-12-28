@@ -4,6 +4,10 @@ import {
   CreateTenantSchema,
   ImportEdgeRecordSchema,
   ImportEntityRecordSchema,
+  ImportEpisodeRecordSchema,
+  ImportRecordsSchema,
+  MAX_IMPORT_EDGE_EPISODE_REFS,
+  MAX_IMPORT_TOTAL_EDGE_EPISODE_REFS,
 } from "../../src/schemas/admin";
 import {
   AddMemorySchema,
@@ -13,7 +17,7 @@ import {
   TripletEntitySchema,
 } from "../../src/schemas/core";
 import { GroupIdSchema, MAX_EPISODE_BODY_CHARS } from "../../src/schemas/primitives";
-import { ClearGraphSchema } from "../../src/schemas/synthesis";
+import { ClearGraphSchema, SummarizeSagaSchema } from "../../src/schemas/synthesis";
 
 describe("src/schemas: payload and hint bounds", () => {
   it("canonicalizes group_id by trimming and lowercasing and rejects non-slug values", () => {
@@ -160,5 +164,88 @@ describe("src/schemas: payload and hint bounds", () => {
     expect(
       TripletEntitySchema.safeParse({ name: "A", attributes: { nested: { ok: true } } }).success,
     ).toBe(true);
+  });
+
+  it("reuses add_memory bounds and source enum for import episodes and caps edge episode refs (SEC-007)", () => {
+    const base = {
+      uuid: "ep-1",
+      name: "Episode",
+      content: "Body",
+      reference_time: "2026-01-01T00:00:00Z",
+    };
+    const parsed = ImportEpisodeRecordSchema.parse(base);
+    expect(parsed.source).toBe("text");
+    expect(parsed.reference_time).toBe("2026-01-01T00:00:00.000Z");
+    expect(ImportEpisodeRecordSchema.parse({ ...base, content: " raw\r\n" }).content).toBe(
+      " raw\r\n",
+    );
+
+    const rejects: Array<Record<string, unknown>> = [
+      { source: "html" },
+      { name: "n".repeat(513) },
+      { content: "" },
+      { content: "   " },
+      { content: "c".repeat(MAX_EPISODE_BODY_CHARS + 1) },
+      { source_description: "d".repeat(513) },
+      { saga: "s".repeat(513) },
+      { saga: "  " },
+      { saga_previous_episode_uuid: "p".repeat(129) },
+    ];
+    for (const override of rejects) {
+      expect(ImportEpisodeRecordSchema.safeParse({ ...base, ...override }).success).toBe(false);
+    }
+    expect(
+      ImportEpisodeRecordSchema.safeParse({
+        ...base,
+        content: "c".repeat(MAX_EPISODE_BODY_CHARS),
+        source_description: null,
+        saga: "s".repeat(512),
+        saga_previous_episode_uuid: null,
+      }).success,
+    ).toBe(true);
+
+    const edge = {
+      uuid: "e1",
+      source_node_uuid: "u1",
+      target_node_uuid: "u2",
+      name: "R",
+      fact: "f",
+    };
+    const refs = (count: number, width: number) =>
+      Array.from({ length: count }, (_, i) => String(i).padStart(width, "0"));
+    expect(
+      ImportEdgeRecordSchema.safeParse({ ...edge, episodes: refs(MAX_IMPORT_EDGE_EPISODE_REFS, 8) })
+        .success,
+    ).toBe(true);
+    expect(
+      ImportEdgeRecordSchema.safeParse({
+        ...edge,
+        episodes: refs(MAX_IMPORT_EDGE_EPISODE_REFS + 1, 8),
+      }).success,
+    ).toBe(false);
+    expect(ImportEdgeRecordSchema.safeParse({ ...edge, episodes: refs(150, 128) }).success).toBe(
+      false,
+    );
+  });
+
+  it("caps total edge episode references per import batch (SEC-007)", () => {
+    const edges = (perEdge: number, count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        uuid: `e${i}`,
+        source_node_uuid: "u1",
+        target_node_uuid: "u2",
+        name: "R",
+        fact: "f",
+        episodes: Array.from({ length: perEdge }, (_, j) => `ep-${j}`),
+      }));
+    const perEdge = MAX_IMPORT_EDGE_EPISODE_REFS;
+    const atCap = MAX_IMPORT_TOTAL_EDGE_EPISODE_REFS / perEdge;
+    expect(ImportRecordsSchema.safeParse({ edges: edges(perEdge, atCap) }).success).toBe(true);
+    expect(ImportRecordsSchema.safeParse({ edges: edges(perEdge, atCap + 1) }).success).toBe(false);
+  });
+
+  it("bounds summarize_saga saga_name consistently with saga creation (SEC-012)", () => {
+    expect(SummarizeSagaSchema.safeParse({ saga_name: "s".repeat(512) }).success).toBe(true);
+    expect(SummarizeSagaSchema.safeParse({ saga_name: "s".repeat(513) }).success).toBe(false);
   });
 });

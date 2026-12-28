@@ -1,7 +1,12 @@
-import { assertGroupAllowed } from "../auth/scopes";
 import { type AuthContext, AuthError } from "../auth/types";
 import type { EdgeRecord, EntityRecord } from "../db/types";
 import type { ResolvedEntityDraft } from "./triplet-validation";
+
+function readableGroupsJson(auth: AuthContext): string | null {
+  return auth.kind === "bootstrap" || auth.allowedGroupIds === null
+    ? null
+    : JSON.stringify(auth.allowedGroupIds);
+}
 
 const entityUpsertSql = `
   INSERT INTO entities (
@@ -27,21 +32,22 @@ export async function lookupEntityInD1(
   normalizedName: string,
 ): Promise<EntityRecord | null> {
   if (uuid !== undefined) {
+    const allowedGroups = readableGroupsJson(auth);
     const row = await db
       .prepare(
         `SELECT tenant_id, uuid, group_id, name, normalized_name, labels, summary, text_sha256, attributes, created_at, updated_at
          FROM entities
          WHERE tenant_id = ? AND uuid = ?
+           AND (? IS NULL OR group_id IN (SELECT value FROM json_each(?)))
          LIMIT 1`,
       )
-      .bind(tenantId, uuid)
+      .bind(tenantId, uuid, allowedGroups, allowedGroups)
       .first<EntityRecord>();
 
     if (!row) {
       return null;
     }
 
-    assertGroupAllowed(auth, row.group_id);
     if (row.group_id !== groupId) {
       throw new AuthError(
         400,
@@ -91,13 +97,22 @@ export async function lookupEdgeInD1(
   groupId: string,
   uuid: string,
 ): Promise<EdgeRecord | null> {
-  const row = await readEdgeByUuidInD1(db, tenantId, uuid);
+  const allowedGroups = readableGroupsJson(auth);
+  const row = await db
+    .prepare(
+      `SELECT tenant_id, uuid, group_id, source_node_uuid, target_node_uuid, name, fact, text_sha256, episodes, created_at, valid_at, invalid_at, expired_at, attributes
+       FROM edges
+       WHERE tenant_id = ? AND uuid = ?
+         AND (? IS NULL OR group_id IN (SELECT value FROM json_each(?)))
+       LIMIT 1`,
+    )
+    .bind(tenantId, uuid, allowedGroups, allowedGroups)
+    .first<EdgeRecord>();
 
   if (!row) {
     return null;
   }
 
-  assertGroupAllowed(auth, row.group_id);
   if (row.group_id !== groupId) {
     throw new AuthError(
       400,

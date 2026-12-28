@@ -39,9 +39,26 @@ def load_script_module(name: str, path: Path) -> ModuleType:
 LINT = load_script_module("lint_invariants", SCRIPTS_DIR / "lint-invariants.py")
 
 
+def make_ratelimits(first_namespace_id: int) -> list[dict[str, Any]]:
+    return [
+        {
+            "name": "ANON_RATE_LIMITER",
+            "namespace_id": str(first_namespace_id),
+            "simple": {"limit": 600, "period": 60},
+        },
+        {
+            "name": "TENANT_RATE_LIMITER",
+            "namespace_id": str(first_namespace_id + 1),
+            "simple": {"limit": 300, "period": 60},
+        },
+    ]
+
+
 def make_valid_wrangler() -> dict[str, Any]:
     vars_block = {
         "DEFAULT_EXTRACTION_PROVIDER": "gemini",
+        "TENANT_DAILY_AI_CALL_LIMIT": "5000",
+        "TENANT_DAILY_WORKFLOW_LIMIT": "2000",
         "CF_ACCESS_ENABLED": "false",
         "CF_ACCESS_TEAM_DOMAIN": "",
         "CF_ACCESS_AUD": "",
@@ -51,6 +68,7 @@ def make_valid_wrangler() -> dict[str, Any]:
         "main": "src/index.ts",
         "workers_dev": False,
         "vars": dict(vars_block),
+        "ratelimits": make_ratelimits(1001),
         "d1_databases": [
             {
                 "binding": "DB",
@@ -85,8 +103,10 @@ def make_valid_wrangler() -> dict[str, Any]:
         "env": {
             "staging": {
                 "name": "flaregraph-staging",
-                "workers_dev": True,
+                "workers_dev": False,
+                "preview_urls": False,
                 "vars": dict(vars_block),
+                "ratelimits": make_ratelimits(2001),
                 "d1_databases": [
                     {
                         "binding": "DB",
@@ -152,6 +172,19 @@ def make_valid_deploy_yml() -> str:
         "          persist-credentials: false\n"
         "      - run: gh api \"repos/${GITHUB_REPOSITORY}/git/ref/heads/main\" --jq '.object.sha'\n"
     )
+
+
+def make_valid_local_wrangler() -> dict[str, Any]:
+    """Return a deployable wrangler.local.jsonc fixture with Access enforced on prod and staging."""
+    cfg = make_valid_wrangler()
+    cfg["preview_urls"] = False
+    cfg["d1_databases"][0]["database_id"] = PROD_UUID
+    cfg["env"]["staging"]["d1_databases"][0]["database_id"] = STAGING_UUID
+    for section in (cfg, cfg["env"]["staging"]):
+        section["vars"]["CF_ACCESS_ENABLED"] = "true"
+        section["vars"]["CF_ACCESS_AUD"] = "aud-123"
+        section["vars"]["CF_ACCESS_TEAM_DOMAIN"] = "team.cloudflareaccess.com"
+    return cfg
 
 
 def init_git_repo(root: Path) -> None:

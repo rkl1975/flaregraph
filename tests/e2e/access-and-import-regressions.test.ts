@@ -158,10 +158,23 @@ describe("src/routes + src/services: group isolation, admin import & key-scoping
       expect([403, 409]).toContain(hijackRes.res.status);
     }
 
+    // SEC-014: an unauthorized-group UUID is indistinguishable from a missing one.
     const leakCheck = await req(h, `/v1/episodes/${secretEpUuid}/entities`, {
       token: writerPub.rawKey,
     });
-    expect(leakCheck.res.status).toBe(403);
+    const missingCheck = await req(
+      h,
+      "/v1/episodes/11111111-1111-4111-8111-00000000ffff/entities",
+      {
+        token: writerPub.rawKey,
+      },
+    );
+    expect(leakCheck.res.status).toBe(404);
+    expect(missingCheck.res.status).toBe(404);
+    expect(JSON.stringify(leakCheck.data)).not.toContain("secret");
+    expect((leakCheck.data as { error?: string }).error).toBe(
+      (missingCheck.data as { error?: string }).error,
+    );
 
     const dbRow = await baseEnv.DB.prepare(
       "SELECT group_id, content FROM episodes WHERE tenant_id = ? AND uuid = ?",
@@ -218,7 +231,9 @@ describe("src/routes + src/services: group isolation, admin import & key-scoping
         ],
       },
     });
-    expect(moveRes.res.status).toBe(403);
+    // Unreadable existing group looks missing in lookup; upsert fails with generic group conflict.
+    expect(moveRes.res.status).toBe(409);
+    expect(moveRes.data.error).toBe("group_conflict");
 
     const linkRes = await req(h, "/v1/admin/import", {
       method: "POST",
@@ -233,7 +248,9 @@ describe("src/routes + src/services: group isolation, admin import & key-scoping
         ],
       },
     });
-    expect(linkRes.res.status).toBe(403);
+    // Unreadable entity reference looks missing, matching nonexistent-reference response.
+    expect(linkRes.res.status).toBe(400);
+    expect(linkRes.data.error).toBe("invalid_reference");
 
     const entRow = await baseEnv.DB.prepare(
       "SELECT group_id FROM entities WHERE tenant_id = ? AND uuid = ?",
@@ -802,5 +819,280 @@ describe("src/routes + src/services: group isolation, admin import & key-scoping
     });
     expect(secondHashRes.res.status).toBe(200);
     expect(secondHashRes.data.embedded_count).toBe(1);
+  });
+
+  it("returns identical responses for missing and unauthorized-group UUIDs across lookups (SEC-014)", async () => {
+    const { mint } = await setupTenant(h);
+    const adminAll = await mint(["read", "write", "admin"], null);
+    const pubKey = await mint(["read", "write"], ["public"]);
+    const secretEp = "44444444-4444-4444-8444-000000000001";
+    const secretEntA = "44444444-4444-4444-8444-000000000002";
+    const secretEntB = "44444444-4444-4444-8444-000000000003";
+    const secretEdge = "44444444-4444-4444-8444-000000000004";
+    const missing = "44444444-4444-4444-8444-00000000ffff";
+
+    const seed = await req(h, "/v1/admin/import", {
+      method: "POST",
+      token: adminAll.rawKey,
+      body: {
+        episodes: [
+          {
+            uuid: secretEp,
+            group_id: "secret",
+            name: "Secret",
+            content: "Secret body",
+            reference_time: DEFAULT_TEST_NOW_ISO,
+          },
+        ],
+        entities: [
+          { uuid: secretEntA, group_id: "secret", name: "SecretA" },
+          { uuid: secretEntB, group_id: "secret", name: "SecretB" },
+        ],
+        edges: [
+          {
+            uuid: secretEdge,
+            group_id: "secret",
+            source_node_uuid: secretEntA,
+            target_node_uuid: secretEntB,
+            name: "LINKS",
+            fact: "SecretA links SecretB",
+            episodes: [secretEp],
+          },
+        ],
+      },
+    });
+    expect(seed.res.status).toBe(200);
+
+    const compare = async (
+      hitPath: string,
+      missPath: string,
+      options: { method?: string; body?: unknown } = {},
+    ) => {
+      const hit = await req(h, hitPath, { ...options, token: pubKey.rawKey });
+      const miss = await req(h, missPath, { ...options, token: pubKey.rawKey });
+      expect(hit.res.status, hitPath).toBe(miss.res.status);
+      expect(hit.data.error, hitPath).toBe(miss.data.error);
+      expect(JSON.stringify(hit.data)).not.toMatch(/secret/i);
+      return hit;
+    };
+
+    expect(
+      (await compare(`/v1/episodes/${secretEp}/entities`, `/v1/episodes/${missing}/entities`)).res
+        .status,
+    ).toBe(404);
+    expect((await compare(`/v1/edges/${secretEdge}`, `/v1/edges/${missing}`)).res.status).toBe(404);
+    expect(
+      (
+        await compare(`/v1/edges/${secretEdge}`, `/v1/edges/${missing}`, {
+          method: "DELETE",
+          body: { dry_run: true },
+        })
+      ).res.status,
+    ).toBe(404);
+    expect(
+      (
+        await compare(`/v1/episodes/${secretEp}`, `/v1/episodes/${missing}`, {
+          method: "DELETE",
+          body: { dry_run: true },
+        })
+      ).res.status,
+    ).toBe(404);
+
+    const addHit = await req<{ status?: string }>(h, "/v1/episodes", {
+      method: "POST",
+      token: pubKey.rawKey,
+      body: { uuid: secretEp, group_id: "public", name: "Probe", content: "Probe body" },
+    });
+    const addMiss = await req<{ status?: string }>(h, "/v1/episodes", {
+      method: "POST",
+      token: pubKey.rawKey,
+      body: { uuid: missing, group_id: "public", name: "Probe", content: "Probe body" },
+    });
+    expect(addHit.res.status).toBe(202);
+    expect(addMiss.res.status).toBe(202);
+
+    for (const path of ["/v1/search/facts", "/v1/search/nodes"]) {
+      const searchHit = await req(h, path, {
+        method: "POST",
+        token: pubKey.rawKey,
+        body: { query: "SecretA", center_node_uuid: secretEntA },
+      });
+      const searchMiss = await req(h, path, {
+        method: "POST",
+        token: pubKey.rawKey,
+        body: { query: "SecretA", center_node_uuid: missing },
+      });
+      expect(searchHit.res.status, path).toBe(200);
+      expect(searchHit.data).toEqual(searchMiss.data);
+    }
+
+    const row = await baseEnv.DB.prepare(
+      "SELECT group_id, content FROM episodes WHERE tenant_id = ? AND uuid = ?",
+    )
+      .bind("probe-tenant", secretEp)
+      .first<{ group_id: string; content: string }>();
+    expect(row).toEqual({ group_id: "secret", content: "Secret body" });
+  });
+
+  it("filters stale cross-group episode_entities links in GET /v1/episodes/:uuid/entities (SEC-021)", async () => {
+    const { tenantId, mint } = await setupTenant(h);
+    const adminAll = await mint(["read", "write", "admin"], null);
+    const pubEp = "55555555-5555-4555-8555-000000000001";
+    const pubEnt = "55555555-5555-4555-8555-000000000002";
+    const secretEnt = "55555555-5555-4555-8555-000000000003";
+    const seed = await req(h, "/v1/admin/import", {
+      method: "POST",
+      token: adminAll.rawKey,
+      body: {
+        episodes: [
+          {
+            uuid: pubEp,
+            group_id: "public",
+            name: "Public",
+            content: "Public body",
+            reference_time: DEFAULT_TEST_NOW_ISO,
+          },
+        ],
+        entities: [
+          { uuid: pubEnt, group_id: "public", name: "PublicEntity" },
+          { uuid: secretEnt, group_id: "secret", name: "SecretEntity" },
+        ],
+        episode_entities: [{ group_id: "public", episode_uuid: pubEp, entity_uuid: pubEnt }],
+      },
+    });
+    expect(seed.res.status).toBe(200);
+
+    // Out-of-band stale rows: one labelled with the episode group, one with the entity group.
+    await baseEnv.DB.prepare(
+      "INSERT INTO episode_entities (tenant_id, group_id, episode_uuid, entity_uuid, created_at) VALUES (?, 'public', ?, ?, ?)",
+    )
+      .bind(tenantId, pubEp, secretEnt, DEFAULT_TEST_NOW_ISO)
+      .run();
+
+    const res = await req<{ entities: Array<{ uuid: string }>; count: number }>(
+      h,
+      `/v1/episodes/${pubEp}/entities`,
+      { token: adminAll.rawKey },
+    );
+    expect(res.res.status).toBe(200);
+    expect(res.data.entities.map((e) => e.uuid)).toEqual([pubEnt]);
+    expect(res.data.count).toBe(1);
+  });
+
+  it("validates admin import edge episode references, field bounds, and strict group registry (SEC-007)", async () => {
+    const { mint } = await setupTenant(h);
+    const adminAll = await mint(["read", "write", "admin"], null);
+    const adminPub = await mint(["read", "write", "admin"], ["public"]);
+    const pubEp = "66666666-6666-4666-8666-000000000001";
+    const secretEp = "66666666-6666-4666-8666-000000000002";
+    const entA = "66666666-6666-4666-8666-000000000003";
+    const entB = "66666666-6666-4666-8666-000000000004";
+    const missingEp = "66666666-6666-4666-8666-00000000ffff";
+    const episode = (uuid: string, groupId: string) => ({
+      uuid,
+      group_id: groupId,
+      name: `Episode ${groupId}`,
+      content: `Body ${groupId}`,
+      reference_time: DEFAULT_TEST_NOW_ISO,
+    });
+
+    const seed = await req(h, "/v1/admin/import", {
+      method: "POST",
+      token: adminAll.rawKey,
+      body: {
+        episodes: [episode(pubEp, "public"), episode(secretEp, "secret")],
+        entities: [
+          { uuid: entA, group_id: "public", name: "EntityA" },
+          { uuid: entB, group_id: "public", name: "EntityB" },
+        ],
+      },
+    });
+    expect(seed.res.status).toBe(200);
+
+    const importEdge = (token: string, episodes: string[]) =>
+      req(h, "/v1/admin/import", {
+        method: "POST",
+        token,
+        body: {
+          edges: [
+            {
+              uuid: "66666666-6666-4666-8666-0000000000e1",
+              group_id: "public",
+              source_node_uuid: entA,
+              target_node_uuid: entB,
+              name: "LINKS",
+              fact: "EntityA links EntityB",
+              episodes,
+            },
+          ],
+        },
+      });
+
+    for (const token of [adminAll.rawKey, adminPub.rawKey]) {
+      const missingRes = await importEdge(token, [pubEp, missingEp]);
+      const crossGroupRes = await importEdge(token, [pubEp, secretEp]);
+      expect(missingRes.res.status).toBe(400);
+      expect(missingRes.data.error).toBe("invalid_reference");
+      expect(crossGroupRes.res.status).toBe(missingRes.res.status);
+      expect(crossGroupRes.data).toEqual(missingRes.data);
+    }
+    expect((await importEdge(adminPub.rawKey, [pubEp])).res.status).toBe(200);
+
+    const tooManyRefs = await importEdge(
+      adminAll.rawKey,
+      Array.from({ length: 201 }, (_, i) => `ref-${i}`),
+    );
+    expect(tooManyRefs.res.status).toBe(400);
+
+    for (const override of [
+      { source: "html" },
+      { content: "c".repeat(32_769) },
+      { name: "n".repeat(513) },
+      { saga_previous_episode_uuid: "p".repeat(129) },
+    ]) {
+      const bad = await req(h, "/v1/admin/import", {
+        method: "POST",
+        token: adminAll.rawKey,
+        body: {
+          episodes: [{ ...episode("66666666-6666-4666-8666-0000000000b1", "public"), ...override }],
+        },
+      });
+      expect(bad.res.status, JSON.stringify(override).slice(0, 60)).toBe(400);
+      expect(bad.data.error).toBe("validation_error");
+    }
+
+    const register = await req(h, "/v1/groups", {
+      method: "POST",
+      token: adminAll.rawKey,
+      body: { group_id: "public" },
+    });
+    expect(register.res.status).toBeLessThan(300);
+
+    const unregistered = await req(h, "/v1/admin/import", {
+      method: "POST",
+      token: adminAll.rawKey,
+      body: { episodes: [episode("66666666-6666-4666-8666-0000000000c1", "unregistered")] },
+    });
+    expect(unregistered.res.status).toBe(400);
+    expect(unregistered.data.error).toBe("unknown_group");
+
+    const registered = await req(h, "/v1/admin/import", {
+      method: "POST",
+      token: adminAll.rawKey,
+      body: { episodes: [episode("66666666-6666-4666-8666-0000000000c2", "public")] },
+    });
+    expect(registered.res.status).toBe(200);
+  });
+
+  it("rejects over-limit saga_name on POST /v1/sagas/:name/summarize (SEC-012)", async () => {
+    const { mint } = await setupTenant(h);
+    const writer = await mint(["read", "write"], null);
+    const res = await req(h, `/v1/sagas/${"s".repeat(513)}/summarize`, {
+      method: "POST",
+      token: writer.rawKey,
+      body: {},
+    });
+    expect(res.res.status).toBe(400);
+    expect(JSON.stringify(res.data)).not.toContain("s".repeat(513));
   });
 });

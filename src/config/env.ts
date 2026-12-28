@@ -8,6 +8,9 @@ export const DEFAULT_VECTOR_CAPACITY_WARNING_THRESHOLD = Math.ceil(
   DEFAULT_VECTOR_CAPACITY_LIMIT * VECTOR_CAPACITY_WARNING_RATIO,
 );
 
+export const DEFAULT_TENANT_DAILY_AI_CALL_LIMIT = 5_000;
+export const DEFAULT_TENANT_DAILY_WORKFLOW_LIMIT = 2_000;
+
 export interface ParseEnvIntOptions {
   defaultValue: number;
   min?: number;
@@ -22,6 +25,11 @@ export interface ScheduledCommunitiesConfig {
 export interface VectorCapacityConfig {
   limit: number;
   warningThreshold: number;
+}
+
+export interface TenantBudgetConfig {
+  dailyAiCallLimit: number;
+  dailyWorkflowLimit: number;
 }
 
 export function isFeatureFlagEnabled(raw: string | undefined): boolean {
@@ -83,5 +91,20 @@ export function readVectorCapacityConfig(
   return {
     limit,
     warningThreshold: Math.ceil(limit * VECTOR_CAPACITY_WARNING_RATIO),
+  };
+}
+
+export function readTenantBudgetConfig(
+  env: Partial<Pick<AppEnv, "TENANT_DAILY_AI_CALL_LIMIT" | "TENANT_DAILY_WORKFLOW_LIMIT">>,
+): TenantBudgetConfig {
+  return {
+    dailyAiCallLimit: parseEnvInt(env.TENANT_DAILY_AI_CALL_LIMIT, {
+      defaultValue: DEFAULT_TENANT_DAILY_AI_CALL_LIMIT,
+      min: 0,
+    }),
+    dailyWorkflowLimit: parseEnvInt(env.TENANT_DAILY_WORKFLOW_LIMIT, {
+      defaultValue: DEFAULT_TENANT_DAILY_WORKFLOW_LIMIT,
+      min: 0,
+    }),
   };
 }

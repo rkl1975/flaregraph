@@ -505,7 +505,7 @@ describe("src/auth + src/middleware/auth: security matrix (cross-tenant isolatio
         ).status,
       ).toBe(403);
 
-      // allowed_group_ids: ["g1"] allows g1, denies g2 (including UUID-only lookup on g2)
+      // allowed_group_ids: ["g1"] allows g1, denies g2 (UUID-only lookup on g2 looks missing)
       const g1List = await request("/v1/episodes", {
         headers: { Authorization: `Bearer ${g1OnlyKey.rawKey}` },
       });
@@ -534,20 +534,36 @@ describe("src/auth + src/middleware/auth: security matrix (cross-tenant isolatio
           })
         ).status,
       ).toBe(200);
+      // SEC-014: an unauthorized-group UUID returns the same 404 as a missing UUID
       expect(
         (
           await request("/v1/episodes/ep-g2", {
             headers: { Authorization: `Bearer ${g1OnlyKey.rawKey}` },
           })
         ).status,
-      ).toBe(403);
+      ).toBe(404);
+      expect(
+        (
+          await request("/v1/episodes/ep-missing", {
+            headers: { Authorization: `Bearer ${g1OnlyKey.rawKey}` },
+          })
+        ).status,
+      ).toBe(404);
+      // SEC-014: an unauthorized-group UUID returns the same 404 as a missing UUID
       expect(
         (
           await request("/v1/edges/edge-g2", {
             headers: { Authorization: `Bearer ${g1OnlyKey.rawKey}` },
           })
         ).status,
-      ).toBe(403);
+      ).toBe(404);
+      expect(
+        (
+          await request("/v1/edges/edge-missing", {
+            headers: { Authorization: `Bearer ${g1OnlyKey.rawKey}` },
+          })
+        ).status,
+      ).toBe(404);
       expect(
         (
           await request("/v1/episodes", {

@@ -1,49 +1,38 @@
 import { createRedactRegExp, redactPemBlocks, SECRET_REDACT_RULES } from "../lib/secret-patterns";
 
-const QUERY_KEY_PATTERN = /([?&](?:key|api_key|apikey|access_token|refresh_token)=)[^&\s"'#]+/gi;
-const URL_USERINFO_PATTERN = /(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi;
+// Query-string and fragment parameters (`?k=v`, `&k=v`, `#k=v`); names are filtered by isSensitiveUrlParam.
+const URL_PARAM_PATTERN = /([?&#])([A-Za-z][A-Za-z0-9_.-]{0,63})=([^&\s"'#]+)/g;
+// Userinfo in any-scheme (`postgres://u:p@h`, `redis://:p@h`) and protocol-relative (`//u:p@h`) URLs.
+// Greedy up to the last `@` before the path/query/fragment so unencoded `@` in passwords is covered.
+const URL_USERINFO_PATTERN = /(\/\/)[^/?#\s"'<>[\]{}]*@/g;
 const BARE_BASIC_AUTH_PATTERN =
   /(^|[\s,;({"'[])Basic[ \t]+(?=[A-Za-z0-9+/=]*[0-9+/=])[A-Za-z0-9+/=]{8,}(?![A-Za-z0-9+/=])/g;
 
+// Regex fragments (case-insensitive); `[_-]?` accepts snake_case, kebab-case, and camelCase spellings.
 const NAMED_SECRET_NAMES = [
-  "authorization",
-  "proxy-authorization",
-  "cf-access-client-secret",
-  "cf_access_client_secret",
-  "cf-access-jwt-assertion",
-  "set-cookie",
-  "cookie",
-  "x-api-key",
-  "x-auth-token",
-  "x-confirm-token",
-  "x-goog-api-key",
-  "confirm_token_secret",
-  "confirm_token",
-  "confirmToken",
-  "access_token",
-  "accessToken",
-  "refresh_token",
-  "refreshToken",
-  "client_secret",
-  "clientSecret",
-  "private_key",
-  "privateKey",
-  "tokens",
-  "token",
+  "(?:proxy[_-]?)?authorization",
+  "cf[_-]?access[_-]?client[_-]?secret",
+  "cf[_-]?access[_-]?jwt[_-]?assertion",
+  "(?:set[_-]?)?cookie",
+  "x[_-]?(?:goog[_-]?)?api[_-]?key",
+  "x[_-]?auth[_-]?token",
+  "(?:x[_-]?)?confirm[_-]?token(?:[_-]?secret)?",
+  "access[_-]?token",
+  "refresh[_-]?token",
+  "client[_-]?secret",
+  "private[_-]?key",
+  "secret[_-]?key",
+  "aws[_-]?secret[_-]?access[_-]?key",
+  "api[_-]?key(?:[_-]?pepper)?",
+  "tokens?",
   "secret",
-  "gemini_api_key",
-  "openai_compat_api_key",
-  "openai_api_key",
-  "aws_secret_access_key",
-  "api_key_pepper",
-  "api_key",
-  "apiKey",
-  "apikey",
-  "bootstrap_admin_token",
-  "typesafe_api_key",
+  "credentials?",
+  "auth",
   "pepper",
   "password",
-  "key_hash",
+  "passwd",
+  "pwd",
+  "key[_-]?hash",
 ].join("|");
 
 const NORMALIZED_SECRET_EXACT = new Set([
@@ -67,10 +56,16 @@ const NORMALIZED_SECRET_EXACT = new Set([
   "token",
   "secret",
   "awssecretaccesskey",
+  "secretkey",
   "apikeypepper",
   "apikey",
   "pepper",
   "password",
+  "passwd",
+  "pwd",
+  "auth",
+  "credential",
+  "credentials",
   "keyhash",
 ]);
 
@@ -87,7 +82,19 @@ const NON_SECRET_NORMALIZED_KEYS = new Set([
   "maxoutputtokens",
 ]);
 
-const SENSITIVE_KEY_SUFFIXES = ["password", "secret", "apikey", "privatekey", "token", "pepper"];
+const SENSITIVE_KEY_SUFFIXES = [
+  "password",
+  "passwd",
+  "pwd",
+  "secret",
+  "secretkey",
+  "apikey",
+  "privatekey",
+  "token",
+  "pepper",
+  "credential",
+  "credentials",
+];
 
 // Matches delimited and camelCase-prefixed identifiers such as DB_PASSWORD, CLOUDFLARE_API_TOKEN, dbPassword, oauthClientSecret.
 const KEY_PATTERN = `(?:[A-Za-z][A-Za-z0-9_-]{0,48})?(?:${NAMED_SECRET_NAMES})`;
@@ -103,15 +110,18 @@ const UNQUOTED_KEY_QUOTED_VALUE_PATTERN = new RegExp(
 );
 
 const BALANCED_CONTAINER_KEY_PATTERN = new RegExp(
-  `(["']?)(${KEY_PATTERN})\\1([ \\t]*[=:][ \\t]*)([\\[{])`,
+  `(["']?)(${KEY_PATTERN})\\1(\\s*[=:]\\s*)([\\[{])`,
   "gi",
 );
 
 const AUTHORIZATION_HEADER_PATTERN =
   /(^|[\s,&?;({"'[])(authorization|proxy-authorization)([ \t]*[=:][ \t]*)[^\r\n;&}]+/gi;
 
+// Unquoted value: space-separated words up to a delimiter, line end, or the next `name=`/`name:` pair.
+const UNQUOTED_VALUE = `[^\\s"',;\\r\\n&\\]}]+(?:[ \\t]+(?![A-Za-z0-9_.-]+[ \\t]*[=:])[^\\s"',;\\r\\n&\\]}]+)*`;
+
 const HEADER_OR_PARAM_SECRET_PATTERN = new RegExp(
-  `(^|[\\s,&?;({"'\\[])(${KEY_PATTERN})([ \\t]*[=:][ \\t]*)(?:\\[REDACTED\\]|Bearer\\s+(?:\\[REDACTED\\]|[A-Za-z0-9._~+/=:-]+)|Basic\\s+(?:\\[REDACTED\\]|[A-Za-z0-9+/=]+)|[^\\s"',;\\r\\n&\\]}]+(?:;\\s*[^=\\s"',;\\r\\n\\]}]+=[^\\s"',;\\r\\n;\\]}]+)*)`,
+  `(^|[\\s,&?;({"'\\[])(${KEY_PATTERN})([ \\t]*[=:][ \\t]*)(?:\\[REDACTED\\]|Bearer\\s+(?:\\[REDACTED\\]|[A-Za-z0-9._~+/=:-]+)|Basic\\s+(?:\\[REDACTED\\]|[A-Za-z0-9+/=]+)|${UNQUOTED_VALUE}(?:;\\s*[^=\\s"',;\\r\\n\\]}]+=[^\\s"',;\\r\\n;\\]}]+)*)`,
   "gi",
 );
 
@@ -129,6 +139,10 @@ function isSensitiveObjectKey(key: string): boolean {
     return true;
   }
   return SENSITIVE_KEY_SUFFIXES.some((suffix) => normalized.endsWith(suffix));
+}
+
+function isSensitiveUrlParam(name: string): boolean {
+  return name.toLowerCase() === "key" || isSensitiveObjectKey(name);
 }
 
 /**
@@ -344,6 +358,41 @@ function redactNestedJsonEscapedPairs(input: string): string {
   return result;
 }
 
+/**
+ * Redacts unquoted `name=value` / `name: value` pairs whose name is sensitive.
+ * A non-sensitive match (e.g. `max_tokens: token=x`) resumes scanning right
+ * after its name so a secret pair swallowed as its value is still redacted.
+ */
+const ALREADY_REDACTED_VALUE = /^(?:(?:Bearer|Basic)\s+)?\[REDACTED\]$/i;
+
+function redactHeaderOrParamPairs(input: string): string {
+  HEADER_OR_PARAM_SECRET_PATTERN.lastIndex = 0;
+  let result = "";
+  let cursor = 0;
+  for (
+    let match = HEADER_OR_PARAM_SECRET_PATTERN.exec(input);
+    match !== null;
+    match = HEADER_OR_PARAM_SECRET_PATTERN.exec(input)
+  ) {
+    const prefix = match[1] ?? "";
+    const name = match[2] ?? "";
+    const sep = match[3] ?? "";
+    const nameEnd = match.index + prefix.length + name.length;
+    if (!isSensitiveObjectKey(name)) {
+      HEADER_OR_PARAM_SECRET_PATTERN.lastIndex = nameEnd;
+      continue;
+    }
+    const value = match[0].slice(prefix.length + name.length + sep.length);
+    if (ALREADY_REDACTED_VALUE.test(value)) {
+      continue;
+    }
+    result += `${input.slice(cursor, nameEnd)}${sep}[REDACTED]`;
+    cursor = match.index + match[0].length;
+    HEADER_OR_PARAM_SECRET_PATTERN.lastIndex = cursor;
+  }
+  return result + input.slice(cursor);
+}
+
 export function redactText(input: string): string {
   let redacted = redactPemBlocks(input);
   for (const rule of SECRET_REDACT_RULES) {
@@ -351,7 +400,7 @@ export function redactText(input: string): string {
   }
   redacted = redactNestedJsonEscapedPairs(redacted);
   redacted = redactBalancedSensitiveValues(redacted);
-  return redacted
+  redacted = redacted
     .replace(
       QUOTED_SECRET_PAIR_PATTERN,
       (_match, keyQuote: string, name: string, sep: string, val: string) => {
@@ -394,15 +443,12 @@ export function redactText(input: string): string {
       const suffix = rest.slice(trimmedEnd.length);
       return `${prefix}${name}${sep}[REDACTED]${suffix}`;
     })
-    .replace(BARE_BASIC_AUTH_PATTERN, "$1Basic [REDACTED]")
-    .replace(HEADER_OR_PARAM_SECRET_PATTERN, (match, _prefix: string, name: string) => {
-      if (!isSensitiveObjectKey(name)) {
-        return match;
-      }
-      return match.replace(/^([\s,&?;({"'[]?[A-Za-z0-9_-]+\s*[=:]\s*).+$/, "$1[REDACTED]");
-    })
+    .replace(BARE_BASIC_AUTH_PATTERN, "$1Basic [REDACTED]");
+  return redactHeaderOrParamPairs(redacted)
     .replace(URL_USERINFO_PATTERN, "$1[REDACTED]@")
-    .replace(QUERY_KEY_PATTERN, "$1[REDACTED]");
+    .replace(URL_PARAM_PATTERN, (match, sep: string, name: string) =>
+      isSensitiveUrlParam(name) ? `${sep}${name}=[REDACTED]` : match,
+    );
 }
 
 function redactValueInternal(value: unknown, seen: WeakSet<object>): unknown {

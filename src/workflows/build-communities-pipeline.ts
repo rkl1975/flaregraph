@@ -3,6 +3,7 @@ import type { ExtractionProvider } from "../ai/extraction";
 import { assertUtf8MaxBytes } from "../auth/scopes";
 import { MAX_IDENTIFIER_BYTES } from "../auth/types";
 import { chunkArray } from "../lib/collections";
+import { ServiceError } from "../services/errors";
 import type { BuildCommunitiesParams, WorkflowStepLike } from "../types/workflows";
 import type { TenantVectorizeClient } from "../vector/client";
 import {
@@ -10,6 +11,9 @@ import {
   executeClusterGraphStep,
   executePruneReplacedCommunitiesStep,
   executeSummarizeCommunityBatchStep,
+  MAX_COMMUNITIES_PER_BUILD,
+  MAX_COMMUNITY_BUILD_ACTIVE_EDGES,
+  MAX_COMMUNITY_BUILD_ENTITIES,
   type PruneReplacedCommunitiesResult,
   type SummarizeCommunityBatchResult,
 } from "./build-communities-steps";
@@ -33,6 +37,29 @@ export interface BuildCommunitiesPipelineDeps {
   now?: () => Date;
 }
 
+export function communityBuildTooLargeError(
+  limit: "entities" | "active_edges" | "communities",
+): ServiceError {
+  const max =
+    limit === "entities"
+      ? MAX_COMMUNITY_BUILD_ENTITIES
+      : limit === "active_edges"
+        ? MAX_COMMUNITY_BUILD_ACTIVE_EDGES
+        : MAX_COMMUNITIES_PER_BUILD;
+  const label =
+    limit === "entities"
+      ? "entities"
+      : limit === "active_edges"
+        ? "active edges"
+        : "existing communities";
+  return new ServiceError(
+    413,
+    "community_build_too_large",
+    `Group exceeds the community build limit of ${max} ${label}`,
+    { limit, max },
+  );
+}
+
 export async function runBuildCommunitiesPipeline(
   deps: BuildCommunitiesPipelineDeps,
   params: BuildCommunitiesParams,
@@ -46,6 +73,11 @@ export async function runBuildCommunitiesPipeline(
     "cluster-graph",
     (): Promise<ClusterGraphResult> => executeClusterGraphStep(deps.db, deps.vectorize, params),
   );
+
+  // Thrown outside step.do so oversized groups fail once instead of retrying (SEC-002).
+  if (clusterResult.limitExceeded !== undefined) {
+    throw communityBuildTooLargeError(clusterResult.limitExceeded);
+  }
 
   if (clusterResult.communityUuids.length === 0) {
     return {

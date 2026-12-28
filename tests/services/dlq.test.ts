@@ -326,7 +326,7 @@ describe("src/services/dlq: replay authorization hardening", () => {
     });
   });
 
-  it("checks assertGroupAllowed on existing episode group before returning 409 episode_group_conflict (SEC-017)", async () => {
+  it("treats an unauthorized-group episode like a missing one and keeps 409 for authorized cross-group conflicts (SEC-014, SEC-017)", async () => {
     const epUuid = "ep-cross-group-leak";
     await baseEnv.DB.prepare(
       `INSERT INTO episodes (
@@ -336,23 +336,26 @@ describe("src/services/dlq: replay authorization hardening", () => {
       .bind(epUuid)
       .run();
 
-    const dlqEntry = await recordIngestionDlq(baseEnv.DB, {
-      tenantId: "t-queue",
-      groupId: "group-a",
-      workflowId: "wf-cross-group",
-      episodeUuid: epUuid,
-      stepName: "persist-episode",
-      error: new Error("Conflict"),
-      payload: {
+    const recordEntry = (workflowId: string, episodeUuid: string) =>
+      recordIngestionDlq(baseEnv.DB, {
         tenantId: "t-queue",
         groupId: "group-a",
-        episodeUuid: epUuid,
-        name: "Replay",
-        source: "text",
-        content: "Body",
-        referenceTime: "2026-01-01T00:00:00.000Z",
-      },
-    });
+        workflowId,
+        episodeUuid,
+        stepName: "persist-episode",
+        error: new Error("Conflict"),
+        payload: {
+          tenantId: "t-queue",
+          groupId: "group-a",
+          episodeUuid,
+          name: "Replay",
+          source: "text",
+          content: "Body",
+          referenceTime: "2026-01-01T00:00:00.000Z",
+        },
+      });
+    const crossGroupEntry = await recordEntry("wf-cross-group", epUuid);
+    const missingEntry = await recordEntry("wf-missing", "ep-does-not-exist");
 
     const restrictedAdmin = await mintTestKey(baseEnv, {
       tenantId: "t-queue",
@@ -369,24 +372,105 @@ describe("src/services/dlq: replay authorization hardening", () => {
       ...baseEnv,
       ADD_EPISODE_WORKFLOW: addEpisode.workflow,
     };
+    const replay = (id: string, token: string) =>
+      restRequest<{ error?: string; status?: string; group_id?: string }>(
+        harness.app,
+        envWithWf,
+        `/v1/admin/dlq/${id}/replay`,
+        { method: "POST", token },
+      );
 
-    const restrictedRes = await restRequest<{ error: string; message: string }>(
-      harness.app,
-      envWithWf,
-      `/v1/admin/dlq/${dlqEntry.id}/replay`,
-      { method: "POST", token: restrictedAdmin.rawKey },
-    );
-    expect(restrictedRes.res.status).toBe(403);
-    expect(restrictedRes.data.error).toBe("group_forbidden");
-    expect(JSON.stringify(restrictedRes.data)).not.toContain("secret-group-b");
-
-    const unrestrictedRes = await restRequest<{ error: string }>(
-      harness.app,
-      envWithWf,
-      `/v1/admin/dlq/${dlqEntry.id}/replay`,
-      { method: "POST", token: unrestrictedAdmin.rawKey },
-    );
+    const unrestrictedRes = await replay(crossGroupEntry.id, unrestrictedAdmin.rawKey);
     expect(unrestrictedRes.res.status).toBe(409);
     expect(unrestrictedRes.data.error).toBe("episode_group_conflict");
+
+    const restrictedRes = await replay(crossGroupEntry.id, restrictedAdmin.rawKey);
+    const missingRes = await replay(missingEntry.id, restrictedAdmin.rawKey);
+    expect(restrictedRes.res.status).toBe(missingRes.res.status);
+    expect(restrictedRes.res.status).toBe(202);
+    expect(Object.keys(restrictedRes.data).sort()).toEqual(Object.keys(missingRes.data).sort());
+    expect(restrictedRes.data.group_id).toBe("group-a");
+    expect(JSON.stringify(restrictedRes.data)).not.toContain("secret-group-b");
+    expect(addEpisode.calls.map((call) => call.params?.groupId)).toEqual(["group-a", "group-a"]);
+  });
+
+  it("rejects reconstructed replay payloads that fail episode schema rules before claiming (SEC-011)", async () => {
+    const adminKey = await mintTestKey(baseEnv, {
+      tenantId: "t-queue",
+      scopes: ["admin"],
+      allowedGroupIds: null,
+    });
+    const addEpisode = createStubAddEpisodeWorkflow();
+    const envWithWf = { ...baseEnv, ADD_EPISODE_WORKFLOW: addEpisode.workflow };
+    const validPayload = {
+      tenantId: "t-queue",
+      groupId: "personal",
+      name: "Replay",
+      source: "text",
+      content: "Body",
+      referenceTime: "2026-01-01T00:00:00.000Z",
+    };
+    const invalidPayloads: Array<Record<string, unknown>> = [
+      { source: "html" },
+      { referenceTime: "not-a-timestamp" },
+      { referenceTime: "2999-01-01T00:00:00.000Z" },
+      { name: "n".repeat(513) },
+      { content: "c".repeat(32_769) },
+      { sourceDescription: "d".repeat(513) },
+      { saga: "s".repeat(513) },
+      { agentId: "a".repeat(129) },
+      { sagaPreviousEpisodeUuid: "p".repeat(129) },
+      { createdByKeyId: "k".repeat(129) },
+      { source: "json", content: "{not json" },
+    ];
+
+    for (const [index, override] of invalidPayloads.entries()) {
+      const episodeUuid = `ep-invalid-${index}`;
+      const entry = await recordIngestionDlq(baseEnv.DB, {
+        tenantId: "t-queue",
+        groupId: "personal",
+        workflowId: `wf-invalid-${index}`,
+        episodeUuid,
+        stepName: "persist-episode",
+        error: new Error("failure"),
+        payload: { ...validPayload, episodeUuid, ...override },
+      });
+      const { res, data } = await restRequest<{ error: string; message: string }>(
+        harness.app,
+        envWithWf,
+        `/v1/admin/dlq/${entry.id}/replay`,
+        { method: "POST", token: adminKey.rawKey },
+      );
+      expect(res.status, JSON.stringify(override).slice(0, 80)).toBe(409);
+      expect(data.error).toBe("dlq_payload_invalid");
+      expect(data.message.length).toBeLessThan(200);
+
+      const row = await baseEnv.DB.prepare(
+        "SELECT replayed_at FROM ingestion_dlq WHERE tenant_id = ? AND id = ?",
+      )
+        .bind("t-queue", entry.id)
+        .first<{ replayed_at: number | null }>();
+      expect(row?.replayed_at).toBeNull();
+    }
+    expect(addEpisode.calls).toHaveLength(0);
+
+    const validEntry = await recordIngestionDlq(baseEnv.DB, {
+      tenantId: "t-queue",
+      groupId: "personal",
+      workflowId: "wf-valid",
+      episodeUuid: "ep-valid",
+      stepName: "persist-episode",
+      error: new Error("failure"),
+      payload: { ...validPayload, episodeUuid: "ep-valid", referenceTime: "2026-01-01T00:00:00Z" },
+    });
+    const okRes = await restRequest(
+      harness.app,
+      envWithWf,
+      `/v1/admin/dlq/${validEntry.id}/replay`,
+      { method: "POST", token: adminKey.rawKey },
+    );
+    expect(okRes.res.status).toBe(202);
+    expect(addEpisode.calls).toHaveLength(1);
+    expect(addEpisode.calls[0]?.params?.referenceTime).toBe("2026-01-01T00:00:00.000Z");
   });
 });

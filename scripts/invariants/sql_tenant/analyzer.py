@@ -26,6 +26,7 @@ TENANT_OWNED_TABLES = frozenset(
         "api_keys",
         "confirm_tokens",
         "ingestion_dlq",
+        "tenant_usage_counters",
     }
 )
 FTS_TABLES = frozenset({"entities_fts", "edges_fts", "episodes_fts"})

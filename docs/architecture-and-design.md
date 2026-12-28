@@ -64,7 +64,7 @@ Live Cloudflare Workers Observability telemetry shows warm REST calls averaging 
 | :--- | :--- | :--- | :--- |
 | **API & MCP Runtime** | Workers (`src/index.ts`, Hono) | 10M req/mo, 30M CPU-ms/mo, up to 30s CPU/req | Measured ~9.5 ms avg CPU on `fetch`, ~26 ms avg CPU on `AddEpisodeWorkflow` |
 | **Graph & Search DB** | D1 (`DB`, `migrations/`) | 25B row reads/mo, 50M row writes/mo, 5 GB storage | Authoritative bi-temporal SQLite + FTS5 + iterative BFS store |
-| **Semantic Vectors** | Vectorize (`VECTORIZE`, 768-dim cosine) | 50M queried + 10M stored dimensions/mo | `/v1/status` emits `vector_capacity_warning` at 80% of `VECTOR_CAPACITY_LIMIT` (default `20,000,000` vectors for Workers Paid, warning at `16,000,000`) |
+| **Semantic Vectors** | Vectorize (`VECTORIZE`, 768-dim cosine) | 50M queried + 10M stored dimensions/mo | `/v1/status` emits `vector_capacity_warning` (bootstrap only) at 80% of `VECTOR_CAPACITY_LIMIT` (default `20,000,000` vectors for Workers Paid, warning at `16,000,000`) |
 | **Durable Ingestion** | Queues (`INGEST_QUEUE` + DLQ) + Workflows | 1M queue ops/mo; Workflows: 500,000 steps/mo + 1 GB-month | Buffers 250+ message bursts, exponential backoff retries, D1 `ingestion_dlq` |
 | **AI & Embeddings** | Gemini (`gemini-3.5-flash-lite`, `gemini-embedding-001`, `gemini-decision-2`) + Workers AI (`AI`) | 10,000 Neurons/day free on Workers AI; Gemini billed via Google API | Set all `DEFAULT_*_PROVIDER` vars to `"workers-ai"` for 100% Cloudflare-hosted inference |
 
@@ -79,6 +79,7 @@ All graph state lives in Cloudflare D1 with forward-only SQL migrations in `migr
 3. **`0003_agent_attribution.sql`**: Multi-agent audit columns (`api_keys.label`, `episodes.created_by_key_id`, `episodes.agent_id`).
 4. **`0004_query_indexes.sql`**: Composite query and partial indexes for hot `episodes`, `ingestion_dlq`, `communities`, and `episode_entities` access patterns, dropping redundant single-prefix indexes.
 5. **`0005_api_key_lineage.sql`**: Adds `api_keys.created_by_key_id` and `idx_api_keys_tenant_creator(tenant_id, created_by_key_id)` for API key minting lineage and revocation impact visibility.
+6. **`0006_usage_rate_limits.sql`**: Per-tenant `tenant_usage_counters` (`tenant_id`, `metric`, `window_start`, `used`, `updated_at`) backing atomic daily AI-call and workflow budgets.
 
 ### Bi-Temporal Semantics
 Every fact edge tracks two independent timelines:
@@ -89,7 +90,7 @@ Out-of-order historical episodes are inserted safely: if an incoming fact has an
 
 ### Multi-Tenant & Group Isolation
 - Every D1 table and query is strictly scoped by `tenant_id` (derived from the authenticated API key) and `group_id` (canonical lowercase slug `^[a-z0-9_][a-z0-9._-]{0,63}$`).
-- Vectorize IDs use a fixed 51-byte deterministic format for canonical lowercase hyphenated UUIDs (`<sha256_16hex(tenant_id)>:<kind>:<uuid_32hex>`) and a disjoint 52-byte hashed namespace (`<sha256_16hex(tenant_id)>:<kind>:h<sha256_32hex(uuid)>`) for non-canonical record UUID strings, with string metadata indexes on `tenant_id`, `group_id`, and `kind`. Separating the namespaces ensures non-canonical IDs can never collide with canonical UUIDs.
+- Vectorize IDs use a fixed 51-byte deterministic format for canonical lowercase hyphenated UUIDs (`<sha256_16hex(tenant_id)>:<kind>:<uuid_32hex>`) and a disjoint 52-byte hashed namespace (`<sha256_16hex(tenant_id)>:<kind>:h<sha256_32hex(uuid)>`) for non-canonical record UUID strings, with string metadata indexes on `tenant_id`, `group_id`, and `kind`. Separating the namespaces ensures non-canonical IDs can never collide with canonical UUIDs. Legacy pre-`h`-prefix hashed and compact IDs remain resolvable and are cleaned up with tenant/group ownership checks during upsert and delete (SEC-018).
 - Once a tenant registers at least one group via `register_group` or `POST /v1/groups` (inserting the first group row requires `admin` scope or an unrestricted key), writes to unregistered `group_id`s fail fast with `400 unknown_group` and return the valid registered list so agents can self-correct.
 
 ---
@@ -148,11 +149,12 @@ Output token caps are enforced by default (`4096` extraction, `1024` text summar
 ## 7. Security & Multi-Tenancy
 
 - **Layered Authentication (`src/middleware/auth.ts`, `src/auth/cloudflare-access.ts`, `src/auth/keys.ts`, `src/auth/scopes.ts`):**
-  1. Optional **Cloudflare Access** edge gate (`CF_ACCESS_ENABLED: "false"` in tracked `wrangler.jsonc`; set `"true"` in `wrangler.local.jsonc`) verifying RS256 JWTs against team JWKS (`CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`), with `/health` configured as a public bypass app. The flag is parsed case-insensitively with surrounding whitespace ignored, and missing or unrecognized values fail closed with `503`.
-  2. **Scoped API Keys (`fg_<key_id>_<secret>`):** Stored as keyed `HMAC-SHA256` digests using `API_KEY_PEPPER` and verified with `timingSafeEqual`. Keys carry `tenant_id`, `label`, `scopes` (`read`, `write`, `admin`), and optional `allowed_group_ids`.
+  1. Mandatory **Cloudflare Access** edge gate for deployed Workers (`CF_ACCESS_ENABLED: "false"` only in the tracked `wrangler.jsonc` template for offline tests and local dev; `scripts/lint-invariants.py` requires `"true"` plus non-empty `CF_ACCESS_TEAM_DOMAIN` / `CF_ACCESS_AUD`, `workers_dev: false`, and `preview_urls: false` for both production and `env.staging` in `wrangler.local.jsonc`, with no opt-out) verifying RS256 JWTs against team JWKS (`CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`), with `/health` configured as a public bypass app. The flag is parsed case-insensitively with surrounding whitespace ignored, and missing or unrecognized values fail closed with `503`.
+  2. **Scoped API Keys (`fg_<key_id>_<secret>`):** Tokens are routed to API key verification only when they match the full key shape; any other token is checked against `BOOTSTRAP_ADMIN_TOKEN`, and a key-shaped `BOOTSTRAP_ADMIN_TOKEN` fails closed with `503 server_misconfigured`. Stored as keyed `HMAC-SHA256` digests using `API_KEY_PEPPER` and verified with `timingSafeEqual`. Keys carry `tenant_id`, `label`, `scopes` (`read`, `write`, `admin`), and optional `allowed_group_ids`.
   3. **Bootstrap Admin Credential:** `BOOTSTRAP_ADMIN_TOKEN` is a full platform admin credential accepted on tenant creation (`POST /v1/admin/tenants`) and tenant-scoped endpoints (with explicit `tenant_id`). Day-to-day clients and CI probes should always use scoped `fg_` API keys instead.
-- **Two-Phase Destructive Guardrails (`src/security/confirm-token.ts`):** `delete_episode`, `delete_entity_edge`, `build_communities`, `clear_graph`, `POST /v1/admin/keys/:id/revoke`, and `POST /v1/admin/reembed` require an initial `dry_run: true` call that mints a single-use `fgct_...` `confirm_token` (10-minute Unix ms TTL). Execution deletes Vectorize IDs before removing D1 rows so orphaned vectors cannot leak.
-- **SSRF Protection (`src/ai/ssrf.ts`):** Custom `openai-compat` endpoints must match `ALLOWED_AI_HOSTS` and block private/link-local IP ranges.
+- **Two-Phase Destructive Guardrails (`src/security/confirm-token.ts`):** `delete_episode`, `delete_entity_edge`, `build_communities`, `clear_graph`, `POST /v1/admin/keys/:id/revoke`, and `POST /v1/admin/reembed` require an initial `dry_run: true` call that mints a single-use `fgct_...` `confirm_token` (10-minute Unix ms TTL); episode/edge delete tokens also bind `group_id` and record version fields. Execution deletes Vectorize IDs before removing D1 rows so orphaned vectors cannot leak. Community builds cap entities (5000), active edges (10000), existing communities (500), and summarized clusters (500); episode deletes cap impact at 1000 edges / 1000 entities / 100 sagas; `clear_graph` dry runs use counts only and live clears delete in bounded 500-row chunks.
+- **Rate Limits & Tenant Budgets (`src/middleware/rate-limit.ts`, `src/services/usage.ts`):** Workers Rate Limiting bindings throttle `/v1/*` and `/mcp` per client IP before authentication (`ANON_RATE_LIMITER`) and per tenant API key after authentication (`TENANT_RATE_LIMITER`), returning `429 rate_limited` with `Retry-After`. Per-tenant UTC-day budgets (`TENANT_DAILY_AI_CALL_LIMIT`, `TENANT_DAILY_WORKFLOW_LIMIT`) are charged atomically in D1 `tenant_usage_counters` per REST route and per MCP tool call for search, saga summaries, ingestion (batch at maximum fan-out), and admin state changes, returning `429 tenant_budget_exceeded`; client-side 4xx rejections refund their charge and unknown routes are uncharged. Missing limiter bindings fail closed with `503`.
+- **SSRF Protection (`src/ai/ssrf.ts`):** Custom `openai-compat` endpoints must match `ALLOWED_AI_HOSTS`; literal private/reserved IPv4/IPv6 and redirects are blocked, and custom non-built-in hostnames are DNS-resolved before fetch with all private/reserved answers rejected (fail-closed on resolution failure). Workers do not support IP pinning, so custom allowlisted hosts remain trusted infrastructure against DNS rebinding.
 
 ---
 
@@ -166,7 +168,9 @@ Output token caps are enforced by default (`4096` extraction, `1024` text summar
 | `FEATURE_SCHEDULED_COMMUNITIES` | `"false"` | Enables daily Cron (`0 3 * * *`) to run `BuildCommunitiesWorkflow` on stale groups (capped by `SCHEDULED_COMMUNITIES_MAX_GROUPS`, default `5`). |
 | `FEATURE_BULK_REEMBED` | `"false"` | Enables two-phase `POST /v1/admin/reembed` and `ReembedGraphWorkflow` (keyset-paginated `<= 50`/step). |
 | `CF_ACCESS_ENABLED` | `"false"` in tracked `wrangler.jsonc` (set `"true"` in `wrangler.local.jsonc`) | Parsed case-insensitively with surrounding whitespace trimmed (`"true"` / `"false"`); missing or malformed values fail closed with `503 cf_access_misconfigured`. When `"true"`, requires valid Cloudflare Access JWT headers on all non-`/health` routes (requires `workers_dev: false`). |
-| `VECTOR_CAPACITY_LIMIT` | `"20000000"` | Vectorize vector limit used by `/v1/status` and `get_status` to emit `vector_capacity_warning` at 80% (default `16,000,000` for Workers Paid; lower to e.g. `6510` for custom/Free caps). |
+| `TENANT_DAILY_AI_CALL_LIMIT` | `"5000"` | Per-tenant UTC-day budget of AI-backed calls (search, saga summaries, each `POST /mcp`). |
+| `TENANT_DAILY_WORKFLOW_LIMIT` | `"2000"` | Per-tenant UTC-day budget of state-changing calls (ingestion, triplets, admin mutations; `POST /v1/episodes/batch` charges 100). |
+| `VECTOR_CAPACITY_LIMIT` | `"20000000"` | Vectorize vector limit used by `/v1/status` and `get_status` to emit the bootstrap-only `vector_capacity_warning` at 80% (default `16,000,000` for Workers Paid; lower to e.g. `6510` for custom/Free caps). |
 
 ---
 

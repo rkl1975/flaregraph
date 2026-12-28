@@ -106,15 +106,19 @@ async function prepareEpisodeParams(
 
   const contentSha256 = await sha256Hex(content);
   if (parsed.uuid !== undefined) {
+    // Only groups readable by this key are consulted, so an episode UUID in an unauthorized
+    // group looks the same as a missing UUID here; the workflow insert still refuses to
+    // overwrite it with a non-exposing conflict.
+    const readableGroups = resolveReadableGroupIds(auth);
+    const readableGroupsJson = readableGroups === null ? null : JSON.stringify(readableGroups);
     const existingEpisode = await deps.db
       .prepare(
-        "SELECT group_id, content_sha256 FROM episodes WHERE tenant_id = ? AND uuid = ? LIMIT 1",
+        "SELECT group_id, content_sha256 FROM episodes WHERE tenant_id = ? AND uuid = ? AND (? IS NULL OR group_id IN (SELECT value FROM json_each(?))) LIMIT 1",
       )
-      .bind(tenantId, parsed.uuid)
+      .bind(tenantId, parsed.uuid, readableGroupsJson, readableGroupsJson)
       .first<{ group_id: string; content_sha256: string }>();
 
     if (existingEpisode) {
-      assertGroupAllowed(auth, existingEpisode.group_id);
       assertNoEpisodeConflict(
         parsed.uuid,
         existingEpisode.group_id,
@@ -331,11 +335,13 @@ export async function getEpisodeEntitiesService(
          JOIN entities e
            ON e.tenant_id = ee.tenant_id
           AND e.uuid = ee.entity_uuid
+          AND e.group_id = ?
         WHERE ee.tenant_id = ?
           AND ee.episode_uuid = ?
+          AND ee.group_id = ?
         ORDER BY e.name ASC, e.uuid ASC`,
     )
-    .bind(episode.tenant_id, episode.uuid)
+    .bind(episode.group_id, episode.tenant_id, episode.uuid, episode.group_id)
     .all<EntityRecord>();
 
   const entities = res.results ?? [];

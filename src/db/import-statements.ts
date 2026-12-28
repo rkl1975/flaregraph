@@ -77,6 +77,7 @@ export async function fetchExistingGroupsByUuid(
   table: ImportGroupLookupTable,
   tenantId: string,
   uuids: readonly string[],
+  allowedGroupsJson: string | null = null,
 ): Promise<Map<string, string>> {
   const existing = new Map<string, string>();
   if (uuids.length === 0) {
@@ -87,9 +88,11 @@ export async function fetchExistingGroupsByUuid(
     const placeholders = sqlPlaceholders(chunk.length);
     const res = await db
       .prepare(
-        `SELECT uuid, group_id FROM ${table} WHERE tenant_id = ? AND uuid IN (${placeholders})`,
+        `SELECT uuid, group_id FROM ${table}
+          WHERE tenant_id = ? AND uuid IN (${placeholders})
+            AND (? IS NULL OR group_id IN (SELECT value FROM json_each(?)))`,
       )
-      .bind(tenantId, ...chunk)
+      .bind(tenantId, ...chunk, allowedGroupsJson, allowedGroupsJson)
       .all<{ uuid: string; group_id: string }>();
     for (const row of res.results ?? []) {
       existing.set(row.uuid, row.group_id);

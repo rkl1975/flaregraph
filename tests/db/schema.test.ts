@@ -17,6 +17,7 @@ const EXPECTED_TABLES = [
   "sagas",
   "confirm_tokens",
   "ingestion_dlq",
+  "tenant_usage_counters",
   "entities_fts",
   "edges_fts",
 ] as const;
@@ -76,7 +77,7 @@ describe("migrations/0001..0005: D1 schema & FTS5 invariants", () => {
     }
   });
 
-  it("creates all 11 relational tables, 2 FTS5 virtual tables, all indexes, and triggers", async () => {
+  it("creates all 12 relational tables, 2 FTS5 virtual tables, all indexes, and triggers", async () => {
     const tablesResult = await testEnv.DB.prepare(
       "SELECT name, sql FROM sqlite_master WHERE type = 'table'",
     ).all<{ name: string; sql: string | null }>();

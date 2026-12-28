@@ -38,7 +38,7 @@ export const ListCommunitiesSchema = z.object({
 export const SummarizeSagaSchema = z.object({
   tenant_id: TenantIdSchema.optional(),
   group_id: GroupIdSchema.default("main"),
-  saga_name: NonEmptyStringSchema,
+  saga_name: NonEmptyStringSchema.max(512),
 });
 
 export const GetStatusSchema = z.object({

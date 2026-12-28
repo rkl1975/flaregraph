@@ -344,4 +344,107 @@ describe("src/observability: secret redaction & structured logger", () => {
     expect(redactText("max_tokens=4096 tokenizer=o200k")).toBe("max_tokens=4096 tokenizer=o200k");
     expect(redactText("https://example.com/api/v1")).toBe("https://example.com/api/v1");
   });
+
+  it("redacts URL fragments, any-scheme and protocol-relative userinfo, key-name variants, pretty-printed containers, and multi-word values (SEC-006)", () => {
+    const val = "SEC006secretVal";
+    const awsSecret = "a1B2/+=c".repeat(5);
+    const pgpBegin = ["-----BEGIN", "PGP PRIVATE KEY BLOCK-----"].join(" ");
+    const cases: string[] = [
+      // URL fragments and query/fragment parameter variants
+      `https://app.example.com/cb#access_token=${val}&state=ok`,
+      `https://app.example.com/cb#id_token=${val}`,
+      `https://api.example.com/x?api-key=${val}&ok=1`,
+      `https://api.example.com/x?private-key=${val}`,
+      `https://api.example.com/x?client_secret=${val}`,
+      // Userinfo for non-HTTP schemes and protocol-relative URLs
+      `postgres://user:${val}@db.example.com:5432/app`,
+      `redis://:${val}@cache.example.com:6379/0`,
+      `mongodb+srv://admin:${val}@cluster0.example.net/db`,
+      `see //user:${val}@cdn.example.com/path`,
+      `amqp://u:p@ss${val}@mq.example.com/vhost`,
+      // Key-name variants
+      `secretKey=${val}`,
+      `secret_key: ${val}`,
+      `auth=${val}`,
+      `credential=${val}`,
+      `credentials: ${val}`,
+      `passwd=${val}`,
+      `pwd=${val}`,
+      `DB_PWD=${val}`,
+      `api-key=${val}`,
+      `private-key: ${val}`,
+      `awsSecretAccessKey=${val}`,
+      `aws-secret-access-key=${val}`,
+      `awsSecretAccessKey: "${awsSecret}"`,
+      JSON.stringify({ secretKey: val }),
+      JSON.stringify({ "api-key": val }),
+      JSON.stringify({ credentials: val }),
+      // Pretty-printed JSON containers with whitespace/newlines around the colon
+      JSON.stringify({ api_key: { nested: val } }, null, 2),
+      JSON.stringify({ tokens: [val] }, null, 2),
+      `{\n  "credentials"\n  :\n  {\n    "user": "${val}"\n  }\n}`,
+      `password =\n["${val}"]`,
+      JSON.stringify({ err: JSON.stringify({ api_key: { a: val } }, null, 2) }),
+      // Unquoted values with spaces are consumed fully
+      `password=correct horse ${val} staple`,
+      `token: abc ${val}`,
+      // Truncated PGP with free-form armor
+      `${pgpBegin}\nComment: <a@b.example> #1\n\n${val}`,
+    ];
+    for (const raw of cases) {
+      const out = redactText(raw);
+      expect(out, `failed to redact ${raw}`).not.toContain(val);
+      expect(out, `failed to redact ${raw}`).not.toContain(awsSecret);
+      expect(out, `missing [REDACTED] for ${raw}`).toContain("[REDACTED");
+    }
+
+    // Exact shapes keep surrounding context intact.
+    expect(redactText(`postgres://user:${val}@db.example.com/app`)).toBe(
+      "postgres://[REDACTED]@db.example.com/app",
+    );
+    expect(redactText(`https://h.example/cb#access_token=${val}&state=ok`)).toBe(
+      "https://h.example/cb#access_token=[REDACTED]&state=ok",
+    );
+    expect(redactText(`password=correct horse ${val} user=bob`)).toBe(
+      "password=[REDACTED] user=bob",
+    );
+    expect(redactText(`max_tokens: token=${val}`)).toBe("max_tokens: token=[REDACTED]");
+
+    // redactObject agrees with redactText on the new key names.
+    const objOut = redactObject({
+      secretKey: val,
+      auth: val,
+      credential: val,
+      credentials: val,
+      passwd: val,
+      pwd: val,
+      "api-key": val,
+      "private-key": val,
+      awsSecretAccessKey: val,
+      "aws-secret-access-key": val,
+      keyId: "keep-me",
+    });
+    expect(JSON.stringify(objOut)).not.toContain(val);
+    expect(objOut.keyId).toBe("keep-me");
+
+    // Non-secret text stays intact.
+    for (const safe of [
+      "https://example.com/search?q=hello#section",
+      "https://example.com?email=a@b.example",
+      "mailto:alice@example.com",
+      "author=alice oauth_version=1 max_tokens=4096 tokenizer=o200k",
+      "// comment @mention",
+    ]) {
+      expect(redactText(safe), safe).toBe(safe);
+    }
+  });
+
+  it("redacts long alphanumeric text in linear time without regex backtracking", () => {
+    const long = "a".repeat(64_000);
+    const started = performance.now();
+    const redacted = redactText(long);
+    const elapsed = performance.now() - started;
+    expect(redacted).toBe(long);
+    expect(elapsed).toBeLessThan(500);
+  });
 });

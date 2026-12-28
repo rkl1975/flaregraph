@@ -382,4 +382,50 @@ describe("src/lib/secret-patterns", () => {
     expect(redDeep).not.toContain("SECRETKEYLINE");
     expect(redDeep).toContain("[REDACTED_PRIVATE_KEY]");
   });
+
+  it("redacts truncated PEM/PGP blocks with free-form armor lines and inline bodies, and AWS secret key spellings (SEC-006)", () => {
+    const pgpBegin = "-----BEGIN PGP PRIVATE KEY BLOCK-----";
+    const armorRaw = `${pgpBegin}\nVersion: GnuPG v2 <x>\nComment: <alice@example.com> #1 (work)\n\nlQOYBFsecretBody123456\nMORESECRETLINE==`;
+    const armorEscaped = armorRaw.replace(/\n/g, "\\n");
+    for (const sample of [armorRaw, armorEscaped, JSON.stringify({ err: armorRaw })]) {
+      const out = redactAll(sample);
+      expect(out, sample).not.toContain("lQOYBFsecretBody123456");
+      expect(out, sample).not.toContain("MORESECRETLINE");
+      expect(out, sample).not.toContain("alice@example.com");
+      expect(out, sample).toContain("[REDACTED_PRIVATE_KEY]");
+    }
+    expect(redactAll(JSON.stringify({ err: armorRaw }))).toBe('{"err":"[REDACTED_PRIVATE_KEY]"}');
+
+    const inlineCases = [
+      `${pemBegin("RSA ")}MIIEowINLINESECRET\nNEXTSECRETLINE`,
+      `${pemBegin("RSA ")} MIIEowINLINESECRET NEXTSECRETLINE`,
+      `${pemBegin("RSA ")}\tMIIEowINLINESECRET`,
+      `${pemBegin("")}MIIEowINLINESECRET\\nNEXTSECRETLINE`,
+    ];
+    for (const sample of inlineCases) {
+      const out = redactAll(sample);
+      expect(out, sample).not.toContain("INLINESECRET");
+      expect(out, sample).not.toContain("NEXTSECRETLINE");
+      expect(out, sample).toBe("[REDACTED_PRIVATE_KEY]");
+    }
+    expect(redactAll(`{"e":"${pemBegin("EC ")}MIIEowINLINESECRET"} tail`)).toBe(
+      '{"e":"[REDACTED_PRIVATE_KEY]"} tail',
+    );
+    // Prose after a bare header line is preserved when it is not key material.
+    expect(redactAll(`${pemBegin("RSA ")}" was logged`)).toBe('[REDACTED_PRIVATE_KEY]" was logged');
+
+    const awsSecret = "a1B2/+=c".repeat(5);
+    for (const name of [
+      "aws_secret_access_key",
+      "AWS_SECRET_ACCESS_KEY",
+      "awsSecretAccessKey",
+      "aws-secret-access-key",
+      '"awsSecretAccessKey"',
+      '\\"awsSecretAccessKey\\"',
+    ]) {
+      const sample = `${name}: "${awsSecret}"`;
+      expect(detectFirst(sample), name).toBe("aws_secret_access_key");
+      expect(redactAll(sample), name).not.toContain(awsSecret);
+    }
+  });
 });

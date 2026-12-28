@@ -9,6 +9,12 @@ import {
   SummarizeSagaSchema,
 } from "../schemas/synthesis";
 import type { IssueConfirmTokenResult } from "../security/confirm-token";
+import { communityBuildTooLargeError } from "../workflows/build-communities-pipeline";
+import {
+  MAX_COMMUNITIES_PER_BUILD,
+  MAX_COMMUNITY_BUILD_ACTIVE_EDGES,
+  MAX_COMMUNITY_BUILD_ENTITIES,
+} from "../workflows/build-communities-steps";
 import { parseInput } from "./errors";
 import {
   requireWorkflowBinding,
@@ -39,6 +45,43 @@ export async function buildCommunitiesService(
     "BUILD_COMMUNITIES_WORKFLOW",
   );
 
+  // Bounded counts (cap + 1) run on both dry_run and confirm paths so oversized groups are
+  // rejected before a token is issued or consumed and before any workflow is created (SEC-002).
+  const [existingCommunitiesRow, entitiesRow, activeEdgesRow] = await Promise.all([
+    deps.db
+      .prepare(
+        "SELECT COUNT(*) AS count FROM (SELECT 1 FROM communities WHERE tenant_id = ? AND group_id = ? LIMIT ?)",
+      )
+      .bind(tenantId, parsed.group_id, MAX_COMMUNITIES_PER_BUILD + 1)
+      .first<{ count: number }>(),
+    deps.db
+      .prepare(
+        "SELECT COUNT(*) AS count FROM (SELECT 1 FROM entities WHERE tenant_id = ? AND group_id = ? LIMIT ?)",
+      )
+      .bind(tenantId, parsed.group_id, MAX_COMMUNITY_BUILD_ENTITIES + 1)
+      .first<{ count: number }>(),
+    deps.db
+      .prepare(
+        "SELECT COUNT(*) AS count FROM (SELECT 1 FROM edges WHERE tenant_id = ? AND group_id = ? AND invalid_at IS NULL LIMIT ?)",
+      )
+      .bind(tenantId, parsed.group_id, MAX_COMMUNITY_BUILD_ACTIVE_EDGES + 1)
+      .first<{ count: number }>(),
+  ]);
+  const impact = {
+    existing_communities: Number(existingCommunitiesRow?.count ?? 0),
+    entities: Number(entitiesRow?.count ?? 0),
+    active_edges: Number(activeEdgesRow?.count ?? 0),
+  };
+  if (impact.entities > MAX_COMMUNITY_BUILD_ENTITIES) {
+    throw communityBuildTooLargeError("entities");
+  }
+  if (impact.active_edges > MAX_COMMUNITY_BUILD_ACTIVE_EDGES) {
+    throw communityBuildTooLargeError("active_edges");
+  }
+  if (impact.existing_communities > MAX_COMMUNITIES_PER_BUILD) {
+    throw communityBuildTooLargeError("communities");
+  }
+
   const dryRunResult = await runConfirmTokenGate({
     deps,
     auth,
@@ -48,30 +91,7 @@ export async function buildCommunitiesService(
     dryRun: parsed.dry_run,
     confirmToken: parsed.confirm_token,
     nowMs: deps.nowMs?.() ?? Date.now(),
-    getImpact: async () => {
-      const [existingCommunitiesRow, entitiesRow, activeEdgesRow] = await Promise.all([
-        deps.db
-          .prepare("SELECT COUNT(*) AS count FROM communities WHERE tenant_id = ? AND group_id = ?")
-          .bind(tenantId, parsed.group_id)
-          .first<{ count: number }>(),
-        deps.db
-          .prepare("SELECT COUNT(*) AS count FROM entities WHERE tenant_id = ? AND group_id = ?")
-          .bind(tenantId, parsed.group_id)
-          .first<{ count: number }>(),
-        deps.db
-          .prepare(
-            "SELECT COUNT(*) AS count FROM edges WHERE tenant_id = ? AND group_id = ? AND invalid_at IS NULL",
-          )
-          .bind(tenantId, parsed.group_id)
-          .first<{ count: number }>(),
-      ]);
-
-      return {
-        existing_communities: Number(existingCommunitiesRow?.count ?? 0),
-        entities: Number(entitiesRow?.count ?? 0),
-        active_edges: Number(activeEdgesRow?.count ?? 0),
-      };
-    },
+    getImpact: () => impact,
   });
   if (dryRunResult) {
     return dryRunResult;

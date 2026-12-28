@@ -13,7 +13,11 @@ from .wrangler_common import (
     QUEUE_CONSUMER_TUNING_KEYS,
     UUID_RE,
     _check_access_lock_for_env,
+    check_access_required,
+    check_ratelimit_section,
+    check_security_var_values,
     diff_key_sets,
+    diff_ratelimits,
     extract_binding_map,
 )
 
@@ -274,6 +278,7 @@ def check_wrangler_local_parity(root: Path, base_cfg: dict[str, Any]) -> list[st
             errors.append(
                 _format_local_error("wrangler.local.jsonc top-level production requires preview_urls: false")
             )
+        errors.extend(check_access_required(local_cfg, "wrangler.local.jsonc"))
         errors.extend(
             _check_access_lock_for_env(local_cfg, "wrangler.local.jsonc", require_non_empty_access_vars=True)
         )
@@ -357,6 +362,32 @@ def check_wrangler_local_parity(root: Path, base_cfg: dict[str, Any]) -> list[st
         errors.extend(
             _check_local_vars_parity(base_vars, local_staging, "wrangler.local.jsonc env.staging")
         )
+        errors.extend(check_access_required(local_staging, "wrangler.local.jsonc env.staging"))
+
+        # Rate limiting bindings, simple-limit parity, distinct staging namespaces, and security var values
+        local_tag = "wrangler-local-parity"
+        errors.extend(check_ratelimit_section(local_cfg, "wrangler.local.jsonc", local_tag))
+        errors.extend(check_ratelimit_section(local_staging, "wrangler.local.jsonc env.staging", local_tag))
+        errors.extend(
+            diff_ratelimits(base_cfg, local_cfg, "wrangler.local.jsonc", local_tag, distinct_namespaces=False)
+        )
+        if isinstance(base_staging, dict):
+            errors.extend(
+                diff_ratelimits(
+                    base_staging,
+                    local_staging,
+                    "wrangler.local.jsonc env.staging",
+                    local_tag,
+                    distinct_namespaces=False,
+                )
+            )
+        errors.extend(
+            diff_ratelimits(
+                local_cfg, local_staging, "wrangler.local.jsonc env.staging", local_tag, distinct_namespaces=True
+            )
+        )
+        errors.extend(check_security_var_values(local_cfg, "wrangler.local.jsonc", local_tag))
+        errors.extend(check_security_var_values(local_staging, "wrangler.local.jsonc env.staging", local_tag))
 
         # Full resource, workflow, queue consumer/tuning, and cron parity for top-level and env.staging
         errors.extend(_check_local_env_parity(base_cfg, local_cfg, "wrangler.local.jsonc", is_staging=False))

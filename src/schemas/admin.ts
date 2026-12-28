@@ -4,9 +4,11 @@ import {
   CanonicalIsoTimestampSchema,
   DecisionProviderSchema,
   EmbeddingProviderSchema,
+  EpisodeSourceSchema,
   GroupIdSchema,
   LlmProviderSchema,
   MAX_DLQ_LIMIT,
+  MAX_EPISODE_BODY_CHARS,
   MAX_IMPORT_RECORDS,
   MAX_KEY_ALLOWED_GROUPS,
   NonEmptyStringSchema,
@@ -53,17 +55,30 @@ export const ReplayDlqSchema = z.object({
   tenant_id: TenantIdSchema.optional(),
 });
 
+export const MAX_IMPORT_EDGE_EPISODE_REFS = 200;
+export const MAX_IMPORT_EDGE_EPISODES_JSON_CHARS = 16_384;
+/** Batch-wide cap on edges[].episodes references, bounding D1 reference-validation lookups. */
+export const MAX_IMPORT_TOTAL_EDGE_EPISODE_REFS = 1_000;
+
+// Mirrors AddMemorySchema bounds and source enum. Content is stored raw (restore semantics,
+// no newline normalization) but must contain non-whitespace text within the episode body cap.
 export const ImportEpisodeRecordSchema = z.object({
   uuid: RecordIdSchema,
   group_id: GroupIdSchema.default("main"),
-  name: NonEmptyStringSchema,
-  source: NonEmptyStringSchema.default("text"),
-  source_description: z.string().nullable().optional(),
-  content: z.string(),
+  name: NonEmptyStringSchema.max(512),
+  source: EpisodeSourceSchema.default("text"),
+  source_description: z.string().max(512).nullable().optional(),
+  content: z
+    .string()
+    .min(1)
+    .max(MAX_EPISODE_BODY_CHARS)
+    .refine((value) => value.trim().length > 0, {
+      message: "content must be a non-empty non-whitespace string",
+    }),
   content_sha256: NonEmptyStringSchema.optional(),
   reference_time: CanonicalIsoTimestampSchema,
-  saga: z.string().nullable().optional(),
-  saga_previous_episode_uuid: z.string().nullable().optional(),
+  saga: NonEmptyStringSchema.max(512).nullable().optional(),
+  saga_previous_episode_uuid: RecordIdSchema.nullable().optional(),
   created_at: CanonicalIsoTimestampSchema.optional(),
 });
 
@@ -95,7 +110,13 @@ export const ImportEdgeRecordSchema = z.object({
   name: NonEmptyStringSchema.max(512),
   fact: NonEmptyStringSchema.max(8192),
   text_sha256: NonEmptyStringSchema.optional(),
-  episodes: z.array(RecordIdSchema).default([]),
+  episodes: z
+    .array(RecordIdSchema)
+    .max(MAX_IMPORT_EDGE_EPISODE_REFS)
+    .refine((refs) => JSON.stringify(refs).length <= MAX_IMPORT_EDGE_EPISODES_JSON_CHARS, {
+      message: `episodes must not exceed ${MAX_IMPORT_EDGE_EPISODES_JSON_CHARS} serialized chars`,
+    })
+    .default([]),
   created_at: CanonicalIsoTimestampSchema.optional(),
   valid_at: CanonicalIsoTimestampSchema.nullable().optional(),
   invalid_at: CanonicalIsoTimestampSchema.nullable().optional(),
@@ -121,6 +142,15 @@ export const ImportRecordsSchema = z
     {
       message: `Import batch must not exceed ${MAX_IMPORT_RECORDS} total records`,
       path: ["episodes"],
+    },
+  )
+  .refine(
+    (data) =>
+      data.edges.reduce((total, edge) => total + edge.episodes.length, 0) <=
+      MAX_IMPORT_TOTAL_EDGE_EPISODE_REFS,
+    {
+      message: `Import batch must not exceed ${MAX_IMPORT_TOTAL_EDGE_EPISODE_REFS} total edge episode references`,
+      path: ["edges"],
     },
   );
 export type ImportRecordsInput = z.infer<typeof ImportRecordsSchema>;

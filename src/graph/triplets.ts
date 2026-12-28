@@ -5,7 +5,7 @@ import { edgeHashStamp, entityHashStamp } from "../db/hash-stamps";
 import { resolveTargetTenantId } from "../db/tenants";
 import type { EdgeRecord, EntityRecord } from "../db/types";
 import { ServiceError } from "../services/errors";
-import type { TenantVectorizeClient, VectorUpsertRecord } from "../vector/client";
+import { type TenantVectorizeClient, toVectorId, type VectorUpsertRecord } from "../vector/client";
 import { computeEdgeTextSha256, edgeEmbedText, normalizeEntityName } from "./text";
 import {
   createTripletEdgeInsertStatement,
@@ -408,6 +408,21 @@ export async function addTriplet(
   }
 
   const canReadStored = auth.kind === "bootstrap" || auth.scopes.includes("read");
+  // Write-only principals may only see entity UUIDs they created or supplied
+  // themselves; resolved-by-name existing UUIDs are masked as "" (SEC-013).
+  const callerKnownUuids = new Set(
+    [sourceUuidInput, targetUuidInput].filter((uuid): uuid is string => uuid !== undefined),
+  );
+  const discloseEntityUuid = (draft: ResolvedEntityDraft): string =>
+    canReadStored || draft.created || callerKnownUuids.has(draft.uuid) ? draft.uuid : "";
+  const maskedVectorIds = new Set(
+    await Promise.all(
+      [finalSourceDraft, targetDraft]
+        .filter((draft) => discloseEntityUuid(draft) === "")
+        .map((draft) => toVectorId(tenantId, "e", draft.uuid)),
+    ),
+  );
+
   const formatEntityResult = (
     draft: ResolvedEntityDraft,
     entityInput: TripletEntityInput,
@@ -426,7 +441,7 @@ export async function addTriplet(
     }
     const callerName = entityInput.name.trim();
     return {
-      uuid: draft.uuid,
+      uuid: discloseEntityUuid(draft),
       name: callerName,
       normalized_name: normalizeEntityName(callerName),
       labels: entityInput.labels !== undefined ? draft.labels : [],
@@ -444,8 +459,8 @@ export async function addTriplet(
     target_entity: formatEntityResult(targetDraft, input.targetEntity),
     edge: {
       uuid: edgeUuid,
-      source_node_uuid: finalSourceDraft.uuid,
-      target_node_uuid: targetDraft.uuid,
+      source_node_uuid: discloseEntityUuid(finalSourceDraft),
+      target_node_uuid: discloseEntityUuid(targetDraft),
       name: edgeName,
       fact: edgeFact,
       text_sha256: canReadStored || edgeCreated ? edgeTextSha256 : "",
@@ -458,6 +473,6 @@ export async function addTriplet(
       embedded: finalEdgeNeedsEmbed,
     },
     embedded_count: recordsToUpsert.length,
-    vector_ids: vectorIds,
+    vector_ids: vectorIds.filter((id) => !maskedVectorIds.has(id)),
   };
 }

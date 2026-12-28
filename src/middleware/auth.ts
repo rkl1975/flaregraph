@@ -4,7 +4,7 @@ import {
   type JwksCache,
   verifyCloudflareAccessJwt,
 } from "../auth/cloudflare-access";
-import { verifyApiKey } from "../auth/keys";
+import { isApiKeyShaped, verifyApiKey } from "../auth/keys";
 import { type AuthContext, AuthError } from "../auth/types";
 import { sha256Bytes, timingSafeEqualBytes } from "../lib/crypto";
 import type { AppEnv } from "../types/env";
@@ -32,6 +32,20 @@ async function verifyBootstrapAdminToken(env: AppEnv, token: string): Promise<bo
     sha256Bytes(expected),
   ]);
   return timingSafeEqualBytes(providedDigest, expectedDigest);
+}
+
+/**
+ * Credentials are routed by full API key shape, so a bootstrap token with that shape
+ * could never authenticate as bootstrap and might collide with a tenant key id.
+ */
+function assertBootstrapTokenUnambiguous(configured: string | undefined): void {
+  if (configured && isApiKeyShaped(configured)) {
+    throw new AuthError(
+      503,
+      "server_misconfigured",
+      "BOOTSTRAP_ADMIN_TOKEN must not match the fg_ API key format",
+    );
+  }
 }
 
 function extractBearerToken(authorizationHeader: string | undefined): string | null {
@@ -81,7 +95,9 @@ export function authMiddleware(options?: {
         throw new AuthError(401, "unauthorized", "Missing or malformed Authorization Bearer token");
       }
 
-      if (!token.startsWith("fg_")) {
+      assertBootstrapTokenUnambiguous(c.env.BOOTSTRAP_ADMIN_TOKEN);
+
+      if (!isApiKeyShaped(token)) {
         const validBootstrap = await verifyBootstrapAdminToken(c.env, token);
         if (!validBootstrap) {
           throw new AuthError(401, "unauthorized", "Invalid credentials");

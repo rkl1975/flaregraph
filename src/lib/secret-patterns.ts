@@ -34,8 +34,9 @@ const PEM_HEADER = `-----BEGIN ${PEM_LABEL}PRIVATE KEY(?: BLOCK)?-----`;
 const PEM_FOOTER = `-----END ${PEM_LABEL}PRIVATE KEY(?: BLOCK)?-----`;
 const PEM_HEADER_RE = new RegExp(PEM_HEADER, "g");
 const PEM_FOOTER_RE = new RegExp(PEM_FOOTER);
-const PEM_ARMOR_LINE_RE =
-  /^(?:Proc-Type|DEK-Info|Version|Comment|Charset|Hash):[ \tA-Za-z0-9,._+()/@:;-]*$/i;
+// RFC 1421 / RFC 4880 armor headers (`Proc-Type:`, `Comment: <a@b> #1`, ...). The value may
+// contain any characters, so the whole line is consumed as part of the redacted block.
+const PEM_ARMOR_LINE_RE = /^[A-Za-z][A-Za-z0-9-]{0,63}:(?:[ \t].*)?$/;
 const PEM_BODY_LINE_RE = /^[A-Za-z0-9+/=_-]+$/;
 
 // Allow JSON-escaped whitespace sequences (\n, \t, \r, \b, \f, \uXXXX) directly
@@ -148,15 +149,19 @@ const AWS_TEMP_ACCESS_KEY_RULE = makeSimpleRule(
   "ASIA[REDACTED]",
 );
 
+// Accepts aws_secret_access_key, aws-secret-access-key, awsSecretAccessKey (any case),
+// optionally quoted or JSON-escaped-quoted, matching the redact.ts key-name spelling.
+const AWS_SECRET_KEY_NAME = `aws[_-]?secret[_-]?access[_-]?key(?:\\\\*["'])?\\s*[=:]\\s*(?:\\\\*["'])?`;
+
 const AWS_SECRET_ACCESS_KEY_RULE = freezeRule({
   id: "aws_secret_access_key",
   category: "aws_secret_access_key",
   detectPattern: new RegExp(
-    `${LEAD}aws_secret_access_key["']?\\s*[=:]\\s*["']?[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])`,
+    `${LEAD}${AWS_SECRET_KEY_NAME}[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])`,
     "i",
   ),
   redactPattern: {
-    source: `${LEAD}(aws_secret_access_key["']?\\s*[=:]\\s*["']?)[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])`,
+    source: `${LEAD}(${AWS_SECRET_KEY_NAME})[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])`,
     flags: "gi",
   },
   replacement: "$1[REDACTED]",
@@ -384,30 +389,37 @@ export function redactPemBlocks(input: string): string {
       continue;
     }
 
-    // Truncated block: consume armor headers and base64/key-like lines across raw
-    // or arbitrarily escaped newline delimiters until prose or the next BEGIN marker.
+    // Truncated block: consume an inline body on the header line, then armor headers and
+    // base64/key-like lines across raw or arbitrarily escaped newline delimiters until
+    // prose or the next BEGIN marker.
     let pos = headerEnd;
     let inBody = false;
+    let isHeaderLine = true;
     while (pos < searchSliceEnd) {
-      const delimLen = matchPemNewlineDelimLength(input, pos, searchSliceEnd);
-      if (delimLen === 0) {
-        break;
+      let lineStart = pos;
+      if (!isHeaderLine) {
+        const delimLen = matchPemNewlineDelimLength(input, pos, searchSliceEnd);
+        if (delimLen === 0) {
+          break;
+        }
+        lineStart = pos + delimLen;
+        if (lineStart >= searchSliceEnd) {
+          pos = lineStart;
+          break;
+        }
       }
-      const lineStart = pos + delimLen;
-      if (lineStart >= searchSliceEnd) {
-        pos = lineStart;
-        break;
-      }
-      const { lineEnd, nextLineStart } = findNextPemDelimEnd(input, lineStart, searchSliceEnd);
+      const { lineEnd } = findNextPemDelimEnd(input, lineStart, searchSliceEnd);
       const boundedEnd = Math.min(lineEnd, searchSliceEnd);
       const rawLine = input.slice(lineStart, boundedEnd);
       const trimmedLine = rawLine.trim();
+      const onHeaderLine = isHeaderLine;
+      isHeaderLine = false;
 
       if (trimmedLine.length === 0) {
-        pos = Math.min(nextLineStart, searchSliceEnd);
+        pos = boundedEnd;
         continue;
       }
-      if (!inBody && PEM_ARMOR_LINE_RE.test(trimmedLine)) {
+      if (!inBody && !onHeaderLine && PEM_ARMOR_LINE_RE.test(trimmedLine)) {
         pos = boundedEnd;
         continue;
       }
@@ -416,9 +428,15 @@ export function redactPemBlocks(input: string): string {
         pos = boundedEnd;
         continue;
       }
-      const trailingKey = /^([A-Za-z0-9+/=_-]+)(?=\\*["']|[\s"'}\],;]|$)/.exec(rawLine);
-      if (trailingKey?.[1] && (inBody || rawLine === trimmedLine)) {
-        pos = lineStart + trailingKey[1].length;
+      // Partial key line followed by prose, quotes, or JSON punctuation. On the header line,
+      // space-separated inline body chunks (newlines flattened to spaces) are consumed too.
+      const keyPrefix = onHeaderLine
+        ? /^[ \t]*[A-Za-z0-9+/=_-]+(?:[ \t]+[A-Za-z0-9+/=_-]+)*(?=\\*["']|[\s"'}\],;]|$)/.exec(
+            rawLine,
+          )
+        : /^[A-Za-z0-9+/=_-]+(?=\\*["']|[\s"'}\],;]|$)/.exec(rawLine);
+      if (keyPrefix && (inBody || onHeaderLine || rawLine === trimmedLine)) {
+        pos = lineStart + keyPrefix[0].length;
       }
       break;
     }

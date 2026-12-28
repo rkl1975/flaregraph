@@ -3,7 +3,7 @@ import type { Hono } from "hono";
 import type { AIProviderBundle } from "../../src/ai/provider";
 import { createApp } from "../../src/index";
 import type { HonoAppEnv } from "../../src/middleware/auth";
-import type { AppEnv } from "../../src/types/env";
+import type { AppEnv, RateLimitBinding } from "../../src/types/env";
 import { TenantVectorizeClient } from "../../src/vector/client";
 import { createMockAIProviders, createTestAIProviders, type TestAIProvidersOptions } from "./ai";
 import { DEFAULT_TEST_NOW_MS } from "./constants";
@@ -33,6 +33,14 @@ export interface TestHarness {
   nowMs: () => number;
   setNowMs: (next: number) => void;
   setAiOverrides: (overrides: Partial<AIProviderBundle>) => void;
+}
+
+/**
+ * Always-allow Workers Rate Limiting fake so suites issuing many requests are not
+ * throttled; rate-limit suites override `ANON_RATE_LIMITER` / `TENANT_RATE_LIMITER`.
+ */
+export function createPermissiveRateLimiter(): RateLimitBinding {
+  return { limit: async () => ({ success: true }) };
 }
 
 function isAIProviderBundle(
@@ -71,6 +79,8 @@ export function createTestHarness(opts: CreateTestHarnessOptions = {}): TestHarn
 
   const testEnv: AppEnv = {
     ...baseEnv,
+    ANON_RATE_LIMITER: createPermissiveRateLimiter(),
+    TENANT_RATE_LIMITER: createPermissiveRateLimiter(),
     ...workflows.envBindings,
     ...opts.envOverrides,
   };

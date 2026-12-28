@@ -11,6 +11,13 @@ import { sha256Hex } from "../lib/crypto";
 import type { BuildCommunitiesParams } from "../types/workflows";
 import type { TenantVectorizeClient } from "../vector/client";
 
+/** Max entities a single community build may cluster (SEC-002). */
+export const MAX_COMMUNITY_BUILD_ENTITIES = 5_000;
+/** Max active edges a single community build may cluster (SEC-002). */
+export const MAX_COMMUNITY_BUILD_ACTIVE_EDGES = 10_000;
+/** Max communities a single build summarizes, bounding LLM calls and workflow steps (SEC-002). */
+export const MAX_COMMUNITIES_PER_BUILD = 500;
+
 const MAX_PROMPT_ENTITIES = 50;
 const MAX_PROMPT_FACTS = 80;
 export const MAX_COMMUNITY_PROMPT_CHARS = 32_768;
@@ -26,6 +33,8 @@ export type PlannedCommunity = {
 };
 
 export type ClusterGraphResult = {
+  /** Set when the group exceeds a build cap; the pipeline fails without mutating communities. */
+  limitExceeded?: "entities" | "active_edges" | "communities";
   clusters: PlannedCommunity[];
   communityUuids: string[];
   previousCommunityUuids: string[];
@@ -244,15 +253,45 @@ async function loadActiveConnectingEdges(
   return res.results;
 }
 
+/**
+ * Keeps at most MAX_COMMUNITIES_PER_BUILD clusters, preferring the largest (ties broken by
+ * first member UUID), and preserves the deterministic lexicographic cluster order.
+ */
+export function capCommunityClusters(clusters: readonly string[][]): string[][] {
+  if (clusters.length <= MAX_COMMUNITIES_PER_BUILD) {
+    return [...clusters];
+  }
+  const byFirstMember = (a: readonly string[], b: readonly string[]): number =>
+    compareLex(a[0] ?? "", b[0] ?? "");
+  return [...clusters]
+    .sort((a, b) => b.length - a.length || byFirstMember(a, b))
+    .slice(0, MAX_COMMUNITIES_PER_BUILD)
+    .sort(byFirstMember);
+}
+
 export async function executeClusterGraphStep(
   db: D1Database,
   vectorize: TenantVectorizeClient,
   params: BuildCommunitiesParams,
 ): Promise<ClusterGraphResult> {
+  const emptyResult: ClusterGraphResult = {
+    clusters: [],
+    communityUuids: [],
+    previousCommunityUuids: [],
+    totalCommunities: 0,
+  };
+
+  // Scans are LIMIT-bounded (cap + 1 detects overflow) so oversized groups, including those
+  // scheduled by cron without the service-level check, never load unbounded rows (SEC-002).
   const entitiesRes = await db
-    .prepare("SELECT uuid FROM entities WHERE tenant_id = ? AND group_id = ? ORDER BY uuid ASC")
-    .bind(params.tenantId, params.groupId)
+    .prepare(
+      "SELECT uuid FROM entities WHERE tenant_id = ? AND group_id = ? ORDER BY uuid ASC LIMIT ?",
+    )
+    .bind(params.tenantId, params.groupId, MAX_COMMUNITY_BUILD_ENTITIES + 1)
     .all<EntityUuidRow>();
+  if (entitiesRes.results.length > MAX_COMMUNITY_BUILD_ENTITIES) {
+    return { ...emptyResult, limitExceeded: "entities" };
+  }
 
   const edgesRes = await db
     .prepare(
@@ -261,21 +300,32 @@ export async function executeClusterGraphStep(
         WHERE tenant_id = ?
           AND group_id = ?
           AND invalid_at IS NULL
-        ORDER BY uuid ASC`,
+        ORDER BY uuid ASC
+        LIMIT ?`,
     )
-    .bind(params.tenantId, params.groupId)
+    .bind(params.tenantId, params.groupId, MAX_COMMUNITY_BUILD_ACTIVE_EDGES + 1)
     .all<ActiveEdgePairRow>();
+  if (edgesRes.results.length > MAX_COMMUNITY_BUILD_ACTIVE_EDGES) {
+    return { ...emptyResult, limitExceeded: "active_edges" };
+  }
 
-  const clusters = clusterEntitiesWithLabelPropagation(
-    entitiesRes.results.map((r) => r.uuid),
-    edgesRes.results,
-    LABEL_PROPAGATION_MAX_ITERATIONS,
+  const clusters = capCommunityClusters(
+    clusterEntitiesWithLabelPropagation(
+      entitiesRes.results.map((r) => r.uuid),
+      edgesRes.results,
+      LABEL_PROPAGATION_MAX_ITERATIONS,
+    ),
   );
 
   const existingCommunities = await db
-    .prepare("SELECT uuid FROM communities WHERE tenant_id = ? AND group_id = ?")
-    .bind(params.tenantId, params.groupId)
+    .prepare(
+      "SELECT uuid FROM communities WHERE tenant_id = ? AND group_id = ? ORDER BY uuid ASC LIMIT ?",
+    )
+    .bind(params.tenantId, params.groupId, MAX_COMMUNITIES_PER_BUILD + 1)
     .all<CommunityUuidRow>();
+  if (existingCommunities.results.length > MAX_COMMUNITIES_PER_BUILD) {
+    return { ...emptyResult, limitExceeded: "communities" };
+  }
   const previousCommunityUuids = existingCommunities.results.map((row) => row.uuid);
 
   if (clusters.length === 0) {
@@ -289,7 +339,7 @@ export async function executeClusterGraphStep(
         .bind(params.tenantId, params.groupId)
         .run();
     }
-    return { clusters: [], communityUuids: [], previousCommunityUuids: [], totalCommunities: 0 };
+    return emptyResult;
   }
 
   // Defer D1 inserts until summarization + embedding + Vectorize succeed so failed

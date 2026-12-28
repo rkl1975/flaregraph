@@ -1,6 +1,7 @@
 import { assertIngestKeyAuthorized } from "../auth/keys";
 import { AuthError, MAX_IDENTIFIER_BYTES } from "../auth/types";
 import { recordIngestionDlq } from "../db/dlq";
+import { canonicalJson } from "../lib/canonical-json";
 import { sha256Hex } from "../lib/crypto";
 import { createLogger, type StructuredLogger } from "../observability/logger";
 import { assertNoEpisodeConflict, ServiceError } from "../services/errors";
@@ -148,30 +149,124 @@ export async function createOrRecoverEpisodeWorkflow(
       );
     }
 
-    let instStatus: string | undefined;
-    if (typeof workflowBinding.get === "function") {
-      try {
-        const existingInstance = await workflowBinding.get(workflowId);
-        if (existingInstance && typeof existingInstance.status === "function") {
-          const statusObj = await existingInstance.status();
-          instStatus = statusObj?.status;
-        }
-      } catch {
-        instStatus = undefined;
+    const baseInstance = await getWorkflowInstance(workflowBinding, workflowId);
+    const baseStatus = baseInstance ? await readInstanceStatus(baseInstance) : undefined;
+    const recoverBase =
+      baseInstance !== null &&
+      baseStatus !== undefined &&
+      (await shouldRecoverInstance(db, {
+        params,
+        contentSha256: incomingSha,
+        instStatus: baseStatus,
+        hasStoredRow: existingRow !== null,
+      }));
+    if (!baseInstance || !recoverBase) {
+      return { workflowId, deduplicated: true };
+    }
+
+    // Recover with a deterministic ID derived from the full incoming params hash, so
+    // retried/edited metadata is honored without ever spawning random duplicate IDs.
+    const recoveryId = await deriveRecoveryWorkflowId(workflowId, params);
+    try {
+      const recovery = await workflowBinding.create({ id: recoveryId, params });
+      return { workflowId: recovery.id, deduplicated: false };
+    } catch (recoveryErr) {
+      if (!isDuplicateWorkflowError(recoveryErr)) {
+        throw recoveryErr;
       }
     }
 
-    if (
-      instStatus === "errored" ||
-      instStatus === "terminated" ||
-      (!existingRow && instStatus === "complete")
-    ) {
-      const fresh = await workflowBinding.create({ params });
-      return { workflowId: fresh.id, deduplicated: false };
+    const recoveryInstance = await getWorkflowInstance(workflowBinding, recoveryId);
+    const recoveryStatus = recoveryInstance
+      ? await readInstanceStatus(recoveryInstance)
+      : undefined;
+    const shouldRestartRecovery =
+      recoveryInstance !== null &&
+      recoveryStatus !== undefined &&
+      (await shouldRecoverInstance(db, {
+        params,
+        contentSha256: incomingSha,
+        instStatus: recoveryStatus,
+        hasStoredRow: existingRow !== null,
+      }));
+    if (!recoveryInstance || !shouldRestartRecovery) {
+      return { workflowId: recoveryId, deduplicated: true };
     }
 
-    return { workflowId, deduplicated: true };
+    try {
+      await recoveryInstance.restart();
+    } catch (restartErr) {
+      const latest = await readInstanceStatus(recoveryInstance);
+      if (latest && !RESTARTABLE_STATUSES.has(latest)) {
+        return { workflowId: recoveryId, deduplicated: true };
+      }
+      throw restartErr;
+    }
+    return { workflowId: recoveryId, deduplicated: false };
   }
+}
+
+async function deriveRecoveryWorkflowId(
+  baseWorkflowId: string,
+  params: AddEpisodeParams,
+): Promise<string> {
+  // Auto-generated default referenceTime changes on every retry; exclude it so the
+  // same logical retry stays on one deterministic recovery ID.
+  const { referenceTime: _referenceTime, ...stableParams } = params;
+  const paramsHash = await sha256Hex(canonicalJson(stableParams));
+  const hash = await sha256Hex(`${baseWorkflowId}\0${paramsHash}`);
+  return `ep_${hash.slice(0, 32)}`;
+}
+
+const RESTARTABLE_STATUSES: ReadonlySet<string> = new Set(["errored", "terminated", "complete"]);
+
+async function getWorkflowInstance(
+  workflowBinding: Workflow<AddEpisodeParams>,
+  workflowId: string,
+): Promise<WorkflowInstance | null> {
+  try {
+    return await workflowBinding.get(workflowId);
+  } catch {
+    return null;
+  }
+}
+
+async function readInstanceStatus(instance: WorkflowInstance): Promise<string | undefined> {
+  try {
+    return (await instance.status()).status;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `errored`/`terminated` instances restart in place. A `complete` instance with
+ * no stored row either content-deduplicated onto another episode UUID (no-op)
+ * or had its episode deleted since (restart to re-ingest).
+ */
+async function shouldRecoverInstance(
+  db: D1Database,
+  input: {
+    params: AddEpisodeParams;
+    contentSha256: string;
+    instStatus: string;
+    hasStoredRow: boolean;
+  },
+): Promise<boolean> {
+  const { params, contentSha256, instStatus, hasStoredRow } = input;
+  if (instStatus === "errored" || instStatus === "terminated") {
+    return true;
+  }
+  if (instStatus !== "complete" || hasStoredRow) {
+    return false;
+  }
+  const sameContent = await db
+    .prepare(
+      "SELECT uuid FROM episodes WHERE tenant_id = ? AND group_id = ? AND content_sha256 = ? AND uuid != ? LIMIT 1",
+    )
+    .bind(params.tenantId, params.groupId, contentSha256, params.episodeUuid)
+    .first<{ uuid: string }>();
+  return sameContent === null;
 }
 
 function ackRejected(

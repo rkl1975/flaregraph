@@ -18,6 +18,11 @@ export interface GeneratedApiKey {
 
 export const API_KEY_PATTERN = /^fg_([0-9a-f]{16})_([A-Za-z0-9_-]{43})$/;
 
+/** True when `token` has the full `fg_<16 hex>_<43 base64url>` API key shape. */
+export function isApiKeyShaped(token: string): boolean {
+  return API_KEY_PATTERN.test(token);
+}
+
 export async function generateApiKey(pepper: string | undefined): Promise<GeneratedApiKey> {
   if (!pepper) {
     throw new AuthError(503, "server_misconfigured", "API_KEY_PEPPER is not configured");

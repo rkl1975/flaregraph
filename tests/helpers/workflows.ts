@@ -57,23 +57,26 @@ export interface StubWorkflowOptions<TParams> {
   idPrefix?: string;
   onCreate?: (options?: { id?: string; params?: TParams }) => Promise<void> | void;
   getStatus?: (id: string) => Promise<{ status: string }> | { status: string };
+  onRestart?: (id: string) => Promise<void> | void;
 }
 
 export interface StubWorkflowBinding<TParams> {
   workflow: Workflow<TParams>;
   calls: Array<RecordedWorkflowCall<TParams>>;
+  restarts: string[];
   reset: () => void;
 }
 
 /**
  * Creates a deterministic in-memory Cloudflare `Workflow<TParams>` stub that records
- * every `create()` invocation.
+ * every `create()` invocation and every instance `restart()` (by instance ID).
  */
 function createStubWorkflow<TParams>(
   options: StubWorkflowOptions<TParams> = {},
 ): StubWorkflowBinding<TParams> {
   const idPrefix = options.idPrefix ?? "wf";
   const calls: Array<RecordedWorkflowCall<TParams>> = [];
+  const restarts: string[] = [];
   let seq = 0;
 
   const workflow = {
@@ -95,6 +98,12 @@ function createStubWorkflow<TParams>(
           }
           return { status: "running" };
         },
+        async restart() {
+          if (options.onRestart) {
+            await options.onRestart(id);
+          }
+          restarts.push(id);
+        },
       } as unknown as WorkflowInstance;
     },
   } as unknown as Workflow<TParams>;
@@ -102,8 +111,10 @@ function createStubWorkflow<TParams>(
   return {
     workflow,
     calls,
+    restarts,
     reset: () => {
       calls.length = 0;
+      restarts.length = 0;
       seq = 0;
     },
   };
