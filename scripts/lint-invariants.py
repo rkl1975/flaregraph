@@ -20,6 +20,7 @@ from invariants import (  # noqa: E402
     check_local_paths_and_src_imports,
     check_lockfile_allow_scripts,
     check_migration_immutability,
+    check_modularity_and_view_boundaries,
     check_shell_syntax,
     check_sql_and_src_patterns,
     check_static_tenant_scoping,
@@ -28,6 +29,14 @@ from invariants import (  # noqa: E402
     sql_sha256,
     strip_jsonc,
 )
+
+
+DEFAULT_ROOT = Path(__file__).resolve().parent.parent
+LEGACY_LARGE_FILE_BASELINES: dict[str, int] = {
+    "scripts/invariants/github_actions.py": 527,
+    "scripts/invariants/sql_tenant/analyzer.py": 505,
+    "scripts/invariants/sql_tenant/ts_extract.py": 693,
+}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -43,7 +52,8 @@ def main(argv: list[str] | None = None) -> int:
 
     start = time.monotonic()
     root = args.root.resolve()
-    errors = run_all_checks(root)
+    baselines = LEGACY_LARGE_FILE_BASELINES if root == DEFAULT_ROOT.resolve() else None
+    errors = run_all_checks(root, legacy_large_file_baselines=baselines)
     elapsed_ms = (time.monotonic() - start) * 1000.0
 
     if errors:
